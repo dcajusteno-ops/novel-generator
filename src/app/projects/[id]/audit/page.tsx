@@ -5,7 +5,7 @@ import { useParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 type Severity = "error" | "warn" | "info";
-type RunMode = "audit" | "fix";
+type RunMode = "audit" | "fix" | "repair";
 
 interface AuditIssue {
   severity: Severity;
@@ -79,10 +79,9 @@ const QUEUE_STATUS: Record<string, { label: string; cls: string; dot: string }> 
   needsRewrite: { label: "待重写", cls: "text-warn", dot: "bg-warn" },
 };
 
-/** 跨章过多或结构性冲突：最小补丁修不干净，给「整章重写」入口 */
+/** 涉及章节太多（>4）才默认给「整章重写」入口；其余先让模型试定点替换 */
 function needsRewrite(issue: AuditIssue): boolean {
-  if (issue.chapters.length > 3) return true;
-  return /(结构|顺序|重复|倒叙|视角|支线|剧情逻辑)/.test(`${issue.type}${issue.description.slice(0, 40)}`);
+  return issue.chapters.length > 4;
 }
 
 function fmtTime(ts: number): string {
@@ -200,7 +199,9 @@ export default function AuditPage() {
         }
         const fresh = await loadReport();
         if (wasCancelled) {
-          setNotice(nextMode === "fix" ? "已停止修复" : "已停止检测");
+          setNotice(nextMode === "fix" ? "已停止修复" : nextMode === "repair" ? "已停止自动修复" : "已停止检测");
+        } else if (nextMode === "repair") {
+          setNotice(finalMessage || "自动修复完成，报告已更新");
         } else if (nextMode === "fix") {
           if (fresh?.diff && (fresh.diff.resolvedCount > 0 || fresh.diff.addedCount > 0)) {
             setNotice(
@@ -232,6 +233,13 @@ export default function AuditPage() {
         const json = (await res.json()) as { ok: boolean; data?: { active: TaskView[]; recent: TaskView[] } };
         if (!alive || !json.ok || !json.data) return;
         const all = [...json.data.active, ...json.data.recent];
+        const repairTask = all.find(
+          (t) => t.stage === "repair.all" && (t.status === "running" || t.status === "queued"),
+        );
+        if (repairTask) {
+          void follow(repairTask.id, "repair");
+          return;
+        }
         const fixTask = all.find(
           (t) => t.stage === "audit.fix" && (t.status === "running" || t.status === "queued"),
         );
@@ -316,8 +324,28 @@ export default function AuditPage() {
     }
   }
 
+  async function startRepair() {
+    setError(null);
+    setNotice(null);
+    setRunning(true);
+    setMode("repair");
+    setFixQueue([]);
+    setProgress("已提交全书自动修复任务…");
+    try {
+      const res = await fetch(`/api/projects/${id}/repair`, { method: "POST" });
+      const json = (await res.json()) as { ok: boolean; data?: { taskId?: string }; error?: { message: string } };
+      if (!json.ok || !json.data?.taskId) throw new Error(json.error?.message ?? "启动失败");
+      await follow(json.data.taskId, "repair");
+    } catch (e) {
+      setError((e as Error).message);
+      setRunning(false);
+      setProgress("");
+    }
+  }
+
   async function stop() {
-    await fetch(`/api/projects/${id}/audit${mode === "fix" ? "/fix" : ""}`, { method: "DELETE" });
+    const path = mode === "repair" ? "/repair" : mode === "fix" ? "/audit/fix" : "/audit";
+    await fetch(`/api/projects/${id}${path}`, { method: "DELETE" });
   }
 
   const fixableCount = report?.issues.filter(isFixable).length ?? 0;
@@ -354,11 +382,27 @@ export default function AuditPage() {
           </div>
           {running ? (
             <button className="btn-ghost text-2xs" onClick={stop}>
-              {mode === "fix" ? "停止修复" : "停止检测"}
+              {mode === "repair" ? "停止自动修复" : mode === "fix" ? "停止修复" : "停止检测"}
             </button>
           ) : (
             <div className="flex items-center gap-2">
-              <button className="btn-primary text-2xs" onClick={start} disabled={loading}>
+              <button
+                className="btn-primary text-2xs"
+                onClick={() => {
+                  if (
+                    !window.confirm(
+                      "全书自动修复会：重建状态卡 → 重新检测 → 逐批让模型定位并修复矛盾（每条修完立即复检，失败自动回滚）→ 修复后终检。\n\n" +
+                        "耗时通常 30–90 分钟（视问题数量），全程可停止；期间不要同时生成章节。开始？",
+                    )
+                  )
+                    return;
+                  void startRepair();
+                }}
+                disabled={loading}
+              >
+                自动修复全书
+              </button>
+              <button className="btn-ghost text-2xs" onClick={start} disabled={loading}>
                 {report ? "重新检测" : "开始检测"}
               </button>
               <button

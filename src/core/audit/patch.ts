@@ -8,7 +8,8 @@ import { callJson } from "../llm/callJson.ts";
 import { countCjk, computeMetrics } from "../quality/metrics.ts";
 import { evaluateGates, judge } from "../quality/gates.ts";
 import { buildGateContext } from "../quality/context.ts";
-import { chapterExcerpt, type AuditIssue } from "./audit.ts";
+import { type AuditIssue } from "./audit.ts";
+import { findAnchors, itemTimeline, numericIndex } from "./locate.ts";
 
 /**
  * 定点修补：让模型只输出「原文片段 → 替换片段」，由程序校验后原地替换。
@@ -23,13 +24,14 @@ const patchSchema = z.object({
     .array(
       z.object({
         chapter: z.number().int().min(1),
-        find: z.string().min(6).max(240),
-        replace: z.string().max(240),
+        // find 允许整句/整段（系统提示常常是一整行【…】），replace 允许补一两句解释
+        find: z.string().min(6).max(600),
+        replace: z.string().max(1600),
         reason: z.string().max(120).optional(),
       }),
     )
-    .max(4),
-  note: z.string().max(200).optional(),
+    .max(8),
+  note: z.string().max(300).optional(),
 });
 
 export type PatchPlan = z.infer<typeof patchSchema>;
@@ -66,18 +68,20 @@ export interface ApplyPatchesResult {
 }
 
 const SYSTEM = [
-  "你是这本书的修订编辑，只做「最小定点替换」，不重写章节。",
-  "给你一条已确认的连续性矛盾、涉及的章节正文和证据原句。",
-  "你的输出必须是若干条 patch：find 从正文逐字复制（含标点，6–240 字），replace 是替换后的文字（可以为空串表示删除）。",
+  "你是这本书的修订编辑，只做「最小定点替换」，不重写整章。",
+  "给你一条已确认的连续性矛盾、涉及的章节正文、证据原句和数值索引。",
+  "你的输出必须是若干条 patch：find 从正文逐字复制（含标点，6–600 字，可以是整句甚至一整行【…】系统提示），replace 是替换后的文字（可以为空串表示删除，也可以补一两句衔接说明）。",
   "硬性要求：",
-  "1. find 在对应整章正文里必须只出现一次；不要选高频词、不要跨段落拼接、不要用省略号。",
-  "2. 只改与矛盾直接相关的数字/称呼/状态/句子，其余原文一个字都不要动。",
-  "3. 不新增剧情、人物、物品、设定；不调整段落顺序；不改文风。",
-  "4. 数值矛盾先定基准（最早明确值 + 正文写明的增减），通常只改错误的一侧，不要两边都改。",
-  "5. 如果矛盾需要补写场景、调换事件顺序或大段重写才能解决，就输出 {\"patches\":[]} 并在 note 里说明原因。",
-  "6. 单次最多 4 条，同一章最多 2 条。",
-  "7. 优先以【证据原句】为锚：find 直接取证据原句，或截取其中 6–240 字的一段，照抄标点与数字格式（如 12,600、92万）。",
-  "8. 证据原句里没有出现的句子，不要凭记忆补写；只有实在无法在原文里定位时才输出空 patches。",
+  "1. find 在对应整章正文里必须只出现一次；直接复制正文/索引里的整句，不要跨段拼接、不要用省略号、不要自己改写标点。",
+  "2. 只改与矛盾直接相关的数字/称呼/状态/句子；find 之外的任何文字都不要动。",
+  "3. 如果矛盾需要补一句解释（例如某人为什么提前恢复、道具为什么还能用），就改写包含该事实的整句，并最多补两句交代原因，不要另起新场景。",
+  "4. 数值矛盾先定基准（最早明确值 + 正文写明的增减 + 跨章数值序列），改与其他章冲突的一侧；如果两侧都错，按同一基准推算后一起改，保证前后能对上。",
+  "5. 证据原句已确认在正文里：优先把证据原句（或其所在整句/整行）当成 find，再在 replace 中修正。",
+  "6. 确实无法只靠替换一两句解决（需要调换事件顺序、删除整段剧情）时，输出 {\"patches\":[]}，并在 note 里写明卡在哪一句。",
+  "7. 单次最多 8 条，同一章最多 4 条。",
+  "8. 如果问题描述与正文不符（正文里根本没有这件事实），输出空 patches，并在 note 里写「正文未见该事实」，不要编造。",
+  "9. 积分/余额/倒计时/阶位是跨章链：你改了某章的值后，若相邻章节因此对不上，必须把相邻章节里冲突的那句也一起改（可以多条 patch 跨章），保证整条链从早到晚自洽。",
+  "10. 物品类先看【物品状态时间线】：哪一章的状态与后续用法冲突就改哪一章，并在同句补上「为什么还能用/为什么已失去」的交代，不要删掉后续剧情。",
   "只输出 JSON。",
   '【输出格式】{"patches":[{"chapter":18,"find":"原文片段","replace":"替换片段","reason":"一句话"}],"note":"可选"}',
 ].join("\n");
@@ -94,6 +98,62 @@ function pickChapters(issue: AuditIssue, db: Db, projectId: string): { chapter_i
   return rows.filter((r) => (r.content ?? "").trim().length > 0);
 }
 
+/** 相邻章节只取数值句，作为跨章推算的基准，不进入可改范围 */
+function neighborNumeric(issue: AuditIssue, db: Db, projectId: string): { chapter: number; lines: string[] }[] {
+  const wanted = [...new Set(issue.chapters)];
+  const lo = Math.min(...wanted) - 8;
+  const hi = Math.max(...wanted) + 8;
+  const rows = db
+    .prepare(
+      `SELECT chapter_idx, content FROM chapter
+        WHERE project_id = ? AND chapter_idx BETWEEN ? AND ?
+          AND chapter_idx NOT IN (${wanted.map(() => "?").join(",")})`,
+    )
+    .all(projectId, lo, hi, ...wanted) as unknown as { chapter_idx: number; content: string }[];
+  return numericIndex(rows).filter((r) => r.lines.length > 0);
+}
+
+/** 物品状态卡时间线：让模型直接看到「第 5 章已碎、第 6 章还在用」 */
+function itemTimelineBlock(issue: AuditIssue, db: Db, projectId: string): string {
+  if (issue.type !== "物品") return "";
+  const wanted = [...new Set(issue.chapters)];
+  const lo = Math.max(1, Math.min(...wanted) - 3);
+  const hi = Math.max(...wanted) + 3;
+  const rows = db
+    .prepare(
+      `SELECT chapter_idx, state_json FROM chapter_state
+        WHERE project_id = ? AND chapter_idx BETWEEN ? AND ? ORDER BY chapter_idx`,
+    )
+    .all(projectId, lo, hi) as unknown as { chapter_idx: number; state_json: string | null }[];
+  const text = `${issue.description} ${issue.suggestion ?? ""} ${(issue.evidence ?? []).map((e) => e.quote).join(" ")}`;
+  const traces = itemTimeline(rows, text);
+  if (!traces.length) return "";
+  return traces
+    .map(
+      (t) =>
+        `${t.name}：${t.states
+          .map((s) => `第${s.chapter}章 ${s.status}${s.holder ? `（${s.holder}持有）` : ""}`)
+          .join(" → ")}`,
+    )
+    .join("\n");
+}
+
+/** 按章序排列的数值序列：余额/倒计时/阶位的连续性一目了然 */
+function chainBlock(issue: AuditIssue, db: Db, projectId: string): string {
+  const wanted = [...new Set(issue.chapters)];
+  const lo = Math.min(...wanted) - 8;
+  const hi = Math.max(...wanted) + 8;
+  const rows = db
+    .prepare(
+      `SELECT chapter_idx, content FROM chapter
+        WHERE project_id = ? AND chapter_idx BETWEEN ? AND ? ORDER BY chapter_idx`,
+    )
+    .all(projectId, lo, hi) as unknown as { chapter_idx: number; content: string }[];
+  return numericIndex(rows)
+    .map((r) => `第${r.chapter}章：${r.lines.slice(0, 6).join(" ｜ ")}`)
+    .join("\n");
+}
+
 /**
  * 生成补丁。失败（模型不配合/输出不合法）时返回空数组，由调用方决定重试或转人工。
  */
@@ -106,15 +166,35 @@ export async function proposePatches(
   const rows = pickChapters(issue, db, projectId);
   if (rows.length === 0) return { patches: [], note: "涉及的章节没有正文" };
 
-  const full = rows.length <= 2;
+  // 涉及章节都尽量给全文：定位靠的是逐字复制，节选会让模型猜
   const body = rows
-    .map(
-      (r) =>
-        `【第${r.chapter_idx}章正文${full ? "" : "节选"}】\n${
-          full ? r.content.slice(0, 15000) : chapterExcerpt(r.content, 1500, 900)
-        }`,
-    )
+    .map((r) => `【第${r.chapter_idx}章正文】\n${r.content.slice(0, 20000)}`)
     .join("\n\n");
+
+  const anchors = findAnchors(rows, issue);
+  const anchorBlock = anchors.length
+    ? anchors
+        .map(
+          (a) =>
+            `第${a.chapter}章：「${a.quote}」\n  前文：…${a.before.trim().slice(-60)}\n  后文：${a.after.trim().slice(0, 60)}…`,
+        )
+        .join("\n")
+    : "（无）";
+
+  const index = numericIndex(rows);
+  const indexBlock = index.length
+    ? index
+        .map((r) => `第${r.chapter}章：\n${r.lines.map((l) => `  - ${l}`).join("\n")}`)
+        .join("\n")
+    : "（无）";
+
+  const neighbors = neighborNumeric(issue, db, projectId);
+  const neighborBlock = neighbors.length
+    ? neighbors.map((r) => `第${r.chapter}章：${r.lines.slice(0, 8).join(" ｜ ")}`).join("\n")
+    : "";
+
+  const chain = chainBlock(issue, db, projectId);
+  const itemBlock = itemTimelineBlock(issue, db, projectId);
 
   const evidence = issue.evidence?.length
     ? issue.evidence.map((e) => `第${e.chapter}章「${e.quote}」`).join("\n")
@@ -125,7 +205,7 @@ export async function proposePatches(
     cfg,
     schema: patchSchema,
     stage: `audit.patch.${issue.chapters.join("-")}`,
-    maxTokens: 1800,
+    maxTokens: 2600,
     temperature: 0.1,
     timeoutMs: 180_000,
     repairs: 1,
@@ -136,12 +216,17 @@ export async function proposePatches(
       issue.description,
       issue.suggestion ? `【建议改法】${issue.suggestion}` : "",
       `【证据原句】\n${evidence}`,
+      `【证据锚点（已确认存在于正文，可直接整句复制作 find）】\n${anchorBlock}`,
+      `【可改章节的数值/状态索引（find 直接照抄其中一行即可）】\n${indexBlock}`,
+      chain ? `【跨章数值序列（按章序；余额/倒计时/阶位必须沿这条链保持一致）】\n${chain}` : "",
+      itemBlock ? `【物品状态时间线（状态卡抽取，可直接定位在第几章出问题）】\n${itemBlock}` : "",
+      neighborBlock ? `【相邻章节数值（只作推算基准，禁止修改）】\n${neighborBlock}` : "",
       opts.authorityBlock ? `【当前状态卡（数值/物品的权威口径）】\n${opts.authorityBlock}` : "",
       opts.feedback ? `【上次输出被拒的原因，请修正】\n${opts.feedback}` : "",
       "",
       body,
       "",
-      "请输出最多 4 条最小替换补丁。",
+      "请输出最多 8 条最小替换补丁；find 必须逐字来自上面的正文或索引。",
     ]
       .filter(Boolean)
       .join("\n"),

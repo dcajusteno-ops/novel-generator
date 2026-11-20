@@ -28,6 +28,9 @@ import {
   restoreChapters,
   type ApplyPatchesResult,
 } from "./patch.ts";
+import { rejectionFeedback } from "./locate.ts";
+import { editNumbers } from "./numericEdit.ts";
+import { fixIssueBySentence } from "./sentenceFix.ts";
 import type { JobProgress } from "../jobs/runner.ts";
 
 export interface FixContext {
@@ -78,8 +81,23 @@ export function isFixable(issue: AuditIssue): boolean {
  * 直接转「整章重写」由用户确认，避免自动改出一堆新问题。
  */
 export function needsFullRewrite(issue: AuditIssue): boolean {
-  if (issue.chapters.length > 3) return true;
-  return /(结构|顺序|重复|倒叙|视角|支线|剧情逻辑)/.test(`${issue.type}${issue.description.slice(0, 40)}`);
+  // 定点替换现在允许整句/整段（≤600 字）并补衔接句，2–4 章的剧情问题也先让模型试；
+  // 只有牵涉章节太多、补丁无法收敛时才转人工
+  return issueScope(issue).chapters.length > 4;
+}
+
+/**
+ * 检测描述里常提到第三、四章（如「第24章又写她记得…」），但 chapters 只列了 22、23。
+ * 补丁如果看不到第 24 章，就只能空手而归；把描述/建议里出现的章号并进修复范围。
+ */
+export function issueScope(issue: AuditIssue): AuditIssue {
+  const text = `${issue.description} ${issue.suggestion ?? ""}`;
+  const extra = new Set<number>();
+  for (const m of text.matchAll(/第\s*(\d{1,4})\s*章/g)) extra.add(Number(m[1]));
+  if (extra.size === 0) return issue;
+  const chapters = [...new Set([...issue.chapters, ...extra])].sort((a, b) => a - b);
+  if (chapters.length === issue.chapters.length) return issue;
+  return { ...issue, chapters };
 }
 
 const METRIC_PATTERNS: { key: string; re: RegExp }[] = [
@@ -195,6 +213,7 @@ async function verifySingleIssue(
   target: number,
   db: Db,
   signal: AbortSignal,
+  patched?: { chapter: number; find: string; replace: string }[],
 ): Promise<{ resolved: boolean; note?: string; newIssues: AuditIssue[] }> {
   const ch = db
     .prepare(`SELECT content FROM chapter WHERE project_id = ? AND chapter_idx = ?`)
@@ -240,6 +259,12 @@ async function verifySingleIssue(
           ? `原文：${issue.evidence.map((e) => `第${e.chapter}章「${e.quote}」`).join("；")}`
           : "",
         issue.suggestion ? `建议：${issue.suggestion}` : "",
+        patched?.length
+          ? `\n【本次修改】（逐条列出，用于判断矛盾是否真的消除）\n${patched
+              .slice(0, 6)
+              .map((p) => `第${p.chapter}章：「${p.find}」 → 「${p.replace}」`)
+              .join("\n")}`
+          : "",
         relatedText ? `\n【相关章节正文（既定事实）】\n${relatedText}` : "",
         "",
         `【修订后的第 ${target} 章正文】`,
@@ -391,7 +416,8 @@ export async function fixAuditIssues(
       continue;
     }
 
-    if (needsFullRewrite(issue)) {
+    const scope = issueScope(issue);
+    if (needsFullRewrite(scope)) {
       queue[qp].status = "needsRewrite";
       queue[qp].note = "跨章过多，建议整章重写";
       needsRewrite += 1;
@@ -405,32 +431,82 @@ export async function fixAuditIssues(
 
     let res: ApplyPatchesResult | null = null;
     try {
-      let proposal = await proposePatches(projectId, issue, db, { signal: ctx.signal });
-      if (proposal.patches.length === 0 && !ctx.signal.aborted) {
-        // 一次反馈重试：把「没有可改片段」当成一种反馈
-        proposal = await proposePatches(projectId, issue, db, {
-          signal: ctx.signal,
-          feedback: proposal.note || "上次没有给出补丁；如果确实只需改数字/称呼，请给出最小替换。",
-        });
-      }
-      if (proposal.patches.length === 0) {
-        queue[qp].status = "needsRewrite";
-        queue[qp].note = proposal.note?.slice(0, 100) || "模型未给出可用的最小补丁";
-        needsRewrite += 1;
-        doneCount += 1;
-        publish(`转人工重写：${label}`);
-        continue;
+      // 数值/物品类问题把状态卡作为权威基线一起给模型，减少「两边都改」或改错侧
+      const authority =
+        /能力|物品|设定|时间线/.test(scope.type) && scope.chapters.length > 0
+          ? renderStateBlock(projectId, Math.max(...scope.chapters), db)
+          : "";
+      const numeric = /积分|余额|寿命|融合度|倒计时|清醒度|意识稳定|完整度|污染率|修正值|阶位|等级/.test(
+        `${scope.type} ${scope.description}`,
+      );
+
+      if (numeric) {
+        // 数值类：模型只回答「第几号句的数字改成多少」，定位由程序完成
+        const r = await editNumbers(projectId, scope, db, { signal: ctx.signal, authorityBlock: authority });
+        res = r.result;
+        if (!res || res.applied.length === 0) {
+          const s = await fixIssueBySentence(projectId, scope, db, {
+            signal: ctx.signal,
+            authorityBlock: authority,
+            feedback: r.note,
+          });
+          if (s.result?.applied.length) res = s.result;
+        }
+      } else {
+        let proposal = await proposePatches(projectId, scope, db, { signal: ctx.signal, authorityBlock: authority });
+        if (proposal.patches.length === 0 && !ctx.signal.aborted) {
+          // 一次反馈重试：把「没有可改片段」当成一种反馈
+          proposal = await proposePatches(projectId, scope, db, {
+            signal: ctx.signal,
+            authorityBlock: authority,
+            feedback:
+              (proposal.note ? `上次说明：${proposal.note}\n` : "") +
+              "请优先把证据原句（或它所在的整句/整行）当作 find，只改其中错误的一侧；若确实必须补写，就改写包含该事实的整句并补一两句衔接。",
+          });
+        }
+        if (proposal.patches.length) {
+          res = applyPatches(projectId, proposal.patches, db);
+          if (res.applied.length === 0) {
+            const rows = db
+              .prepare(
+                `SELECT chapter_idx, content FROM chapter
+                  WHERE project_id = ? AND chapter_idx IN (${[...new Set(scope.chapters)].map(() => "?").join(",")})`,
+              )
+              .all(projectId, ...[...new Set(scope.chapters)].map(Number)) as unknown as {
+              chapter_idx: number;
+              content: string;
+            }[];
+            const why = rejectionFeedback(rows, res.rejected);
+            const retry = await proposePatches(projectId, scope, db, {
+              signal: ctx.signal,
+              authorityBlock: authority,
+              feedback: why,
+            });
+            if (retry.patches.length) res = applyPatches(projectId, retry.patches, db);
+            if (!res || res.applied.length === 0) {
+              // 定点替换定位失败 → 句子级兜底：程序切句，模型只选编号
+              const s = await fixIssueBySentence(projectId, scope, db, {
+                signal: ctx.signal,
+                authorityBlock: authority,
+                feedback: why,
+              });
+              if (s.result?.applied.length) res = s.result;
+            }
+          }
+        } else {
+          // 模型没给出 find/replace：直接走句子级（它只回答编号，不受复制误差影响）
+          const s = await fixIssueBySentence(projectId, scope, db, {
+            signal: ctx.signal,
+            authorityBlock: authority,
+            feedback: proposal.note,
+          });
+          if (s.result?.applied.length) res = s.result;
+        }
       }
 
-      res = applyPatches(projectId, proposal.patches, db);
-      if (res.applied.length === 0) {
-        const why = res.rejected.map((r) => `第${r.chapter}章 ${r.reason}`).join("；");
-        const retry = await proposePatches(projectId, issue, db, { signal: ctx.signal, feedback: why });
-        if (retry.patches.length) res = applyPatches(projectId, retry.patches, db);
-      }
-      if (res.applied.length === 0) {
+      if (!res || res.applied.length === 0) {
         queue[qp].status = "needsRewrite";
-        queue[qp].note = `定点替换定位失败：${res.rejected.map((r) => r.reason).slice(0, 2).join("；")}`;
+        queue[qp].note = "模型未能定位到可改的句子";
         needsRewrite += 1;
         doneCount += 1;
         publish(`定位失败，转人工：${label}`);
@@ -438,7 +514,7 @@ export async function fixAuditIssues(
       }
 
       const target = Math.max(...res.applied.map((p) => p.chapter));
-      const verdict = await verifySingleIssue(projectId, issue, target, db, ctx.signal);
+      const verdict = await verifySingleIssue(projectId, issue, target, db, ctx.signal, res.applied);
       if (verdict.newIssues.some((n) => evidenceIntroducedByPatch(res!, n))) {
         restoreChapters(projectId, res, db);
         queue[qp].status = "failed";
