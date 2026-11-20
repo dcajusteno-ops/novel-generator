@@ -14,6 +14,8 @@ interface AuditIssue {
   description: string;
   suggestion?: string;
   source: "local" | "llm";
+  evidence?: { chapter: number; quote: string }[];
+  fingerprint?: string;
 }
 
 interface AuditDiff {
@@ -27,7 +29,15 @@ interface AuditDiff {
 interface AuditReport {
   createdAt: number;
   range: { from: number; to: number };
-  stats: { chapters: number; words: number; outlines: number; summaries: number; failedChunks?: number };
+  stats: {
+    chapters: number;
+    words: number;
+    outlines: number;
+    summaries: number;
+    failedChunks?: number;
+    unverified?: number;
+    rawLlm?: number;
+  };
   summary: { errors: number; warnings: number; infos: number };
   issues: AuditIssue[];
   diff?: AuditDiff | null;
@@ -63,8 +73,8 @@ const SEVERITY: Record<Severity, { label: string; cls: string; dot: string; btn:
 const QUEUE_STATUS: Record<string, { label: string; cls: string; dot: string }> = {
   pending: { label: "等待中", cls: "text-muted", dot: "bg-muted/40" },
   running: { label: "修复中", cls: "text-primary", dot: "bg-primary animate-pulse" },
-  done: { label: "已修复", cls: "text-ok", dot: "bg-ok" },
-  failed: { label: "未通过", cls: "text-danger", dot: "bg-danger" },
+  done: { label: "未再检出", cls: "text-ok", dot: "bg-ok" },
+  failed: { label: "仍存在", cls: "text-danger", dot: "bg-danger" },
 };
 
 function fmtTime(ts: number): string {
@@ -77,7 +87,12 @@ function fmtTime(ts: number): string {
 }
 
 function isFixable(issue: AuditIssue): boolean {
-  return issue.source === "llm" && issue.chapters.length > 0;
+  return (
+    issue.source === "llm" &&
+    issue.chapters.length > 0 &&
+    Array.isArray(issue.evidence) &&
+    issue.evidence.length > 0
+  );
 }
 
 export default function AuditPage() {
@@ -143,7 +158,7 @@ export default function AuditPage() {
         } else if (nextMode === "fix") {
           if (fresh?.diff && (fresh.diff.resolvedCount > 0 || fresh.diff.addedCount > 0)) {
             setNotice(
-              `修复完成：已解决 ${fresh.diff.resolvedCount} 条，新增 ${fresh.diff.addedCount} 条，仍有 ${fresh.issues.length} 条`,
+              `修复完成：不再出现 ${fresh.diff.resolvedCount} 条，新发现 ${fresh.diff.addedCount} 条，仍在 ${fresh.issues.length} 条`,
             );
           } else {
             setNotice(finalMessage || "修复完成，已重新检测");
@@ -266,8 +281,8 @@ export default function AuditPage() {
         </Link>
         <h1 className="mt-2 font-ui text-xl font-semibold">全文检测</h1>
         <p className="mt-1 text-xs text-muted">
-          检查人物、时间线、能力、物品、设定和伏笔的跨章矛盾；会先做本地结构检查，再分段做连续性审校。
-          不同轮次的问题数会受分段超时和措辞粒度影响，看「相比上次」更准确。
+          检查人物、时间线、能力、物品、设定和伏笔的跨章矛盾。只统计能在正文里找到原句的问题，摘要只用于定位；
+          跨段线索也会回正文核对后再计入。
         </p>
       </div>
 
@@ -308,8 +323,8 @@ export default function AuditPage() {
           <div className="flex flex-wrap items-center gap-2">
             <div className="text-xs text-ink">修复列表</div>
             <span className="text-2xs text-muted">
-              已修复 {queueDone} / 共 {fixQueue.length}
-              {queueFailed > 0 ? ` · 未通过 ${queueFailed}` : ""}
+              未再检出 {queueDone} / 共 {fixQueue.length}
+              {queueFailed > 0 ? ` · 仍存在 ${queueFailed}` : ""}
             </span>
             <div className="ml-auto flex items-center gap-2">
               {running && mode === "fix" && <span className="text-2xs text-primary">逐条修复中…</span>}
@@ -360,20 +375,34 @@ export default function AuditPage() {
             </div>
           )}
 
+          {(report.stats.unverified ?? 0) > 0 && (
+            <div className="mb-3 rounded-lg border border-line bg-elevated px-3 py-2 text-2xs text-muted">
+              已过滤 {report.stats.unverified} 条
+              {report.stats.rawLlm ? `（模型共报出 ${report.stats.rawLlm} 条）` : ""}
+              无法在正文中定位的问题：摘要转述、回忆当成本次发生、或模型臆测，都不计入下面的列表。
+            </div>
+          )}
+
+          {report.issues.some((i) => i.source === "llm" && (i.evidence?.length ?? 0) === 0) && (
+            <div className="mb-3 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-2xs text-warn">
+              这份报告来自旧版检测：模型问题没有原文依据，不能自动修复。请先点「重新检测」生成可核对的新报告。
+            </div>
+          )}
+
           <div className="mb-3 flex flex-wrap items-center gap-2">
             <span className={`chip border ${SEVERITY.error.cls}`}>错误 {report.summary.errors}</span>
             <span className={`chip border ${SEVERITY.warn.cls}`}>警告 {report.summary.warnings}</span>
             <span className={`chip border ${SEVERITY.info.cls}`}>提示 {report.summary.infos}</span>
             {report.diff && (report.diff.resolvedCount > 0 || report.diff.addedCount > 0) && (
               <>
-                <span className="text-2xs text-ok">已解决 {report.diff.resolvedCount}</span>
-                <span className="text-2xs text-danger">新增 {report.diff.addedCount}</span>
-                <span className="text-2xs text-muted/70">仍有 {report.diff.retained}</span>
+                <span className="text-2xs text-ok">不再出现 {report.diff.resolvedCount}</span>
+                <span className="text-2xs text-danger">新发现 {report.diff.addedCount}</span>
+                <span className="text-2xs text-muted/70">仍在 {report.diff.retained}</span>
               </>
             )}
             {fixableCount > 0 && (
               <span className="text-2xs text-primary/80">
-                其中 {fixableCount} 条可自动修复；单条修复不会重跑全书
+                全部 {fixableCount} 条可自动修复；单条修复不会重跑全书
               </span>
             )}
             <span className="ml-auto text-2xs text-muted/50">
@@ -424,11 +453,20 @@ export default function AuditPage() {
                             修复这条
                           </button>
                         ) : (
-                          <span className="text-[10px] opacity-60">需手动处理</span>
+                          <span className="text-[10px] opacity-60">结构问题</span>
                         )}
                       </span>
                     </div>
                     <div className="mt-1.5 text-xs leading-relaxed text-ink/90">{issue.description}</div>
+                    {issue.evidence && issue.evidence.length > 0 && (
+                      <div className="mt-1 space-y-0.5 border-l-2 border-current/20 pl-2 text-2xs italic text-muted/80">
+                        {issue.evidence.map((e, k) => (
+                          <div key={`${e.chapter}-${k}`}>
+                            第{e.chapter}章原文：{e.quote}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                     {issue.suggestion && <div className="mt-1 text-2xs text-muted">建议：{issue.suggestion}</div>}
                   </div>
                 );

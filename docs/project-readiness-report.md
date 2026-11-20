@@ -1,5 +1,7 @@
 # Novel Generator 项目可用性报告
 
+> 本报告记录 v0.0.1 的验收状态。v0.0.1.1 的全文检测 / 自动修复 / 数值台账变更见根目录 `README.md` 与 `CHANGELOG.md`。
+
 日期：2026-11-18  
 项目目录：`F:\demo\Novel Generator_001`  
 当前演示项目：`01M7Q467TXHHSQDEY1413A71KZ`《被逐宗门我记下生死簿》

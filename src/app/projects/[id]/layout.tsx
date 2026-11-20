@@ -60,6 +60,7 @@ const JOB_LABEL: Record<string, string> = {
   autopilot: "自动巡航",
   audit: "全文检测",
   "audit.fix": "一键修复",
+  "ledger.extract": "数值台账",
   extra: "番外",
   volume: "卷纲",
 };
@@ -198,7 +199,10 @@ export default function ProjectWorkspaceLayout({ children }: { children: React.R
     },
     {
       title: "质检",
-      items: [{ id: "audit", label: "全文检测", href: `/projects/${id}/audit` }],
+      items: [
+        { id: "audit", label: "全文检测", href: `/projects/${id}/audit` },
+        { id: "ledger", label: "数值台账", href: `/projects/${id}/ledger` },
+      ],
     },
   ];
 
@@ -296,7 +300,9 @@ export default function ProjectWorkspaceLayout({ children }: { children: React.R
                       ? `/projects/${id}/chapters/${j.progress.current ?? nextIdx}`
                       : j.stage === "chapter.write"
                         ? `/projects/${id}/chapters/${j.scopeKey ?? nextIdx}`
-                        : `/projects/${id}/chapters`
+                        : j.stage === "ledger.extract"
+                          ? `/projects/${id}/ledger`
+                          : `/projects/${id}/chapters`
                   }
                   className="block rounded-lg border border-primary/30 bg-primary/10 px-2.5 py-1.5 transition-colors hover:border-primary/60"
                 >

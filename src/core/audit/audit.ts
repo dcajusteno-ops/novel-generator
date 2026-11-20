@@ -7,19 +7,43 @@ import { now, ulid } from "../util/id.ts";
 import { genreContract } from "../recipes/context.ts";
 import type { JobProgress } from "../jobs/runner.ts";
 
+const evidenceSchema = z.object({
+  chapter: z.number().int().min(1),
+  quote: z.string().min(6).max(240),
+});
+
 const issueSchema = z.object({
   severity: z.enum(["error", "warn", "info"]),
   type: z.string().min(2).max(20),
   chapters: z.array(z.number().int().min(1)).max(8),
   description: z.string().min(6).max(240),
   suggestion: z.string().max(200).optional(),
+  /** 每一章各一条原文原句；缺任何一章的问题在入库前会被过滤 */
+  evidence: z.array(evidenceSchema).max(8).optional(),
 });
 
 const batchSchema = z.object({ issues: z.array(issueSchema).max(12) });
 
+/** 跨段线索筛查：只产出「可疑章节对」，不直接产出问题 */
+const candidateSchema = z.object({
+  candidates: z
+    .array(
+      z.object({
+        chapters: z.array(z.number().int().min(1)).min(2).max(3),
+        fact: z.string().min(6).max(160),
+      }),
+    )
+    .max(8),
+});
+
 export { issueSchema as auditIssueSchema };
 
 export type AuditSeverity = "error" | "warn" | "info";
+
+export interface AuditEvidence {
+  chapter: number;
+  quote: string;
+}
 
 export interface AuditIssue {
   severity: AuditSeverity;
@@ -28,12 +52,26 @@ export interface AuditIssue {
   description: string;
   suggestion?: string;
   source: "local" | "llm";
+  /** 每一章各一条正文原句，用来证明问题不是摘要转述或模型臆测 */
+  evidence?: AuditEvidence[];
+  /** 稳定指纹：类型 + 关键实体/数值，用于跨轮次匹配 */
+  fingerprint?: string;
 }
 
 export interface AuditReport {
   createdAt: number;
   range: { from: number; to: number };
-  stats: { chapters: number; words: number; outlines: number; summaries: number; failedChunks?: number };
+  stats: {
+    chapters: number;
+    words: number;
+    outlines: number;
+    summaries: number;
+    failedChunks?: number;
+    /** 因找不到原文依据被过滤的模型问题数 */
+    unverified?: number;
+    /** 模型原始报出的问题数（未过滤前） */
+    rawLlm?: number;
+  };
   summary: { errors: number; warnings: number; infos: number };
   issues: AuditIssue[];
   /** 与上一次报告相比的变化，用于解释「为什么这次问题变多了」 */
@@ -51,6 +89,8 @@ export interface AuditDiff {
 export interface AuditOptions {
   from?: number;
   to?: number;
+  /** 修复后的定向复检：只返回结果，不覆盖整本报告 */
+  persist?: boolean;
 }
 
 export interface AuditContext {
@@ -68,7 +108,25 @@ export function getAuditReport(projectId: string, db: Db = ensureMigrated()): Au
     | undefined;
   if (!row) return null;
   try {
-    return JSON.parse(row.value_json) as AuditReport;
+    const report = JSON.parse(row.value_json) as AuditReport;
+    // 兼容旧格式：evidence 不是数组的一律丢弃，避免修复/页面读到字符串证据
+    report.issues = (report.issues ?? []).map((i) => ({
+      ...i,
+      evidence: Array.isArray(i.evidence) ? i.evidence : undefined,
+    }));
+    // 旧报告没有指纹：读取时补齐，保证和本轮问题可比
+    if (report.issues.some((i) => !i.fingerprint)) {
+      try {
+        const entities = loadAuditEntities(projectId, db);
+        report.issues = report.issues.map((i) =>
+          i.fingerprint ? i : { ...i, fingerprint: issueFingerprint(i, entities) },
+        );
+      } catch {
+        /* 读报告不因为指纹补齐失败而中断 */
+      }
+    }
+    report.issues.sort(auditIssueOrder);
+    return report;
   } catch {
     return null;
   }
@@ -88,29 +146,14 @@ function logUsage(db: Db, projectId: string, stage: string, u: { model: string; 
   ).run(ulid(), projectId, stage, u.model, u.promptTokens, u.completionTokens, u.latencyMs, now());
 }
 
-function dedupe(issues: AuditIssue[]): AuditIssue[] {
-  const out: AuditIssue[] = [];
-  for (const issue of issues) {
-    const hit = out.find(
-      (o) =>
-        o.type === issue.type &&
-        o.chapters.some((n) => issue.chapters.includes(n)) &&
-        similarity(o.description, issue.description) >= 0.5,
-    );
-    if (hit) {
-      if (SEVERITY_ORDER[issue.severity] < SEVERITY_ORDER[hit.severity]) hit.severity = issue.severity;
-      for (const n of issue.chapters) {
-        if (hit.chapters.length < 8 && !hit.chapters.includes(n)) hit.chapters.push(n);
-      }
-      continue;
-    }
-    out.push({ ...issue, chapters: [...issue.chapters] });
-  }
-  return out;
+function normText(s: string): string {
+  // 去掉所有空白、标点和符号，只留下文字与数字；避免全角/半角、引号差异导致证据匹配失败
+  return s.replace(/[\s\p{P}\p{S}]/gu, "");
 }
 
-function normText(s: string): string {
-  return s.replace(/[\s，。；、,:：""''（）()《》【】!?！？…—\-·]/g, "");
+/** 证据匹配用：和正文使用同一套归一化 */
+function normEvidence(s: string): string {
+  return normText(s);
 }
 
 function similarity(a: string, b: string): number {
@@ -130,19 +173,115 @@ function similarity(a: string, b: string): number {
   return inter / (ga.size + gb.size - inter);
 }
 
-/** 同一处矛盾：类型相同、章节有交集、描述相似 */
-function sameIssue(a: AuditIssue, b: AuditIssue): boolean {
+/** 正文节选：开头 + 结尾，中间标注省略，避免只给摘要 */
+export function chapterExcerpt(content: string, head = 1000, tail = 700): string {
+  const text = content.trim();
+  if (text.length <= head + tail) return text;
+  return [
+    text.slice(0, head),
+    `……（中间省略 ${text.length - head - tail} 字）……`,
+    text.slice(-tail),
+  ].join("\n");
+}
+
+/** 小说里的专名（人物/设定/伏笔/金手指），用来生成问题指纹 */
+export function loadAuditEntities(projectId: string, db: Db): string[] {
+  const names = new Set<string>();
+  const push = (v: unknown) => {
+    if (typeof v !== "string") return;
+    const s = v.trim();
+    // 过滤 key 形式的英文 slug（world.geo / protagonist_voice），只留可读专名
+    if (s.length < 2 || s.length > 12 || /[._a-zA-Z]/.test(s)) return;
+    names.add(s);
+  };
+  const queries = [
+    `SELECT name AS v FROM character WHERE project_id = ?`,
+    `SELECT title AS v FROM setting_entry WHERE project_id = ?`,
+    `SELECT title AS v FROM foreshadow WHERE project_id = ?`,
+    `SELECT key AS v FROM foreshadow WHERE project_id = ?`,
+    `SELECT name AS v FROM golden_finger WHERE project_id = ?`,
+    `SELECT key AS v FROM canon_constraint WHERE project_id = ?`,
+  ];
+  for (const sql of queries) {
+    try {
+      const rows = db.prepare(sql).all(projectId) as unknown as { v: string }[];
+      for (const r of rows) push(r.v);
+    } catch {
+      /* 表结构不一致时跳过，指纹退化为数字/引号词 */
+    }
+  }
+  return [...names].sort((a, b) => b.length - a.length);
+}
+
+function keyTokens(text: string, entities: string[]): string[] {
+  const tokens = new Set<string>();
+  for (const e of entities) if (text.includes(e)) tokens.add(e);
+  for (const m of text.matchAll(/\d+(?:\.\d+)?%?/g)) tokens.add(m[0]);
+  for (const m of text.matchAll(/[「『“"]([^」』”"]{2,12})[」』”"]/g)) tokens.add(m[1]);
+  return [...tokens].sort();
+}
+
+/** 类型 + 关键实体/数值：换措辞后也能认出是同一条问题 */
+export function issueFingerprint(issue: AuditIssue, entities: string[]): string {
+  return `${issue.type}|${keyTokens(issue.description, entities).slice(0, 8).join(",")}`;
+}
+
+/** 指纹里的关键实体/数值足够具体，才允许直接认成同一条 */
+function strongFingerprint(fp: string): boolean {
+  const parts = (fp.split("|")[1] ?? "").split(",").filter(Boolean);
+  if (parts.length >= 2) return true;
+  return parts.some((p) => p.replace(/\D/g, "").length >= 2);
+}
+
+/** 同一条问题：类型相同、章节有交集，指纹足够具体且相同，或描述接近 */
+export function sameAuditIssue(a: AuditIssue, b: AuditIssue): boolean {
   if (a.type !== b.type) return false;
   if (!a.chapters.some((n) => b.chapters.includes(n))) return false;
+  const fa = a.fingerprint ?? "";
+  const fb = b.fingerprint ?? "";
+  if (fa && fb && fa === fb && strongFingerprint(fa)) return true;
   return similarity(a.description, b.description) >= 0.3;
 }
 
-function diffIssues(prev: AuditIssue[], next: AuditIssue[]): AuditDiff {
+/** 合并重复问题：同一条指纹、同一句原文证据，或描述高度相似 */
+export function dedupeAuditIssues(issues: AuditIssue[]): AuditIssue[] {
+  const out: AuditIssue[] = [];
+  for (const issue of issues) {
+    const hit = out.find((o) => {
+      if (o.type !== issue.type) return false;
+      if (!o.chapters.some((n) => issue.chapters.includes(n))) return false;
+      const fa = o.fingerprint ?? "";
+      const fb = issue.fingerprint ?? "";
+      if (fa && fb && fa === fb && strongFingerprint(fa)) return true;
+      const evKey = (ev?: AuditEvidence[]) =>
+        (ev ?? [])
+          .map((e) => `${e.chapter}:${normEvidence(e.quote)}`)
+          .sort()
+          .join("|");
+      const ea = evKey(o.evidence);
+      const eb = evKey(issue.evidence);
+      if (ea.length >= 8 && ea === eb) return true;
+      return similarity(o.description, issue.description) >= 0.5;
+    });
+    if (hit) {
+      if (SEVERITY_ORDER[issue.severity] < SEVERITY_ORDER[hit.severity]) hit.severity = issue.severity;
+      for (const n of issue.chapters) {
+        if (hit.chapters.length < 8 && !hit.chapters.includes(n)) hit.chapters.push(n);
+      }
+      if (!hit.evidence && issue.evidence) hit.evidence = issue.evidence;
+      continue;
+    }
+    out.push({ ...issue, chapters: [...issue.chapters] });
+  }
+  return out;
+}
+
+export function diffAuditIssues(prev: AuditIssue[], next: AuditIssue[]): AuditDiff {
   const used = new Set<number>();
   const resolved: AuditIssue[] = [];
   let retained = 0;
   for (const old of prev) {
-    const idx = next.findIndex((n, i) => !used.has(i) && sameIssue(old, n));
+    const idx = next.findIndex((n, i) => !used.has(i) && sameAuditIssue(old, n));
     if (idx >= 0) {
       used.add(idx);
       retained++;
@@ -160,33 +299,143 @@ function diffIssues(prev: AuditIssue[], next: AuditIssue[]): AuditDiff {
   };
 }
 
+/**
+ * 修复前检查：问题引用的原文是否还在。
+ * 前序章节一旦被改写，后续条目的“矛盾描述”就过期了，不能再拿来改下一章。
+ */
+export function issueEvidenceStillValid(projectId: string, issue: AuditIssue, db: Db): boolean {
+  if (!issue.evidence?.length) return false;
+  const chapters = [...new Set(issue.evidence.map((e) => e.chapter))];
+  if (!chapters.length) return false;
+  const rows = db
+    .prepare(
+      `SELECT chapter_idx, content FROM chapter
+        WHERE project_id = ? AND chapter_idx IN (${chapters.map(() => "?").join(",")})`,
+    )
+    .all(projectId, ...chapters) as unknown as { chapter_idx: number; content: string }[];
+  const byChapter = new Map(rows.map((r) => [r.chapter_idx, normEvidence(r.content)]));
+  return issue.evidence.every((ev) => {
+    const parts = ev.quote
+      .replace(/（?中间省略\s*\d+\s*字）?/g, "……")
+      .trim()
+      .split(/…+|\.{3,}|\[\s*省略\s*\]/)
+      .map(normEvidence)
+      .filter((p) => p.length >= 6);
+    return (
+      parts.length > 0 && parts.every((p) => (byChapter.get(ev.chapter) ?? "").includes(p))
+    );
+  });
+}
+
+/**
+ * 把模型问题落到正文上：
+ * - 没有 evidence 或 evidence 在相关章节正文里找不到 → 丢弃（摘要转述/臆测）
+ * - 所有问题补齐稳定指纹，并标出只能人工处理的类型
+ */
+export function groundAuditIssues(
+  projectId: string,
+  issues: AuditIssue[],
+  db: Db,
+): { issues: AuditIssue[]; unverified: number } {
+  const entities = loadAuditEntities(projectId, db);
+  const rows = db
+    .prepare(`SELECT chapter_idx, content FROM chapter WHERE project_id = ?`)
+    .all(projectId) as unknown as { chapter_idx: number; content: string }[];
+  const byChapter = new Map(rows.map((r) => [r.chapter_idx, normEvidence(r.content)]));
+  let unverified = 0;
+  const kept: AuditIssue[] = [];
+
+  for (const issue of issues) {
+    const fingerprint = issue.fingerprint ?? issueFingerprint(issue, entities);
+    if (issue.source === "llm") {
+      const items = issue.evidence ?? [];
+      const required = (issue.chapters.length ? issue.chapters : [...byChapter.keys()]).filter((n) =>
+        byChapter.has(n),
+      );
+      if (!items.length || required.length === 0) {
+        unverified++;
+        continue;
+      }
+      const covered = new Set<number>();
+      let ok = true;
+      for (const ev of items) {
+        if (!required.includes(ev.chapter)) continue;
+        const parts = ev.quote
+          .replace(/（?中间省略\s*\d+\s*字）?/g, "……")
+          .trim()
+          .split(/…+|\.{3,}|\[\s*省略\s*\]/)
+          .map(normEvidence)
+          .filter((p) => p.length >= 6);
+        if (!parts.length || !parts.every((p) => (byChapter.get(ev.chapter) ?? "").includes(p))) {
+          ok = false;
+          break;
+        }
+        covered.add(ev.chapter);
+      }
+      // 涉及几章就要有几章的原文；缺一侧的“矛盾”多半是摘要转述或臆测
+      if (!ok || required.some((n) => !covered.has(n))) {
+        unverified++;
+        continue;
+      }
+    }
+    kept.push({ ...issue, fingerprint });
+  }
+
+  return { issues: kept, unverified };
+}
+
 const SEVERITY_ORDER: Record<AuditSeverity, number> = { error: 0, warn: 1, info: 2 };
+
+/** 同级问题保持报告顺序；修复阶段统一由队列处理 */
+export function auditIssueOrder(a: AuditIssue, b: AuditIssue): number {
+  return SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity];
+}
 
 const SYSTEM_CHUNK = [
   "你是这部小说的连续性审校。只找硬伤，不做文笔评价，不提剧情偏好。",
+  "下面每章会给章纲、摘要和正文节选。摘要只用于定位，不能作为报错依据；必须按正文节选核对。",
   "重点检查：",
   "1. 人物：姓名、身份、关系、称呼前后矛盾；已死/离场人物再次正常出场。",
   "2. 时间线：事件顺序倒置、同一天发生了互斥的事、季节/年龄倒退。",
   "3. 能力与资源：等级/功法/伤势倒退；物品已经丢失或用掉却再次出现。",
   "4. 设定：地点、势力、世界规则前后冲突；与章纲目标明显不符。",
   "5. 伏笔：明确写了却没有回收，或回收方式与埋设时矛盾。",
+  "【排除项】没有铺垫、没有介绍、节奏拖沓、人物未提前登记都不算硬伤；只有事实互斥才报。伏笔只要还有回收空间就不算问题，除非已经过了明确期限或被后续内容明确否定。同一人物用身份称呼和姓名交替不算矛盾，除非原文明确写成两个人；某一章没出现姓名也不算矛盾。物品碎裂后，后文使用残片/碎片/余韵不算「再次出现」，只要文本写明了残片状态和代价；只有残片被写成完好物品时才报。",
+  "description 只能使用正文节选中的事实，不得引用摘要或章纲。",
+  "【证据要求】chapters 里列出的每一章都要给一条 evidence：从该章正文节选里逐字复制一句原话（不少于 10 个字），不得改写、不得拼接。缺任何一章的原句就不要报这条问题。",
+  "suggestion 必须写成可执行的跨章修复方案：先写基准（取哪一章的哪个事实），再写需要改哪些章的哪句话、改成什么；不要写“建议统一/建议调整”这种空话。",
+  "【判定口径】回忆、转述、假设、预判、计划都不算「当前发生」；只有当前发生的动作/状态，才能和另一章的当前状态构成矛盾。",
   "只输出 JSON，不要解释。",
-  '【输出格式】{"issues":[{"severity":"error|warn|info","type":"人物|时间线|能力|物品|设定|伏笔","chapters":[12,18],"description":"具体矛盾：第12章写A，第18章写成B","suggestion":"最小改法"}]}',
+  '【输出格式】{"issues":[{"severity":"error|warn|info","type":"人物|时间线|能力|物品|设定|伏笔","chapters":[12,18],"description":"具体矛盾：第12章写A，第18章写成B","suggestion":"最小改法","evidence":[{"chapter":12,"quote":"第12章原文原句"},{"chapter":18,"quote":"第18章原文原句"}]}]}',
   "没有发现问题就输出 {\"issues\":[]}。",
 ].join("\n");
 
 const SYSTEM_GLOBAL = [
-  "你在做全书连贯性检查。下面按顺序给出每一章的一句话摘要。",
-  "只找跨章硬伤：同一事件被写成两次、时间线倒置、人物状态互斥、能力/物品状态倒退、伏笔埋了却过期未回收。",
-  "不要评价文采，不要提剧情建议，不要编造摘要里没有的信息。",
+  "你在做长篇小说的跨段线索筛查。下面只给你每章一句话摘要。",
+  "你的任务不是下结论，而是找出值得回正文核对的跨章可疑事实对（最多 8 条）。",
+  "只关注：同一事件被写成两次、时间线倒置、人物死活/身份互斥、能力或物品状态倒退、伏笔过期未回收。",
+  "每条给出 2–3 个章号和一句要核对的具体事实（谁/什么/数值）。摘要里看不出来的不要编。",
   "只输出 JSON。",
-  '【输出格式】{"issues":[{"severity":"error|warn|info","type":"时间线|人物|能力|物品|伏笔","chapters":[3,27],"description":"具体矛盾","suggestion":"最小改法"}]}',
-  "没有发现问题就输出 {\"issues\":[]}。",
+  '【输出格式】{"candidates":[{"chapters":[3,27],"fact":"第3章说X，第27章似乎写成Y"}]}',
+  "没有可疑线索就输出 {\"candidates\":[]}。",
+].join("\n");
+
+const SYSTEM_VERIFY_GLOBAL = [
+  "你在核对一条跨章线索。下面给出相关章节的正文节选。",
+  "只有原文能直接证明两边互斥时，才把它写成问题；回忆、转述、推测、伏笔未到回收期都不算。",
+  "没有铺垫、没有介绍、节奏问题也不算硬伤；只有事实互斥才报。同一人物用身份称呼和姓名交替不算矛盾，除非原文明确写成两个人。物品碎裂后，后文使用残片/碎片/余韵不算「再次出现」，除非残片被写成完好物品。",
+  "description 只能使用正文事实，不得引用摘要或章纲。",
+  "suggestion 必须写成可执行的跨章修复方案：先写基准（取哪一章的哪个事实），再写需要改哪些章的哪句话、改成什么；不要写“建议统一/建议调整”这种空话。",
+  "如果正文不支持这条线索，直接输出空数组；不要为了迎合线索而报问题。",
+  "【证据要求】chapters 里列出的每一章都要给一条 evidence：从该章正文节选里逐字复制一句原话（不少于 10 个字），不得改写、不得用摘要代替。缺任何一章的原句就不要报。",
+  "只输出 JSON。",
+  '【输出格式】{"issues":[{"severity":"error|warn|info","type":"人物|时间线|能力|物品|设定|伏笔","chapters":[12,18],"description":"具体矛盾","suggestion":"最小改法","evidence":[{"chapter":12,"quote":"原文原句"},{"chapter":18,"quote":"原文原句"}]}]}',
+  "没有确认的问题就输出 {\"issues\":[]}。",
 ].join("\n");
 
 /**
- * 全文检测：本地结构检查 + 分段 LLM 连续性检查 + 全书摘要总检。
- * 报告写入 app_config，页面刷新后仍能看到上一次结果。
+ * 全文检测：本地结构检查 + 分段正文审校 + 跨段线索回正文核对。
+ * 模型问题必须能落到正文原句上，否则在入库前过滤。
  */
 export async function runAudit(
   projectId: string,
@@ -220,6 +469,7 @@ export async function runAudit(
   if (scope.length === 0) throw new Error(`第 ${from}–${to} 章没有可检测的正文`);
 
   const writtenSet = new Set(written.map((r) => r.chapter_idx));
+  const scopeSet = new Set(scope.map((r) => r.chapter_idx));
   /** 章号去重并排序：模型偶尔会重复输出同一章，前端列表会因此报重复 key */
   const uniqChapters = (nums: number[]): number[] =>
     [...new Set(nums.filter((n) => writtenSet.has(n)))].sort((a, b) => a - b);
@@ -343,6 +593,7 @@ export async function runAudit(
   ctx.setProgress({ message: `本地结构检查完成，发现 ${local.length} 个问题，开始连续性检测…`, done: 0, total: 1 });
 
   const llmIssues: AuditIssue[] = [];
+  let rawLlm = 0;
   const cfg = requireLlm(db);
   // 6 章一段：段越小越不容易超时，报告覆盖更稳定
   const chunkSize = 6;
@@ -352,7 +603,7 @@ export async function runAudit(
     const items = scope.slice(i, i + chunkSize);
     chunks.push({ from: items[0].chapter_idx, to: items[items.length - 1].chapter_idx, items });
   }
-  const totalSteps = chunks.length + (scope.length >= 6 ? 1 : 0);
+  let totalSteps = chunks.length + (scope.length >= 6 ? 1 : 0);
 
   for (let ci = 0; ci < chunks.length; ci++) {
     if (ctx.signal.aborted) throw new Error("已停止");
@@ -364,12 +615,20 @@ export async function runAudit(
       current: chunk.to,
     });
 
+    // 摘要只做定位，正文节选才是判定依据：不许再只凭摘要报问题
     const text = chunk.items
       .map((c) => {
         const s = summaries.get(c.chapter_idx);
-        const body = s?.l2?.trim() ? s.l2 : c.content.slice(0, 1800);
         const goal = outlines.get(c.chapter_idx);
-        return `【第${c.chapter_idx}章${c.title ? `《${c.title}》` : ""}】\n章纲目标：${goal || "（无）"}\n内容：${body}`;
+        return [
+          `【第${c.chapter_idx}章${c.title ? `《${c.title}》` : ""}】`,
+          `章纲目标：${goal || "（无）"}`,
+          s?.l2?.trim() ? `摘要（仅供定位，不能作为证据）：${s.l2}` : "",
+          "正文节选：",
+          chapterExcerpt(c.content),
+        ]
+          .filter(Boolean)
+          .join("\n");
       })
       .join("\n\n");
 
@@ -380,21 +639,21 @@ export async function runAudit(
           cfg,
           schema: batchSchema,
           stage: `audit.chunk.${chunk.from}-${chunk.to}`,
-          maxTokens: 2500,
+          maxTokens: 3000,
           temperature: 0.2,
           timeoutMs: 240_000,
           repairs: attempt === 0 ? 1 : 0,
           signal: ctx.signal,
           system: SYSTEM_CHUNK,
-          user: `${bookContext}\n\n以下是第 ${chunk.from}–${chunk.to} 章。请找出这些章节内部以及它们之间的连续性硬伤。\n\n${text}`,
+          user: `${bookContext}\n\n以下是第 ${chunk.from}–${chunk.to} 章。请找出这些章节内部以及它们之间的连续性硬伤。每条问题都要引用正文原句作为证据。\n\n${text}`,
           onUsage: (u) => logUsage(db, projectId, `audit.chunk.${chunk.from}-${chunk.to}`, u),
         });
         for (const it of value.issues) {
-          llmIssues.push({
-            ...it,
-            chapters: uniqChapters(it.chapters),
-            source: "llm",
-          });
+          const chs = uniqChapters(it.chapters);
+          // 分段模型只看到了本段正文，引用段外章节的“矛盾”没有证据支撑，直接丢掉
+          if (!chs.length || !chs.every((n) => chunk.items.some((c) => c.chapter_idx === n))) continue;
+          rawLlm++;
+          llmIssues.push({ ...it, chapters: chs, source: "llm" });
         }
         done = true;
       } catch (e) {
@@ -405,52 +664,116 @@ export async function runAudit(
     if (!done) failedChunks += 1;
   }
 
-  // 全书摘要总检：只跑一次，专门抓跨段矛盾
+  // 跨段线索：先用一句话摘要筛可疑章节对，再回正文逐条核对，避免摘要直接变成「问题」
   if (scope.length >= 6) {
     if (ctx.signal.aborted) throw new Error("已停止");
-    ctx.setProgress({ message: "正在做全书摘要总检…", done: chunks.length, total: totalSteps, current: to });
+    ctx.setProgress({ message: "正在筛查跨段可疑线索…", done: chunks.length, total: totalSteps, current: to });
     const lines = scope
       .map((c) => {
         const s = summaries.get(c.chapter_idx);
         return `第${c.chapter_idx}章：${s?.l1 || c.content.slice(0, 80).replace(/\n/g, " ")}`;
       })
       .join("\n");
-    let done = false;
-    for (let attempt = 0; attempt < 2 && !done; attempt++) {
+
+    let candidates: { chapters: number[]; fact: string }[] = [];
+    let screened = false;
+    for (let attempt = 0; attempt < 2 && !screened; attempt++) {
       try {
         const { value } = await callJson({
           cfg,
-          schema: batchSchema,
+          schema: candidateSchema,
           stage: `audit.global.${from}-${to}`,
-          maxTokens: 2500,
-          temperature: 0.2,
+          maxTokens: 1500,
+          temperature: 0.1,
           timeoutMs: 240_000,
           repairs: attempt === 0 ? 1 : 0,
           signal: ctx.signal,
           system: SYSTEM_GLOBAL,
-          user: `${bookContext}\n\n以下是全书的章节摘要，请做跨章一致性检查。\n\n${lines}`,
+          user: `${bookContext}\n\n以下是全书的章节摘要。请只列出值得回正文核对的跨章可疑事实对，不要直接下结论。\n\n${lines}`,
           onUsage: (u) => logUsage(db, projectId, `audit.global.${from}-${to}`, u),
         });
-        for (const it of value.issues) {
-          llmIssues.push({
-            ...it,
-            chapters: uniqChapters(it.chapters),
-            source: "llm",
-          });
+        const seen = new Set<string>();
+        for (const c of value.candidates) {
+          const chs = uniqChapters(c.chapters).filter((n) => scopeSet.has(n));
+          if (chs.length < 2 || seen.has(chs.join(","))) continue;
+          seen.add(chs.join(","));
+          candidates.push({ chapters: chs, fact: c.fact });
+          if (candidates.length >= 6) break;
         }
-        done = true;
+        screened = true;
       } catch (e) {
         if (ctx.signal.aborted) throw new Error("已停止");
       }
     }
-    if (!done) failedChunks += 1;
+    if (!screened) failedChunks += 1;
+
+    totalSteps += candidates.length;
+    for (let ci = 0; ci < candidates.length; ci++) {
+      if (ctx.signal.aborted) throw new Error("已停止");
+      const cand = candidates[ci];
+      ctx.setProgress({
+        message: `正在回正文核对跨段线索（${ci + 1}/${candidates.length}）：第${cand.chapters.join("、")}章…`,
+        done: chunks.length + 1 + ci,
+        total: totalSteps,
+        current: Math.max(...cand.chapters),
+      });
+
+      const text = cand.chapters
+        .map((n) => {
+          const row = scope.find((c) => c.chapter_idx === n);
+          return row
+            ? `【第${n}章${row.title ? `《${row.title}》` : ""}】\n${chapterExcerpt(row.content, 900, 900)}`
+            : "";
+        })
+        .filter(Boolean)
+        .join("\n\n");
+      if (!text) continue;
+
+      let done = false;
+      for (let attempt = 0; attempt < 2 && !done; attempt++) {
+        try {
+          const { value } = await callJson({
+            cfg,
+            schema: batchSchema,
+            stage: `audit.verify.${cand.chapters.join("-")}`,
+            maxTokens: 2200,
+            temperature: 0.1,
+            timeoutMs: 240_000,
+            repairs: attempt === 0 ? 1 : 0,
+            signal: ctx.signal,
+            system: SYSTEM_VERIFY_GLOBAL,
+            user: [
+              bookContext,
+              `【待核对线索】第${cand.chapters.join("、")}章：${cand.fact}`,
+              "下面是相关章节的正文节选。请只在原文能直接证明两边互斥时才报问题。",
+              text,
+            ].join("\n\n"),
+            onUsage: (u) => logUsage(db, projectId, `audit.verify.${cand.chapters.join("-")}`, u),
+          });
+          for (const it of value.issues) {
+            llmIssues.push({
+              ...it,
+              chapters: uniqChapters(it.chapters),
+              source: "llm",
+            });
+            rawLlm++;
+          }
+          done = true;
+        } catch (e) {
+          if (ctx.signal.aborted) throw new Error("已停止");
+        }
+      }
+      if (!done) failedChunks += 1;
+    }
   }
 
-  const issues = dedupe([...local, ...llmIssues])
+  // 问题必须能落到正文原句上；找不到证据的直接丢弃
+  const grounded = groundAuditIssues(projectId, [...local, ...llmIssues], db);
+  const issues = dedupeAuditIssues(grounded.issues)
     .filter((i) => i.chapters.length > 0 || i.source === "local")
-    .sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
+    .sort(auditIssueOrder);
 
-  const previous = getAuditReport(projectId, db);
+  const previous = opts.persist === false ? null : getAuditReport(projectId, db);
 
   const report: AuditReport = {
     createdAt: now(),
@@ -461,6 +784,8 @@ export async function runAudit(
       outlines: scope.filter((c) => outlines.has(c.chapter_idx)).length,
       summaries: scope.filter((c) => summaries.has(c.chapter_idx)).length,
       failedChunks,
+      unverified: grounded.unverified,
+      rawLlm,
     },
     summary: {
       errors: issues.filter((i) => i.severity === "error").length,
@@ -468,14 +793,14 @@ export async function runAudit(
       infos: issues.filter((i) => i.severity === "info").length,
     },
     issues,
-    diff: previous ? diffIssues(previous.issues, issues) : null,
+    diff: previous ? diffAuditIssues(previous.issues, issues) : null,
   };
 
-  saveAuditReport(projectId, report, db);
+  if (opts.persist !== false) saveAuditReport(projectId, report, db);
   ctx.setProgress({
     message: `检测完成：${report.summary.errors} 个错误 / ${report.summary.warnings} 个警告${
-      failedChunks > 0 ? `（${failedChunks} 个分段失败）` : ""
-    }`,
+      grounded.unverified > 0 ? `（已过滤 ${grounded.unverified} 条无原文依据）` : ""
+    }${failedChunks > 0 ? `（${failedChunks} 个分段失败）` : ""}`,
     done: totalSteps,
     total: totalSteps,
   });

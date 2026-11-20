@@ -699,6 +699,34 @@ CREATE TABLE IF NOT EXISTS prompt_snapshot (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS idx_ps ON prompt_snapshot(project_id, created_at DESC);
 
+-- ---------------------------------------------------------------- 数值台账
+-- 从正文抽取的数值事件：余额、收支、状态值（百分比/倒计时）
+CREATE TABLE IF NOT EXISTS ledger_event (
+  id          TEXT PRIMARY KEY,
+  project_id  TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+  chapter_idx INTEGER NOT NULL,
+  metric      TEXT NOT NULL,
+  kind        TEXT NOT NULL CHECK (kind IN ('balance','transition','gain','spend','state')),
+  value       REAL NOT NULL,
+  value2      REAL,
+  value_text  TEXT NOT NULL,
+  value2_text TEXT,
+  quote       TEXT NOT NULL,
+  pos         INTEGER NOT NULL,
+  text_hash   TEXT NOT NULL,
+  created_at  INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_le ON ledger_event(project_id, metric, chapter_idx, pos);
+
+-- 抽取缓存：即使某章没有任何数值事件，也记录“已抽过”，避免反复重抽
+CREATE TABLE IF NOT EXISTS ledger_extract_cache (
+  project_id   TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+  chapter_idx  INTEGER NOT NULL,
+  text_hash    TEXT NOT NULL,
+  extracted_at INTEGER NOT NULL,
+  PRIMARY KEY (project_id, chapter_idx)
+) STRICT;
+
 -- ---------------------------------------------------------------- 检索（bigram）
 CREATE TABLE IF NOT EXISTS search_doc (
   rowid      INTEGER PRIMARY KEY AUTOINCREMENT,
