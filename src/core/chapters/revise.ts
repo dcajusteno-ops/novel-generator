@@ -1,0 +1,168 @@
+import type { Db } from "../db/driver.ts";
+import { ensureMigrated } from "../db/migrate.ts";
+import { now, ulid } from "../util/id.ts";
+import { requireLlm } from "../config/store.ts";
+import { chat } from "../llm/client.ts";
+import { computeMetrics, countCjk } from "../quality/metrics.ts";
+import { evaluateGates, judge, type GateResult } from "../quality/gates.ts";
+import { buildGateContext } from "../quality/context.ts";
+import { cleanChapterText } from "./write.ts";
+
+export interface ReviseOptions {
+  /** 用户补充的修改要求 */
+  instruction?: string;
+  /** 只修这些门禁 key；为空则修全部失败项 */
+  gateKeys?: string[];
+  /** 停止信号：中断时不会保存半截修订 */
+  signal?: AbortSignal;
+  /** 创造性程度；检测修复传低值，尽量少改原文 */
+  temperature?: number;
+}
+
+export interface ReviseResult {
+  wordCount: number;
+  beforeWordCount: number;
+  verdict: "pass" | "warn" | "fail";
+  summary: string;
+  gates: GateResult[];
+  fixed: number;
+}
+
+/**
+ * 按质量建议修订正文：
+ * 只把失败的门禁项回喂模型，要求保持剧情走向，改完存为新版本。
+ */
+export async function reviseChapter(
+  projectId: string,
+  chapterIdx: number,
+  opts: ReviseOptions = {},
+  db: Db = ensureMigrated(),
+): Promise<ReviseResult> {
+  const row = db
+    .prepare(`SELECT id, content FROM chapter WHERE project_id = ? AND chapter_idx = ?`)
+    .get(projectId, chapterIdx) as unknown as { id: string; content: string } | undefined;
+  if (!row?.content?.trim()) throw new Error("这一章还没有正文，先生成或粘贴正文再修");
+
+  const proj = db
+    .prepare(`SELECT chapter_words FROM project WHERE id = ?`)
+    .get(projectId) as unknown as { chapter_words: number } | undefined;
+  const targetWords = proj?.chapter_words ?? 2300;
+
+  const metrics = computeMetrics(row.content);
+  const gateCtx = buildGateContext(projectId, chapterIdx, db);
+  const allGates = evaluateGates(metrics, gateCtx);
+  const failed = allGates.filter((g) => g.status === "fail");
+  const selected = opts.gateKeys?.length ? failed.filter((g) => opts.gateKeys!.includes(g.key)) : failed;
+  if (selected.length === 0 && !opts.instruction?.trim()) {
+    throw new Error("当前没有失败项，无需按建议修改");
+  }
+
+  const cfg = requireLlm(db);
+  const problems = selected.map((g) => `- ${g.name}：当前 ${g.value}；要求 ${g.expected}${g.detail ? `（${g.detail}）` : ""}`);
+
+  const system = [
+    "你是这本书的修订编辑，不是重写作者。",
+    "你的任务：只修掉用户列出的问题，故事走向、人物关系、本章目标与断章必须保持不变。",
+    "必须输出完整修订后的正文，不要标题、不要「第 X 章」、不要任何解释或总结。",
+    "不要新增未登记的核心设定或人物；不要改变叙述视角。",
+  ].join("\n");
+
+  const user = [
+    `本章目标字数约 ${targetWords} 字，修订后不得少于这个数字的 10%，上不封顶。`,
+    "",
+    "【必须修掉的问题】",
+    problems.length ? problems.join("\n") : "（无门禁失败项，按用户要求修改）",
+    opts.instruction?.trim() ? `\n【用户额外要求】\n${opts.instruction.trim()}` : "",
+    "",
+    "【原文】",
+    row.content,
+    "",
+    "请直接输出修订后的完整正文。",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const res = await chat(cfg, {
+    messages: [
+      { role: "system", content: system },
+      { role: "user", content: user },
+    ],
+    temperature: opts.temperature ?? 0.6,
+    maxTokens: 8192,
+    timeoutMs: 600_000,
+    stage: `chapter.revise.${chapterIdx}`,
+    signal: opts.signal,
+    onUsage: (u) => {
+      db.prepare(
+        `INSERT INTO llm_call_log (id, project_id, stage, model, kind, prompt_tokens, completion_tokens, latency_ms, ok, created_at)
+         VALUES (?, ?, ?, ?, 'text', ?, ?, ?, 1, ?)`,
+      ).run(ulid(), projectId, `chapter.revise.${chapterIdx}`, u.model, u.promptTokens, u.completionTokens, u.latencyMs, now());
+    },
+  });
+
+  const cleaned = cleanChapterText(res.text);
+  const cjk = countCjk(cleaned);
+  if (cjk < 300) throw new Error("模型返回的内容过短，未保存；请重试或换模型");
+
+  const newMetrics = computeMetrics(cleaned);
+  const newGates = evaluateGates(newMetrics, gateCtx);
+  const verdict = judge(newGates);
+  const status = verdict.verdict === "fail" ? "needs_review" : "generated";
+  const version =
+    ((db.prepare(`SELECT max(version) AS v FROM chapter_version WHERE chapter_id = ?`).get(row.id) as unknown as {
+      v: number | null;
+    })?.v ?? 0) + 1;
+  const t = now();
+
+  db.prepare(
+    `UPDATE chapter SET content = ?, word_count = ?, status = ?, current_version = ?,
+            quality_json = ?, updated_at = ?
+      WHERE id = ?`,
+  ).run(
+    cleaned,
+    cjk,
+    status,
+    version,
+    JSON.stringify({ verdict: verdict.verdict, errors: verdict.errors.length, warns: verdict.warns.length }),
+    t,
+    row.id,
+  );
+
+  db.prepare(
+    `INSERT INTO chapter_version (id, chapter_id, version, content, word_count, source, note, created_at)
+     VALUES (?, ?, ?, ?, ?, 'repair', ?, ?)`,
+  ).run(ulid(), row.id, version, cleaned, cjk, "按质量建议修改", t);
+
+  db.prepare(
+    `INSERT INTO chapter_quality (id, project_id, chapter_id, version, metrics_json, gate_json, rubric_json, verdict, stage, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, NULL, ?, 'manual', ?)`,
+  ).run(
+    ulid(),
+    projectId,
+    row.id,
+    version,
+    JSON.stringify({
+      cjk: newMetrics.cjk,
+      paraCount: newMetrics.paraCount,
+      dialogRatio: newMetrics.dialogRatio,
+      dialogCharRatio: newMetrics.dialogCharRatio,
+      avgSentLen: newMetrics.avgSentLen,
+      aiTotal: newMetrics.aiTotal,
+      aiHits: newMetrics.aiHits.slice(0, 10),
+      longParagraphs: newMetrics.longParagraphs,
+      tailSignals: newMetrics.tailSignals,
+    }),
+    JSON.stringify(newGates),
+    verdict.verdict,
+    t,
+  );
+
+  return {
+    wordCount: cjk,
+    beforeWordCount: metrics.cjk,
+    verdict: verdict.verdict,
+    summary: `${cjk} 字 · 修掉 ${selected.length} 项问题 · 仍失败 ${verdict.errors.length + verdict.warns.length} 项`,
+    gates: newGates,
+    fixed: selected.length,
+  };
+}

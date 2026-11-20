@@ -1,0 +1,14 @@
+node_modules/
+.next/
+out/
+data/
+*.log
+next-env.d.ts
+.DS_Store
+tsconfig.tsbuildinfo
+
+# 本地临时目录 / IDE / 浏览器自动化
+.chrome-tmp/
+.screenshots/
+.trae/
+.workbuddy/

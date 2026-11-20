@@ -1,0 +1,102 @@
+import type { Db } from "../db/driver.ts";
+import { ensureMigrated } from "../db/migrate.ts";
+import type { CommercialIntensity } from "../skills/merge.ts";
+import type { GateContext } from "./gates.ts";
+
+/**
+ * 从库里拼出质检上下文。
+ * 缺什么就返回 undefined，让对应的门禁自动 skip —— 宁可明确"没数据"，
+ * 也不要拿默认值假装通过。
+ */
+export function buildGateContext(projectId: string, chapterIdx?: number, db: Db = ensureMigrated()): GateContext {
+  const style = db
+    .prepare(`SELECT commercial_intensity FROM style_profile WHERE project_id = ?`)
+    .get(projectId) as unknown as { commercial_intensity: string } | undefined;
+  const intensity = (style?.commercial_intensity ?? "strong") as CommercialIntensity;
+
+  const ctx: GateContext = { intensity, chapterIdx };
+
+  const projWords = db
+    .prepare(`SELECT chapter_words FROM project WHERE id = ?`)
+    .get(projectId) as unknown as { chapter_words: number } | undefined;
+  ctx.targetWords = projWords?.chapter_words ?? 2300;
+
+  if (chapterIdx != null) {
+    const oc = db
+      .prepare(`SELECT must_hit_json, hook_type, word_budget FROM outline_chapter WHERE project_id = ? AND chapter_idx = ?`)
+      .get(projectId, chapterIdx) as unknown as
+      | { must_hit_json: string; hook_type: string | null; word_budget: number }
+      | undefined;
+    if (oc) {
+      if (oc.word_budget > 0) ctx.targetWords = oc.word_budget;
+      let mustHit: string[] = [];
+      try {
+        mustHit = JSON.parse(oc.must_hit_json ?? "[]") as string[];
+      } catch {
+        mustHit = [];
+      }
+      ctx.outline = { mustHit: Array.isArray(mustHit) ? mustHit : [], hookType: oc.hook_type ?? undefined };
+    }
+  }
+
+  // 已登记专名：人物 + 设定条目标题
+  const names = new Set<string>();
+  const chars = db.prepare(`SELECT name FROM character WHERE project_id = ?`).all(projectId) as unknown as {
+    name: string;
+  }[];
+  for (const c of chars) names.add(c.name);
+  const entries = db.prepare(`SELECT title FROM setting_entry WHERE project_id = ?`).all(projectId) as unknown as {
+    title: string;
+  }[];
+  for (const e of entries) names.add(e.title);
+  if (names.size > 0) ctx.knownNames = [...names];
+
+  // 伏笔并发数
+  const fs1 = db
+    .prepare(
+      `SELECT count(*) AS c FROM foreshadow
+        WHERE project_id = ? AND status IN ('planted','developing','due_soon','overdue')`,
+    )
+    .get(projectId) as unknown as { c: number };
+  ctx.openForeshadowCount = fs1.c;
+
+  // 最近 N 章是否有爽点：查节拍表里已兑现的 payoff
+  if (chapterIdx != null && chapterIdx > 1) {
+    const window = intensity === "strong" ? 2 : intensity === "standard" ? 3 : 0;
+    if (window > 0) {
+      const row = db
+        .prepare(
+          `SELECT count(*) AS c FROM story_arc_beat
+            WHERE project_id = ? AND beat_type = 'payoff'
+              AND from_chapter <= ? AND from_chapter > ?`,
+        )
+        .get(projectId, chapterIdx, chapterIdx - window) as unknown as { c: number };
+      // 黄金三章的节拍在 opening_beat，不在 story_arc_beat；否则第 2、3 章永远判「连续铺垫」
+      const ob = db
+        .prepare(
+          `SELECT count(*) AS c FROM opening_beat
+            WHERE project_id = ? AND beat_type = 'payoff'
+              AND chapter_idx <= ? AND chapter_idx > ?`,
+        )
+        .get(projectId, chapterIdx, chapterIdx - window) as unknown as { c: number };
+      // 第 4 章之后没有 opening_beat，爽点写在章纲的 must_hit 里（生成时补了「爽点：xxx」）
+      const oc = db
+        .prepare(
+          `SELECT count(*) AS c FROM outline_chapter
+            WHERE project_id = ? AND chapter_idx <= ? AND chapter_idx > ?
+              AND must_hit_json LIKE '%爽点%'`,
+        )
+        .get(projectId, chapterIdx, chapterIdx - window) as unknown as { c: number };
+      ctx.recentPayoff = row.c > 0 || ob.c > 0 || oc.c > 0;
+    }
+  }
+
+  return ctx;
+}
+
+export function getIntensity(projectId: string, db: Db = ensureMigrated()): CommercialIntensity {
+  const style = db
+    .prepare(`SELECT commercial_intensity FROM style_profile WHERE project_id = ?`)
+    .get(projectId) as unknown as { commercial_intensity: string } | undefined;
+  return (style?.commercial_intensity ?? "strong") as CommercialIntensity;
+}

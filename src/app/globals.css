@@ -1,0 +1,76 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body {
+  background: #18121c;
+  color: #edeff3;
+}
+
+body {
+  font-family: Inter, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 焦点可见：P0 无障碍门禁 */
+:focus-visible {
+  outline: 2px solid #a479c3;
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+::selection {
+  background: rgba(164, 121, 195, 0.35);
+}
+
+/* 滚动条 */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: #3a2e45;
+  border-radius: 6px;
+  border: 2px solid #18121c;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #4d3d5c;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+@layer components {
+  .card {
+    @apply rounded-xl2 border border-line bg-surface shadow-card;
+  }
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45;
+  }
+  .btn-primary {
+    @apply btn bg-primary text-[#1a1220] hover:bg-[#b28ed0];
+  }
+  .btn-ghost {
+    @apply btn border border-line bg-elevated text-ink hover:border-primary/60 hover:bg-[#342a3d];
+  }
+  .btn-quiet {
+    @apply btn text-muted hover:bg-elevated hover:text-ink;
+  }
+  .chip {
+    @apply inline-flex items-center gap-1.5 rounded-full border border-line bg-elevated px-2.5 py-1 text-2xs text-muted;
+  }
+  .input {
+    @apply w-full rounded-lg border border-line bg-[#1d1622] px-3 py-2 text-sm text-ink placeholder:text-muted/60 focus:border-primary focus:outline-none;
+  }
+  .label {
+    @apply mb-1.5 block text-xs font-medium text-muted;
+  }
+  .prose-body {
+    @apply font-prose text-[17px] leading-[1.9] text-ink;
+  }
+}

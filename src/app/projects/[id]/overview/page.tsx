@@ -1,0 +1,542 @@
+"use client";
+
+import Link from "next/link";
+import { useParams, useRouter } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+interface BlockState {
+  key: string;
+  label: string;
+  content: unknown;
+  status: string;
+  genRevision: number;
+  validation: { ok: boolean; error?: string };
+  editedBy: string;
+}
+interface OverviewState {
+  draftId: string | null;
+  revision: number;
+  status: string;
+  blocks: BlockState[];
+  confirmed: number;
+  total: number;
+  readyToCommit: boolean;
+}
+
+const FIELD_LABELS: Record<string, string> = {
+  oneLine: "一句话",
+  targetReader: "目标读者",
+  differentiator: "差异点",
+  text: "内容",
+  acts: "三幕",
+  ending: "结局",
+  stakes: "赌注",
+  rules: "规则",
+  geography: "地理",
+  history: "历史",
+  taboos: "禁忌",
+  resource: "资源",
+  levels: "阶位",
+  ceiling: "上限",
+  items: "条目",
+  name: "名称",
+  identity: "身份",
+  want: "目标",
+  flaw: "缺陷",
+  bottomLine: "底线",
+  arc: "人物弧",
+  voice: "声线",
+  type: "类型",
+  trigger: "触发",
+  effect: "效果",
+  limits: "限制",
+  cost: "代价",
+  weakness: "弱点",
+  growthLadder: "成长阶梯",
+  revealChapter: "亮相章",
+  antiInflation: "防膨胀",
+  firstScene: "开场",
+  inciting: "激励事件",
+  firstPayoff: "首次爽点",
+  chapter1End: "第1章末",
+  beats: "节拍",
+  candidates: "候选",
+  role: "定位",
+  relation: "关系",
+  goal: "目标",
+  exit: "退场",
+  stance: "立场",
+  firstAppearEstimate: "首现章",
+  desc: "说明",
+  stage: "阶段",
+  ability: "能力",
+  unlockAtChapter: "解锁章",
+  rule: "规则",
+  constraint: "限制",
+  consequence: "后果",
+  why: "理由",
+  fromChapter: "起",
+  toChapter: "止",
+  intensity: "强度",
+};
+
+function humanize(key: string): string {
+  return FIELD_LABELS[key] ?? key;
+}
+
+function ValueView({ value }: { value: unknown }) {
+  if (value === null || value === undefined) return <span className="text-muted/50">—</span>;
+  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+    return <span className="text-ink">{String(value)}</span>;
+  }
+  if (Array.isArray(value)) {
+    return (
+      <ul className="space-y-1">
+        {value.map((v, i) => (
+          <li key={i} className="flex gap-2">
+            <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-primary/60" />
+            <span className="flex-1">
+              <ValueView value={v} />
+            </span>
+          </li>
+        ))}
+      </ul>
+    );
+  }
+  const obj = value as Record<string, unknown>;
+  return (
+    <div className="space-y-1">
+      {Object.entries(obj).map(([k, v]) => (
+        <div key={k} className="flex gap-2">
+          <span className="w-24 shrink-0 text-2xs leading-5 text-muted">{humanize(k)}</span>
+          <span className="flex-1">
+            <ValueView value={v} />
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** 书名/简介这种多候选块，必须能选——否则「确认」确认的是哪一个说不清 */
+function CandidateList({ block, onPick }: { block: BlockState; onPick: (i: number) => void }) {
+  const content = block.content as { candidates?: { text: string; why?: string }[]; chosen?: number } | null;
+  if (!content?.candidates?.length) {
+    return <p className="text-sm text-muted">没有候选内容</p>;
+  }
+  const chosen = typeof content.chosen === "number" ? content.chosen : -1;
+  const isBlurb = block.key === "blurb";
+  return (
+    <div className="space-y-2">
+      <div className="flex items-baseline justify-between">
+        <p className="text-2xs text-muted">选一个作为正式内容（{content.candidates.length} 个候选）</p>
+        <span className="text-2xs text-muted/60">{chosen >= 0 ? `已选第 ${chosen + 1} 个` : "尚未选择"}</span>
+      </div>
+      {content.candidates.map((c, i) => {
+        const on = i === chosen;
+        return (
+          <button
+            key={i}
+            onClick={() => onPick(i)}
+            className={`w-full rounded-lg border px-3 py-2.5 text-left transition-colors ${
+              on ? "border-primary bg-primary/10" : "border-line bg-elevated hover:border-primary/50"
+            }`}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className={`${isBlurb ? "text-xs leading-relaxed" : "text-sm"} whitespace-pre-wrap text-ink`}>
+                  {c.text}
+                </div>
+                {c.why && <div className="mt-1 text-2xs leading-snug text-muted">{c.why}</div>}
+              </div>
+              <span className={`shrink-0 text-2xs ${on ? "text-primary" : "text-muted/50"}`}>
+                {on ? "✓ 已选" : "选这个"}
+              </span>
+            </div>
+          </button>
+        );
+      })}
+      {chosen < 0 && (
+        <p className="rounded border border-warn/40 bg-warn/10 px-2 py-1.5 text-2xs text-warn">
+          还没选。点一个候选，再点右上角「确认这块」。
+        </p>
+      )}
+    </div>
+  );
+}
+
+export default function OverviewPage() {
+  const params = useParams<{ id: string }>();
+  const router = useRouter();
+  const id = params.id;
+
+  const [state, setState] = useState<OverviewState | null>(null);
+  const [title, setTitle] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [genLog, setGenLog] = useState<string[]>([]);
+  const [progress, setProgress] = useState<{ done: number; total: number; batch: string } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  const [activeKey, setActiveKey] = useState<string | null>(null);
+  const logRef = useRef<HTMLDivElement>(null);
+
+  const load = useCallback(async () => {
+    const res = await fetch(`/api/projects/${id}/overview`, { cache: "no-store" });
+    const json = (await res.json()) as {
+      ok: boolean;
+      data?: { state: OverviewState; title: string };
+      error?: { message: string };
+    };
+    if (json.ok && json.data) {
+      setState(json.data.state);
+      setTitle(json.data.title);
+    } else {
+      setError(json.error?.message ?? "加载失败");
+    }
+  }, [id]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  useEffect(() => {
+    if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
+  }, [genLog]);
+
+  async function generateAll() {
+    setBusy(true);
+    setError(null);
+    setGenLog(["开始生成…"]);
+    setProgress({ done: 0, total: 13, batch: "准备中" });
+    try {
+      const res = await fetch(`/api/projects/${id}/overview`, {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "text/event-stream" },
+        body: JSON.stringify({ onlyMissing: true }),
+      });
+      if (!res.ok || !res.body) {
+        const j = (await res.json().catch(() => null)) as { error?: { message: string } } | null;
+        throw new Error(j?.error?.message ?? `HTTP ${res.status}`);
+      }
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      let buf = "";
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let i: number;
+        while ((i = buf.indexOf("\n\n")) >= 0) {
+          const frame = buf.slice(0, i);
+          buf = buf.slice(i + 2);
+          const evLine = frame.split("\n").find((l) => l.startsWith("event:"));
+          const dataLine = frame.split("\n").find((l) => l.startsWith("data:"));
+          if (!evLine || !dataLine) continue;
+          const ev = evLine.slice(6).trim();
+          const data = JSON.parse(dataLine.slice(5).trim()) as Record<string, unknown>;
+          if (ev === "batch.start") {
+            setGenLog((l) => [...l, `▸ 正在生成：${String(data.message)}`]);
+            setProgress((p) => ({ done: p?.done ?? 0, total: 13, batch: String(data.message ?? "") }));
+          }
+          if (ev === "block.done") {
+            setGenLog((l) => [...l, `  ✓ ${String(data.label ?? data.key)}`]);
+            setProgress((p) => {
+              const done = (p?.done ?? 0) + 1;
+              // 每 3 块拉一次，边生成边能看
+              if (done % 3 === 0) void load();
+              return { done, total: 13, batch: p?.batch ?? "" };
+            });
+          }
+          if (ev === "batch.done") {
+            setGenLog((l) => [...l, `✔ ${String(data.batch)} 完成`]);
+            void load();
+          }
+          if (ev === "error") setGenLog((l) => [...l, `✖ ${String(data.message)}`]);
+        }
+      }
+      await load();
+      setGenLog((l) => [...l, "全部完成"]);
+    } catch (e) {
+      setError((e as Error).message);
+      setGenLog((l) => [...l, `✖ ${(e as Error).message}`]);
+    } finally {
+      setBusy(false);
+      setProgress(null);
+    }
+  }
+
+  /** 书名/简介是多候选，得让用户选一个——不然"确认"确认的是哪个都不清楚 */
+  async function pickCandidate(block: { key: string; content: unknown }, idx: number) {
+    const content = block.content as { candidates?: unknown[]; chosen?: number };
+    if (!content?.candidates) return;
+    setError(null);
+    const res = await fetch(`/api/projects/${id}/overview/blocks/${block.key}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ content: { ...content, chosen: idx }, status: "edited" }),
+    });
+    const json = (await res.json()) as { ok: boolean; data?: { state: OverviewState }; error?: { message: string } };
+    if (!json.ok) setError(json.error?.message ?? "选择失败");
+    if (json.data) setState(json.data.state);
+  }
+
+  async function saveBlock(key: string, status: "edited" | "confirmed") {
+    setError(null);
+    try {
+      const content = JSON.parse(draft) as unknown;
+      const res = await fetch(`/api/projects/${id}/overview/blocks/${key}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ content, status }),
+      });
+      const json = (await res.json()) as { ok: boolean; data?: { state: OverviewState }; error?: { message: string } };
+      if (!json.ok) throw new Error(json.error?.message ?? "保存失败");
+      if (json.data) setState(json.data.state);
+      setEditing(null);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  async function confirmBlock(key: string) {
+    const block = state?.blocks.find((b) => b.key === key);
+    if (!block) return;
+    setError(null);
+    const res = await fetch(`/api/projects/${id}/overview/blocks/${key}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ content: block.content, status: "confirmed" }),
+    });
+    const json = (await res.json()) as { ok: boolean; data?: { state: OverviewState }; error?: { message: string } };
+    if (!json.ok) setError(json.error?.message ?? "确认失败");
+    if (json.data) setState(json.data.state);
+  }
+
+  async function regenBlock(key: string) {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/projects/${id}/overview/blocks/${key}/regen`, { method: "POST" });
+      const json = (await res.json()) as { ok: boolean; data?: { state: OverviewState }; error?: { message: string } };
+      if (!json.ok) throw new Error(json.error?.message ?? "重生成失败");
+      if (json.data) setState(json.data.state);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function commit() {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/projects/${id}/overview/commit`, { method: "POST" });
+      const json = (await res.json()) as {
+        ok: boolean;
+        data?: { result: { settings: number; characters: number; title: string } };
+        error?: { message: string };
+      };
+      if (!json.ok) throw new Error(json.error?.message ?? "提交失败");
+      router.push(`/projects/${id}/opening`);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const blocks = state?.blocks ?? [];
+  const pending = useMemo(() => blocks.filter((b) => b.status !== "confirmed"), [blocks]);
+  const active = blocks.find((b) => b.key === activeKey) ?? blocks[0];
+
+  return (
+    <main className="mx-auto max-w-6xl px-6 py-8">
+      <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <Link href={`/projects/${id}`} className="text-2xs text-muted hover:text-ink">
+            ← 工作台
+          </Link>
+          <h1 className="mt-2 font-ui text-xl font-semibold">
+            总览 <span className="ml-2 text-sm font-normal text-muted">{title || "未命名作品"}</span>
+          </h1>
+          <p className="mt-1 text-xs text-muted">
+            13 块完整设定。逐块确认，全部确认后才能提交。提交后大纲必须遵守这些设定。
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="chip">
+            已确认 {state?.confirmed ?? 0}/{state?.total ?? 13}
+          </span>
+          <button className="btn-ghost" onClick={generateAll} disabled={busy}>
+            {busy ? "生成中…" : state?.draftId ? "补齐未生成的" : "生成总览"}
+          </button>
+          <button
+            className="btn-primary"
+            onClick={commit}
+            disabled={busy || !state?.readyToCommit}
+            title={state?.readyToCommit ? "" : "还有块未确认"}
+          >
+            提交并生成设定条目 →
+          </button>
+        </div>
+      </div>
+
+      {progress && (
+        <div className="mb-4 rounded-lg border border-accent/40 bg-accent/8 px-3 py-2">
+          <div className="flex items-baseline justify-between text-2xs">
+            <span className="text-accent">
+              正在生成 · {progress.batch || "…"}
+              <span className="ml-2 text-muted">已出 {progress.done} 块，约 30–90 秒</span>
+            </span>
+            <span className="text-muted tabular-nums">
+              {progress.done}/{progress.total}
+            </span>
+          </div>
+          <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-elevated">
+            <div
+              className="h-full rounded-full bg-accent transition-all duration-300"
+              style={{ width: `${Math.max(4, (progress.done / progress.total) * 100)}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {error && (
+        <div className="mb-4 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger">
+          {error}
+        </div>
+      )}
+
+      {genLog.length > 0 && (
+        <div
+          ref={logRef}
+          className="mb-4 max-h-32 overflow-auto rounded-lg border border-line bg-[#1b1520] px-3 py-2 font-mono text-2xs leading-relaxed text-muted"
+        >
+          {genLog.map((l, i) => (
+            <div key={i}>{l}</div>
+          ))}
+        </div>
+      )}
+
+      <div className="grid gap-4 lg:grid-cols-[220px_1fr]">
+        <aside className="space-y-0.5">
+          {blocks.map((b) => {
+            const on = active?.key === b.key;
+            return (
+              <button
+                key={b.key}
+                onClick={() => {
+                  setActiveKey(b.key);
+                  setEditing(null);
+                }}
+                className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                  on ? "bg-primary/12 text-ink" : "text-muted hover:bg-elevated"
+                }`}
+              >
+                <span>{b.label}</span>
+                <span
+                  className={
+                    b.status === "confirmed"
+                      ? "text-ok"
+                      : b.status === "empty"
+                        ? "text-muted/40"
+                        : b.validation.ok
+                          ? "text-warn"
+                          : "text-danger"
+                  }
+                  title={b.validation.error ?? ""}
+                >
+                  {b.status === "confirmed" ? "✓" : b.status === "empty" ? "—" : b.validation.ok ? "○" : "!"}
+                </span>
+              </button>
+            );
+          })}
+          <div className="mt-3 rounded-lg border border-line bg-elevated px-2.5 py-2 text-2xs text-muted">
+            待确认 {pending.length} 块
+          </div>
+        </aside>
+
+        <section className="card p-5">
+          {!active || active.status === "empty" ? (
+            <div className="py-16 text-center">
+              <p className="text-sm text-muted">还没有内容</p>
+              <p className="mt-1 text-2xs text-muted/60">点右上角「生成总览」，会分两批生成 13 块</p>
+            </div>
+          ) : (
+            <>
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h2 className="font-ui text-base font-medium text-ink">{active.label}</h2>
+                  <div className="mt-1 flex items-center gap-2 text-2xs text-muted">
+                    <span>第 {active.genRevision} 版</span>
+                    <span>·</span>
+                    <span>{active.editedBy === "user" ? "人工修改" : "AI 生成"}</span>
+                    {!active.validation.ok && <span className="text-danger">· {active.validation.error}</span>}
+                  </div>
+                </div>
+                <div className="flex shrink-0 gap-1.5">
+                  {editing === active.key ? (
+                    <>
+                      <button className="btn-quiet text-2xs" onClick={() => setEditing(null)}>
+                        取消
+                      </button>
+                      <button className="btn-ghost text-2xs" onClick={() => saveBlock(active.key, "edited")}>
+                        保存
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        className="btn-quiet text-2xs"
+                        onClick={() => {
+                          setEditing(active.key);
+                          setDraft(JSON.stringify(active.content, null, 2));
+                        }}
+                      >
+                        编辑
+                      </button>
+                      <button className="btn-quiet text-2xs" onClick={() => regenBlock(active.key)} disabled={busy}>
+                        重生成
+                      </button>
+                      <button
+                        className="btn-ghost text-2xs"
+                        onClick={() => confirmBlock(active.key)}
+                        disabled={active.status === "confirmed" || !active.validation.ok}
+                      >
+                        {active.status === "confirmed" ? "已确认" : "确认这块"}
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              <div className="mt-4">
+                {editing === active.key ? (
+                  <>
+                    <textarea
+                      className="input min-h-[420px] resize-y font-mono text-xs leading-relaxed"
+                      value={draft}
+                      onChange={(e) => setDraft(e.target.value)}
+                      spellCheck={false}
+                    />
+                    <p className="mt-1 text-2xs text-muted/60">
+                      这是该块的结构化数据。改完点「保存」，校验不通过会提示具体字段。
+                    </p>
+                  </>
+                ) : active.key === "title" || active.key === "blurb" ? (
+                  <CandidateList block={active} onPick={(i) => pickCandidate(active, i)} />
+                ) : (
+                  <div className="text-sm leading-relaxed">
+                    <ValueView value={active.content} />
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+        </section>
+      </div>
+    </main>
+  );
+}

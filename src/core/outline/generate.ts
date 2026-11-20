@@ -1,0 +1,846 @@
+import { z } from "zod";
+import type { Db } from "../db/driver.ts";
+import { ensureMigrated } from "../db/migrate.ts";
+import { tx } from "../db/tx.ts";
+import { now, ulid } from "../util/id.ts";
+import { requireLlm } from "../config/store.ts";
+import { callJson } from "../llm/callJson.ts";
+import { renderStageSkills } from "../skills/loader.ts";
+import { getProject } from "../db/repos/project.ts";
+import { getProtagonistName } from "../db/repos/brief.ts";
+import { genreContract } from "../recipes/context.ts";
+import { recordWatchHashes } from "../stages/state.ts";
+
+const actSchema = z.object({
+  name: z.string().min(2).max(20),
+  goal: z.string().min(6).max(100),
+  turn: z.string().min(6).max(120),
+});
+
+const characterArcSchema = z.object({
+  name: z.string().min(1).max(20),
+  role: z.string().min(1).max(20),
+  want: z.string().min(2).max(60),
+  flaw: z.string().min(2).max(60),
+  arc: z.string().min(6).max(120),
+});
+
+const factionSchema = z.object({
+  name: z.string().min(2).max(20),
+  goal: z.string().min(4).max(80),
+  resource: z.string().min(2).max(60),
+  conflict: z.string().min(4).max(100),
+});
+
+const subplotSchema = z.object({
+  name: z.string().min(2).max(20),
+  setup: z.string().min(4).max(80),
+  payoff: z.string().min(4).max(80),
+  volumes: z.array(z.number().int().min(1).max(20)).max(6).optional(),
+});
+
+const turningPointSchema = z.object({
+  volumeIdx: z.number().int().min(1).max(20),
+  event: z.string().min(4).max(100),
+  impact: z.string().min(4).max(100),
+});
+
+const powerProgressionSchema = z.object({
+  volumeIdx: z.number().int().min(1).max(20),
+  gain: z.string().min(2).max(60),
+  cost: z.string().min(2).max(60),
+});
+
+const pacingSchema = z.object({
+  volumeIdx: z.number().int().min(1).max(20),
+  pace: z.enum(["slow", "medium", "fast"]),
+  note: z.string().min(2).max(80),
+});
+
+/** 全书级详细契约：贯穿全文，不只是简介 */
+export const bookDetailSchema = z.object({
+  readerPromise: z.string().min(6).max(120),
+  coreConflict: z.string().min(8).max(120),
+  protagonistArc: z.string().min(10).max(200),
+  worldStakes: z.string().min(8).max(200),
+  emotionalLine: z.string().min(8).max(150),
+  openingPromise: z.string().min(8).max(150),
+  midpoint: z.string().min(8).max(150),
+  climax: z.string().min(8).max(150),
+  darkNight: z.string().min(8).max(150),
+  characterArcs: z.array(characterArcSchema).max(8),
+  factions: z.array(factionSchema).max(8),
+  subplots: z.array(subplotSchema).max(8),
+  turningPoints: z.array(turningPointSchema).max(10),
+  powerProgression: z.array(powerProgressionSchema).max(10),
+  pacingPlan: z.array(pacingSchema).max(10),
+  taboos: z.array(z.string().min(2).max(60)).max(8),
+});
+
+export type BookOutlineDetail = z.infer<typeof bookDetailSchema>;
+
+const subplotThreadSchema = z.object({
+  name: z.string().min(2).max(20),
+  action: z.enum(["plant", "advance", "payoff"]),
+  note: z.string().min(2).max(60).optional(),
+});
+
+const relationshipChangeSchema = z.object({
+  characters: z.array(z.string().min(1).max(20)).min(2).max(4),
+  change: z.string().min(4).max(80),
+});
+
+const newSettingSchema = z.object({
+  name: z.string().min(2).max(20),
+  type: z.enum(["地点", "势力", "物品", "规则", "人物"]),
+  constraint: z.string().min(4).max(80),
+});
+
+/** 单卷详细契约：赌注、支线、关系、力量、新设定、交接 */
+export const volumeDetailSchema = z.object({
+  stakes: z.string().min(6).max(120),
+  subplotThreads: z.array(subplotThreadSchema).max(5),
+  relationshipChanges: z.array(relationshipChangeSchema).max(5),
+  powerChange: z.string().min(6).max(120),
+  newSettings: z.array(newSettingSchema).max(5),
+  pacingPlan: z.string().min(6).max(150),
+  mustNotHappen: z.array(z.string().min(2).max(60)).max(5),
+  handoffToNext: z.string().min(6).max(150),
+});
+
+export type VolumeOutlineDetail = z.infer<typeof volumeDetailSchema>;
+
+/** 全书大纲：只做书级内容，不掺单卷细节 */
+export const bookOutlineSchema = z.object({
+  logline: z.string().min(10).max(120),
+  theme: z.string().min(2).max(60),
+  ending: z.string().min(6).max(120),
+  acts: z.array(actSchema).min(1).max(5),
+  volumes: z
+    .array(
+      z.object({
+        idx: z.number().int().min(1).max(20),
+        title: z.string().min(2).max(20),
+        fromChapter: z.number().int().min(1),
+        toChapter: z.number().int().min(1),
+        goal: z.string().min(4).max(80),
+      }),
+    )
+    .min(1)
+    .max(10),
+  foreshadowPlan: z
+    .array(
+      z.object({
+        key: z.string().min(2).max(20),
+        plantAt: z.number().int().min(1),
+        dueAt: z.number().int().min(1),
+        note: z.string().max(60).optional(),
+      }),
+    )
+    .max(20),
+  detail: bookDetailSchema,
+});
+
+export type BookOutlinePayload = z.infer<typeof bookOutlineSchema>;
+
+/** 兼容旧引用：旧版把全书与卷纲合在一起，现在等同全书大纲 */
+export const outlineSchema = bookOutlineSchema;
+export type OutlinePayload = BookOutlinePayload;
+
+/** 单卷卷纲：只做这一卷的目标、冲突、节拍、高潮与代价 */
+export const volumeOutlineSchema = z.object({
+  goal: z.string().min(6).max(120),
+  coreConflict: z.string().min(6).max(120),
+  beats: z
+    .array(
+      z.object({
+        title: z.string().min(2).max(20),
+        summary: z.string().min(8).max(120),
+        chapterHint: z.number().int().min(1).optional(),
+      }),
+    )
+    .min(3)
+    .max(8),
+  climax: z.string().min(8).max(160),
+  escalation: z.string().min(4).max(100),
+  cast: z.array(z.string().min(1).max(12)).max(8),
+  foreshadowOps: z
+    .array(z.object({ key: z.string().min(2).max(20), action: z.enum(["plant", "advance", "payoff"]) }))
+    .max(6)
+    .optional(),
+  endingState: z.string().min(4).max(120),
+  detail: volumeDetailSchema,
+});
+
+export type VolumeOutlinePayload = z.infer<typeof volumeOutlineSchema>;
+
+export interface OutlineIssue {
+  level: "error" | "warn";
+  message: string;
+  volumeIdx?: number;
+}
+
+export function validateBookOutline(p: BookOutlinePayload, targetChapters: number): OutlineIssue[] {
+  const out: OutlineIssue[] = [];
+  const vols = [...p.volumes].sort((a, b) => a.fromChapter - b.fromChapter);
+
+  if (vols.length === 0) out.push({ level: "error", message: "没有任何一卷" });
+  if (vols[0] && vols[0].fromChapter !== 1) {
+    out.push({ level: "error", message: `第一卷应从第 1 章开始，实际是第 ${vols[0].fromChapter} 章` });
+  }
+  for (let i = 1; i < vols.length; i++) {
+    if (vols[i].fromChapter !== vols[i - 1].toChapter + 1) {
+      out.push({
+        level: "error",
+        message: `第 ${vols[i].idx} 卷起点 ${vols[i].fromChapter} 与上一卷终点 ${vols[i - 1].toChapter} 不连续`,
+      });
+    }
+  }
+  const last = vols[vols.length - 1];
+  if (last && last.toChapter < targetChapters) {
+    out.push({ level: "warn", message: `最后一卷只到第 ${last.toChapter} 章，目标是 ${targetChapters} 章` });
+  }
+  for (const v of vols) {
+    if (v.toChapter <= v.fromChapter) {
+      out.push({ level: "error", message: `第 ${v.idx} 卷区间不合法`, volumeIdx: v.idx });
+    }
+  }
+  if (vols.length > 1 && p.acts.length < 2) {
+    out.push({ level: "warn", message: `全书有 ${vols.length} 卷，但只有 ${p.acts.length} 幕；建议至少三幕` });
+  }
+
+  const due = p.foreshadowPlan.filter((f) => f.dueAt <= targetChapters).length;
+  if (p.foreshadowPlan.length > 0 && due === 0) {
+    out.push({ level: "warn", message: "伏笔全部埋在目标章数之后，等于没有回收" });
+  }
+  if (p.foreshadowPlan.length < 4 && targetChapters >= 40) {
+    out.push({ level: "warn", message: `只有 ${p.foreshadowPlan.length} 条伏笔，长篇建议 8 条以上` });
+  }
+  return out;
+}
+
+export function validateVolumeOutline(
+  p: VolumeOutlinePayload,
+  vol: { idx: number; fromChapter: number; toChapter: number },
+): OutlineIssue[] {
+  const out: OutlineIssue[] = [];
+  if (p.beats.length < 3) {
+    out.push({ level: "error", message: `第 ${vol.idx} 卷只有 ${p.beats.length} 个关键节拍，至少 3 个`, volumeIdx: vol.idx });
+  }
+  const seen = new Set<string>();
+  for (const b of p.beats) {
+    const key = b.title.replace(/[，。、；\s]/g, "");
+    if (seen.has(key)) {
+      out.push({ level: "warn", message: `第 ${vol.idx} 卷节拍「${b.title}」重复`, volumeIdx: vol.idx });
+    }
+    seen.add(key);
+    if (b.chapterHint && (b.chapterHint < vol.fromChapter || b.chapterHint > vol.toChapter)) {
+      out.push({
+        level: "warn",
+        message: `第 ${vol.idx} 卷节拍「${b.title}」的章节提示 ${b.chapterHint} 不在 ${vol.fromChapter}–${vol.toChapter} 章内`,
+        volumeIdx: vol.idx,
+      });
+    }
+  }
+  if (p.coreConflict.trim() === p.goal.trim()) {
+    out.push({ level: "warn", message: `第 ${vol.idx} 卷的核心冲突和目标写成了同一句`, volumeIdx: vol.idx });
+  }
+  return out;
+}
+
+export interface BookOutlineState {
+  logline: string;
+  theme: string;
+  ending: string;
+  acts: { name: string; goal: string; turn: string }[];
+  detail: BookOutlineDetail | null;
+  generatedAt: number | null;
+}
+
+export interface VolumeOutlineState {
+  volumeIdx: number;
+  goal: string;
+  coreConflict: string;
+  beats: { title: string; summary: string; chapterHint?: number }[];
+  climax: string;
+  escalation: string;
+  cast: string[];
+  foreshadowOps: { key: string; action: "plant" | "advance" | "payoff" }[];
+  endingState: string;
+  detail: VolumeOutlineDetail | null;
+  status: string;
+  generatedAt: number | null;
+}
+
+export interface OutlineState {
+  book: BookOutlineState | null;
+  volumes: {
+    idx: number;
+    title: string;
+    fromChapter: number;
+    toChapter: number;
+    goal: string;
+    hasDetail: boolean;
+    detailStatus: string | null;
+  }[];
+  volumeOutlines: VolumeOutlineState[];
+  foreshadows: { key: string; plantAt: number; dueAt: number; note?: string }[];
+  issues: OutlineIssue[];
+  generatedAt: number | null;
+  /** 旧版合并大纲：没有 book_outline，只有 outline_volume */
+  legacy: boolean;
+}
+
+function parseJson<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+interface VolumeRow {
+  idx: number;
+  title: string;
+  from_chapter: number;
+  to_chapter: number;
+  goal: string;
+  conflict_escalation: string | null;
+  climax_json: string | null;
+  arc_json: string | null;
+  beats_json: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+function legacyHasDetail(v: VolumeRow): boolean {
+  const climax = parseJson<{ climax?: string }>(v.climax_json, {}).climax ?? "";
+  const beats = parseJson<unknown[]>(v.beats_json, []);
+  return climax.trim().length > 0 || (Array.isArray(beats) && beats.length > 0);
+}
+
+export function getOutline(projectId: string, db: Db = ensureMigrated()): OutlineState {
+  const bookRow = db
+    .prepare(`SELECT logline, theme, ending, acts_json, created_at, updated_at FROM book_outline WHERE project_id = ?`)
+    .get(projectId) as unknown as
+    | { logline: string; theme: string; ending: string; acts_json: string; created_at: number; updated_at: number }
+    | undefined;
+
+  const rows = db
+    .prepare(
+      `SELECT idx, title, from_chapter, to_chapter, goal, conflict_escalation,
+              climax_json, arc_json, beats_json, created_at, updated_at
+         FROM outline_volume WHERE project_id = ? ORDER BY idx`,
+    )
+    .all(projectId) as unknown as VolumeRow[];
+
+  const detailRows = db
+    .prepare(
+      `SELECT volume_idx, goal, core_conflict, beats_json, climax, escalation,
+              cast_json, foreshadow_ops_json, ending_state, status, created_at, updated_at
+         FROM volume_outline WHERE project_id = ? ORDER BY volume_idx`,
+    )
+    .all(projectId) as unknown as {
+    volume_idx: number;
+    goal: string;
+    core_conflict: string;
+    beats_json: string;
+    climax: string;
+    escalation: string;
+    cast_json: string;
+    foreshadow_ops_json: string;
+    ending_state: string;
+    status: string;
+    created_at: number;
+    updated_at: number;
+  }[];
+
+  const fs = db
+    .prepare(`SELECT key, plant_chapter, due_chapter, note FROM foreshadow WHERE project_id = ? ORDER BY plant_chapter`)
+    .all(projectId) as unknown as { key: string; plant_chapter: number; due_chapter: number | null; note: string | null }[];
+
+  const bookDetailRow = db
+    .prepare(`SELECT detail_json FROM book_outline_detail WHERE project_id = ?`)
+    .get(projectId) as unknown as { detail_json: string } | undefined;
+  const parsedBookDetail = bookDetailRow ? bookDetailSchema.safeParse(parseJson(bookDetailRow.detail_json, {})) : null;
+  const bookDetail = parsedBookDetail?.success ? parsedBookDetail.data : null;
+
+  const volumeDetailRows = db
+    .prepare(`SELECT volume_idx, detail_json FROM volume_outline_detail WHERE project_id = ? ORDER BY volume_idx`)
+    .all(projectId) as unknown as { volume_idx: number; detail_json: string }[];
+  const volumeDetailMap = new Map<number, VolumeOutlineDetail>();
+  for (const row of volumeDetailRows) {
+    const parsed = volumeDetailSchema.safeParse(parseJson(row.detail_json, {}));
+    if (parsed.success) volumeDetailMap.set(row.volume_idx, parsed.data);
+  }
+
+  const detailMap = new Map(detailRows.map((d) => [d.volume_idx, d]));
+  const legacy = !bookRow && rows.length > 0;
+
+  const volumeOutlines: VolumeOutlineState[] = [];
+  for (const d of detailRows) {
+    volumeOutlines.push({
+      volumeIdx: d.volume_idx,
+      goal: d.goal,
+      coreConflict: d.core_conflict,
+      beats: parseJson(d.beats_json, []),
+      climax: d.climax,
+      escalation: d.escalation,
+      cast: parseJson(d.cast_json, []),
+      foreshadowOps: parseJson(d.foreshadow_ops_json, []),
+      endingState: d.ending_state,
+      detail: volumeDetailMap.get(d.volume_idx) ?? null,
+      status: d.status,
+      generatedAt: d.created_at,
+    });
+  }
+  // 旧版数据：把 outline_volume 里的 climax/beats 当作卷纲展示，避免升级后看起来全空了
+  if (legacy) {
+    for (const v of rows) {
+      if (detailMap.has(v.idx) || !legacyHasDetail(v)) continue;
+      const climax = parseJson<{ climax?: string }>(v.climax_json, {}).climax ?? "";
+      const beats = parseJson<Array<{ title?: string; summary?: string; chapterHint?: number }>>(v.beats_json, []);
+      const arc = parseJson<{ coreConflict?: string; cast?: string[]; endingState?: string }>(v.arc_json, {});
+      volumeOutlines.push({
+        volumeIdx: v.idx,
+        goal: v.goal,
+        coreConflict: arc.coreConflict ?? "",
+        beats: Array.isArray(beats) ? beats.map((b) => ({ title: b.title ?? "", summary: b.summary ?? "", chapterHint: b.chapterHint })) : [],
+        climax,
+        escalation: v.conflict_escalation ?? "",
+        cast: Array.isArray(arc.cast) ? arc.cast : [],
+        foreshadowOps: [],
+        endingState: arc.endingState ?? "",
+        detail: null,
+        status: "legacy",
+        generatedAt: v.created_at,
+      });
+    }
+    volumeOutlines.sort((a, b) => a.volumeIdx - b.volumeIdx);
+  }
+
+  const volumes = rows.map((r) => {
+    const detail = detailMap.get(r.idx);
+    return {
+      idx: r.idx,
+      title: r.title,
+      fromChapter: r.from_chapter,
+      toChapter: r.to_chapter,
+      goal: r.goal,
+      hasDetail: Boolean(detail) || legacyHasDetail(r),
+      detailStatus: detail?.status ?? (legacyHasDetail(r) ? "legacy" : null),
+    };
+  });
+
+  const book: BookOutlineState | null = bookRow
+    ? {
+        logline: bookRow.logline,
+        theme: bookRow.theme,
+        ending: bookRow.ending,
+        acts: parseJson(bookRow.acts_json, []),
+        detail: bookDetail,
+        generatedAt: bookRow.updated_at,
+      }
+    : legacy
+      ? { logline: "", theme: "", ending: "", acts: [], detail: null, generatedAt: rows[0]?.created_at ?? null }
+      : null;
+
+  return {
+    book,
+    volumes,
+    volumeOutlines,
+    foreshadows: fs.map((f) => ({
+      key: f.key,
+      plantAt: f.plant_chapter,
+      dueAt: f.due_chapter ?? 0,
+      note: f.note ?? undefined,
+    })),
+    issues: [],
+    generatedAt: bookRow?.updated_at ?? rows[0]?.created_at ?? null,
+    legacy,
+  };
+}
+
+function projectContext(projectId: string, db: Db) {
+  const project = getProject(projectId, db);
+  if (!project) throw new Error("项目不存在");
+
+  const canon = db
+    .prepare(`SELECT kind, key, value_json, evidence_quote FROM canon_constraint WHERE project_id = ? AND locked = 1 LIMIT 30`)
+    .all(projectId) as unknown as { kind: string; key: string; value_json: string; evidence_quote: string | null }[];
+  const canonText = canon
+    .map((c) => `- [${c.kind}] ${c.key}：${c.value_json.slice(0, 140)}${c.evidence_quote ? `（原文「${c.evidence_quote}」）` : ""}`)
+    .join("\n");
+
+  const arcs = db
+    .prepare(`SELECT kind, summary FROM story_arc WHERE project_id = ? ORDER BY ordinal`)
+    .all(projectId) as unknown as { kind: string; summary: string }[];
+  const arcText = arcs.map((a) => `- ${a.kind}：${a.summary}`).join("\n");
+  const contract = genreContract(projectId, db);
+  const protagonistName = getProtagonistName(projectId, db);
+
+  return { project, canonText, arcText, contract, protagonistName };
+}
+
+function logUsage(db: Db, projectId: string, stage: string, u: { model: string; promptTokens: number; completionTokens: number; latencyMs: number }) {
+  db.prepare(
+    `INSERT INTO llm_call_log (id, project_id, stage, model, kind, prompt_tokens, completion_tokens, latency_ms, ok, created_at)
+     VALUES (?, ?, ?, ?, 'json', ?, ?, ?, 1, ?)`,
+  ).run(ulid(), projectId, stage, u.model, u.promptTokens, u.completionTokens, u.latencyMs, now());
+}
+
+/** 全书大纲：一句话故事、主题、结局方向、三幕、卷骨架、伏笔计划 */
+export async function generateBookOutline(
+  projectId: string,
+  db: Db = ensureMigrated(),
+): Promise<{ state: OutlineState; issues: OutlineIssue[] }> {
+  const cfg = requireLlm(db);
+  const { project, canonText, arcText, contract, protagonistName } = projectContext(projectId, db);
+
+  const commits = db
+    .prepare(`SELECT count(*) c FROM overview_commit WHERE project_id = ?`)
+    .get(projectId) as unknown as { c: number };
+  if (commits.c === 0) throw new Error("总览还没提交，先完成 13 块并提交");
+
+  const { value } = await callJson({
+    cfg,
+    schema: bookOutlineSchema,
+    stage: "outline",
+    maxTokens: 8192,
+    temperature: 0.7,
+    repairs: 2,
+    system: [
+      "你是这本书的总策划。只做全书大纲：一句话故事、主题、结局方向、三幕结构、卷骨架（卷名/章节区间/一句话目标）、伏笔计划。",
+      "不要写单卷细节（卷内节拍、人物调度、卷末高潮的具体执行），那是下一步「卷纲」的工作。",
+      "只输出 JSON，不要解释。",
+      "",
+      "【硬规则】",
+      `1. 卷区间必须从第 1 章连续覆盖到第 ${project.target_chapters} 章，不能有空档或重叠。`,
+      "2. 每卷的一句话目标必须是「谁要什么、被什么挡住」，不能只写「成长」「逆袭」。",
+      "3. 全书压力逐卷上升；每卷至少改变主角的实力/身份/势力/认知之一。",
+      "4. 三幕结构必须对应卷：建置 / 对抗 / 解决，不能只列空标题。",
+      "5. 伏笔计划 4–10 条，dueAt 必须真的能回收；不要全部堆在结尾。",
+      "6. 必须承接已写正文：下面「已写正文契约」里的专名、金手指表现方式、已埋伏笔不得推翻。",
+      "7. 必须遵守【题材契约】：不能把题材改成别的类型，也不能引入契约禁忌里的写法。",
+      "8. 【详细度】这份大纲是贯穿全文的契约，不是简介。detail 里每个字段都要能直接指导卷纲/章纲；写具体事件、选择、代价，禁止空泛形容词。",
+      "9. detail.characterArcs 至少覆盖主角 + 2 个关键配角；factions 至少 2 个；subplots 至少 2 条；turningPoints / powerProgression / pacingPlan 的 volumeIdx 必须都在 volumes 里。",
+      "10. detail 必须与 logline / acts / volumes 一致；不要新增 volumes 里没有的卷。",
+      "",
+      "【输出格式 · 七个键：logline/theme/ending/acts/volumes/foreshadowPlan/detail】",
+      `{"logline":"...","theme":"...","ending":"...","acts":[{"name":"建置","goal":"...","turn":"..."}],"volumes":[{"idx":1,"title":"...","fromChapter":1,"toChapter":12,"goal":"..."}],"foreshadowPlan":[{"key":"...","plantAt":2,"dueAt":9}],"detail":{"readerPromise":"读者追这本书的具体承诺","coreConflict":"贯穿全书的对立：谁要什么、谁阻挡、为什么不能共存","protagonistArc":"主角从什么状态走到什么状态","worldStakes":"主角失败后世界/身边人会怎样","emotionalLine":"主要关系如何变化","openingPromise":"前三章给读者的承诺","midpoint":"全书中点发生什么、主角如何从被动转主动","climax":"全书高潮的对决与代价","darkNight":"主角最低谷失去什么","characterArcs":[{"name":"主角","role":"protagonist","want":"...","flaw":"...","arc":"...→..."}],"factions":[{"name":"...","goal":"...","resource":"...","conflict":"..."}],"subplots":[{"name":"...","setup":"...","payoff":"...","volumes":[1,3]}],"turningPoints":[{"volumeIdx":1,"event":"...","impact":"..."}],"powerProgression":[{"volumeIdx":1,"gain":"...","cost":"..."}],"pacingPlan":[{"volumeIdx":1,"pace":"fast","note":"..."}],"taboos":["全书不能出现的写法"]}}`,
+      "detail 是必填对象，不能省略；数组里的每一项都必须是对象，不能只写字符串。",
+      "volumes 的每一项必须是对象，不能只写数字；idx 从 1 开始递增。",
+      "",
+      renderStageSkills("outline"),
+    ].join("\n"),
+    user: [
+      `书名：${project.title}`,
+      `频道/题材：${project.channel} · ${project.genre}`,
+      protagonistName ? `主角姓名（必须原样使用，不得改名）：${protagonistName}` : "",
+      `目标：${project.target_chapters} 章`,
+      "",
+      contract,
+      "",
+      "【世界硬约束】",
+      project.world_digest ?? "（无）",
+      "",
+      "【主线与卖点】",
+      arcText || "（无）",
+      "",
+      "【已写正文契约 · 最高优先级，不得违背】",
+      canonText || "（正文还没写，暂无约束）",
+      "",
+      `请给出全书大纲、三幕结构、覆盖 1–${project.target_chapters} 章的卷骨架、结局方向与伏笔计划。`,
+    ].join("\n"),
+    onUsage: (u) => logUsage(db, projectId, "outline", u),
+  });
+
+  const issues = validateBookOutline(value, project.target_chapters);
+  const errors = issues.filter((i) => i.level === "error");
+  if (errors.length > 0) {
+    throw new Error(`全书大纲不合格：${errors.map((e) => e.message).join("；")}`);
+  }
+
+  const t = now();
+  tx(db, () => {
+    const insB = db.prepare(
+      `INSERT INTO book_outline (project_id, logline, theme, ending, acts_json, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'draft', ?, ?)
+       ON CONFLICT(project_id) DO UPDATE SET
+         logline = excluded.logline, theme = excluded.theme, ending = excluded.ending,
+         acts_json = excluded.acts_json, status = 'draft', updated_at = excluded.updated_at`,
+    );
+    insB.run(projectId, value.logline, value.theme, value.ending, JSON.stringify(value.acts), t, t);
+    db.prepare(
+      `INSERT INTO book_outline_detail (project_id, detail_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(project_id) DO UPDATE SET detail_json = excluded.detail_json, updated_at = excluded.updated_at`,
+    ).run(projectId, JSON.stringify(value.detail), t, t);
+
+    // 卷骨架变了，旧卷纲与旧章纲都不再可信；卷纲要逐卷重生成
+    db.prepare(`DELETE FROM outline_volume WHERE project_id = ?`).run(projectId);
+    db.prepare(`DELETE FROM volume_outline WHERE project_id = ?`).run(projectId);
+    db.prepare(`DELETE FROM volume_outline_detail WHERE project_id = ?`).run(projectId);
+    db.prepare(`DELETE FROM project_stage_state WHERE project_id = ? AND stage = 'volume'`).run(projectId);
+
+    const insV = db.prepare(
+      `INSERT INTO outline_volume (id, project_id, idx, title, from_chapter, to_chapter, goal, conflict_escalation,
+        climax_json, arc_json, beats_json, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, '{}', '{}', '[]', 'draft', ?, ?)`,
+    );
+    for (const v of value.volumes) {
+      insV.run(ulid(), projectId, v.idx, v.title, v.fromChapter, v.toChapter, v.goal, t, t);
+    }
+
+    db.prepare(`DELETE FROM foreshadow WHERE project_id = ? AND status = 'planned'`).run(projectId);
+    const insF = db.prepare(
+      `INSERT INTO foreshadow (id, project_id, key, title, plant_chapter, due_chapter, open_priority, status, note, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'medium', 'planned', ?, ?, ?)
+       ON CONFLICT(project_id, key) DO UPDATE SET due_chapter = excluded.due_chapter, note = excluded.note, updated_at = excluded.updated_at`,
+    );
+    for (const f of value.foreshadowPlan) {
+      insF.run(ulid(), projectId, f.key, f.key, f.plantAt, f.dueAt, f.note ?? null, t, t);
+    }
+
+    db.prepare(
+      `INSERT INTO project_stage_state (project_id, stage, scope_key, status, confirmed_at, last_run_at, updated_at)
+       VALUES (?, 'outline', '', 'done', ?, ?, ?)
+       ON CONFLICT(project_id, stage, scope_key) DO UPDATE SET status='done', confirmed_at=excluded.confirmed_at, updated_at=excluded.updated_at`,
+    ).run(projectId, t, t, t);
+
+    db.prepare(`UPDATE project SET phase = 'spine', updated_at = ? WHERE id = ?`).run(t, projectId);
+  });
+
+  recordWatchHashes(projectId, "outline", db);
+
+  // 全书只有一卷时，合并生成不算错：直接补上这唯一一卷的卷纲
+  if (value.volumes.length === 1) {
+    try {
+      const r = await generateVolumeOutline(projectId, value.volumes[0].idx, db);
+      issues.push(...r.issues);
+    } catch (e) {
+      issues.push({ level: "warn", message: `卷纲自动生成失败：${(e as Error).message}` });
+    }
+  }
+
+  return { state: getOutline(projectId, db), issues };
+}
+
+/** 兼容旧调用名：原 generateOutline 现在只生成全书大纲 */
+export async function generateOutline(
+  projectId: string,
+  db: Db = ensureMigrated(),
+): Promise<{ state: OutlineState; issues: OutlineIssue[] }> {
+  return generateBookOutline(projectId, db);
+}
+
+/** 单卷卷纲：只生成指定卷的细节，不重写全书大纲 */
+export async function generateVolumeOutline(
+  projectId: string,
+  volumeIdx: number,
+  db: Db = ensureMigrated(),
+  signal?: AbortSignal,
+): Promise<{ state: OutlineState; detail: VolumeOutlineState | null; issues: OutlineIssue[] }> {
+  const cfg = requireLlm(db);
+  const { project, canonText, arcText, contract, protagonistName } = projectContext(projectId, db);
+
+  const vol = db
+    .prepare(
+      `SELECT idx, title, from_chapter, to_chapter, goal, conflict_escalation,
+              climax_json, arc_json, beats_json, created_at, updated_at
+         FROM outline_volume WHERE project_id = ? AND idx = ?`,
+    )
+    .get(projectId, volumeIdx) as unknown as VolumeRow | undefined;
+  if (!vol) throw new Error("还没有这一卷的骨架，先生成全书大纲");
+
+  const allVols = db
+    .prepare(`SELECT idx, title, from_chapter, to_chapter, goal FROM outline_volume WHERE project_id = ? ORDER BY idx`)
+    .all(projectId) as unknown as { idx: number; title: string; from_chapter: number; to_chapter: number; goal: string }[];
+  const total = allVols.length;
+  const prev = allVols.find((v) => v.idx === volumeIdx - 1);
+  const next = allVols.find((v) => v.idx === volumeIdx + 1);
+
+  const book = db
+    .prepare(`SELECT logline, theme, ending, acts_json FROM book_outline WHERE project_id = ?`)
+    .get(projectId) as unknown as
+    | { logline: string; theme: string; ending: string; acts_json: string }
+    | undefined;
+  const acts = parseJson<{ name: string; goal: string; turn: string }[]>(book?.acts_json, []);
+  const bookDetailRow = db
+    .prepare(`SELECT detail_json FROM book_outline_detail WHERE project_id = ?`)
+    .get(projectId) as unknown as { detail_json: string } | undefined;
+  const parsedBookDetail = bookDetailRow
+    ? bookDetailSchema.safeParse(parseJson(bookDetailRow.detail_json, {}))
+    : null;
+  const bd = parsedBookDetail?.success ? parsedBookDetail.data : null;
+  const bookText = book
+    ? [
+        `一句话故事：${book.logline}`,
+        `主题：${book.theme}`,
+        `结局方向：${book.ending}`,
+        `三幕：\n${acts.map((a) => `- ${a.name}：${a.goal}（转折：${a.turn}）`).join("\n") || "（无）"}`,
+        bd ? `读者承诺：${bd.readerPromise}` : "",
+        bd ? `核心冲突：${bd.coreConflict}` : "",
+        bd ? `主角弧：${bd.protagonistArc}` : "",
+        bd ? `世界赌注：${bd.worldStakes}` : "",
+        bd ? `情感线：${bd.emotionalLine}` : "",
+        bd ? `全书中点：${bd.midpoint}` : "",
+        bd ? `全书高潮：${bd.climax}` : "",
+        bd && bd.characterArcs.length
+          ? `主要角色弧：\n${bd.characterArcs.map((c) => `- ${c.name}（${c.role}）：想要 ${c.want}｜缺陷 ${c.flaw}｜${c.arc}`).join("\n")}`
+          : "",
+        bd && bd.subplots.length
+          ? `全书支线：\n${bd.subplots.map((s) => `- ${s.name}：${s.setup} → ${s.payoff}${s.volumes?.length ? `（卷 ${s.volumes.join("、")}）` : ""}`).join("\n")}`
+          : "",
+        bd && bd.turningPoints.filter((x) => x.volumeIdx === volumeIdx).length
+          ? `本卷转折点：\n${bd.turningPoints.filter((x) => x.volumeIdx === volumeIdx).map((x) => `- ${x.event} → ${x.impact}`).join("\n")}`
+          : "",
+        bd && bd.powerProgression.filter((x) => x.volumeIdx === volumeIdx).length
+          ? `本卷力量变化：\n${bd.powerProgression.filter((x) => x.volumeIdx === volumeIdx).map((x) => `- 获得：${x.gain}｜代价：${x.cost}`).join("\n")}`
+          : "",
+        bd && bd.pacingPlan.filter((x) => x.volumeIdx === volumeIdx).length
+          ? `本卷节奏：\n${bd.pacingPlan.filter((x) => x.volumeIdx === volumeIdx).map((x) => `- ${x.pace}：${x.note}`).join("\n")}`
+          : "",
+        bd && bd.taboos.length ? `全书禁忌：${bd.taboos.join("；")}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n")
+    : "（旧版大纲，没有独立的全书大纲；按卷骨架生成）";
+
+  const { value } = await callJson({
+    cfg,
+    schema: volumeOutlineSchema,
+    stage: `volume.outline.${volumeIdx}`,
+    maxTokens: 8192,
+    temperature: 0.8,
+    repairs: 2,
+    signal,
+    system: [
+      `你是这本书的单卷结构编辑。只做第 ${volumeIdx} 卷《${vol.title}》的卷纲。`,
+      "不要写全书三幕，不要写章纲，不要写正文；只把这一卷拆成可执行的卷内结构。",
+      "只输出 JSON，不要解释。",
+      "",
+      "【硬规则】",
+      `1. 本卷所有事件必须发生在第 ${vol.from_chapter}–${vol.to_chapter} 章内。`,
+      "2. 目标必须写清「谁要什么、被什么挡住、失败会怎样」，不能只写「成长」「逆袭」。",
+      "3. 3–8 个关键节拍，每个节拍必须推进冲突/关系/信息，不能重复同一种打脸。",
+      "4. 卷末高潮必须有代价：主角赢了也要失去东西，不能是「达成目标」式平淡收尾。",
+      "5. 压力必须比上一卷高；本卷结束必须改变主角的实力/身份/势力/认知之一。",
+      "6. cast 只能用已登记人物；不要在卷纲里编造未登记的核心设定。",
+      "7. 伏笔操作只使用全书伏笔计划里的 key，或明确 plant 新 key；不要凭空 payoff。",
+      "8. 必须承接已写正文契约，不得推翻；必须遵守题材契约。",
+      "9. detail 必须与全书大纲的 coreConflict / protagonistArc / worldStakes / subplots 对齐；本卷不能提前解决全书 climax。",
+      "10. detail.subplotThreads 只推进本卷涉及的支线；newSettings 只列本卷首次出现且后文要用的设定；handoffToNext 必须能被下一卷直接接住。",
+      "",
+      "【输出格式 · 九个键：goal/coreConflict/beats/climax/escalation/cast/foreshadowOps/endingState/detail】",
+      `{"goal":"本卷目标","coreConflict":"核心冲突","beats":[{"title":"节拍名","summary":"发生什么、改变了什么","chapterHint":${vol.from_chapter}}],"climax":"卷末高潮与代价","escalation":"压力如何比上一卷上升","cast":["已登记人物"],"foreshadowOps":[{"key":"线索短语","action":"plant|advance|payoff"}],"endingState":"卷末主角处于什么状态","detail":{"stakes":"本卷失败会失去什么","subplotThreads":[{"name":"支线名","action":"plant|advance|payoff","note":"..."}],"relationshipChanges":[{"characters":["主角","师兄"],"change":"从...变成..."}],"powerChange":"本卷获得/失去的力量、身份、资源","newSettings":[{"name":"...","type":"地点|势力|物品|规则|人物","constraint":"..."}],"pacingPlan":"本卷节奏：前...中...后...","mustNotHappen":["本卷不能发生的事"],"handoffToNext":"下一卷必须接住的钩子"}}`,
+      "beats 的每一项必须是对象，不能只写标题；至少 3 个。detail 是必填对象，不能省略。",
+      "",
+      renderStageSkills("volume"),
+    ].join("\n"),
+    user: [
+      `书名：${project.title}｜${project.channel} · ${project.genre}`,
+      protagonistName ? `主角姓名（必须原样使用，不得改名）：${protagonistName}` : "",
+      `本卷：第 ${volumeIdx}/${total} 卷《${vol.title}》（第 ${vol.from_chapter}–${vol.to_chapter} 章）`,
+      `本卷一句话目标（骨架）：${vol.goal}`,
+      prev ? `上一卷：第 ${prev.idx} 卷《${prev.title}》目标 ${prev.goal}` : "上一卷：无（本卷是开篇）",
+      next ? `下一卷：第 ${next.idx} 卷《${next.title}》目标 ${next.goal}` : "下一卷：无（本卷是收尾）",
+      "",
+      "【全书大纲】",
+      bookText,
+      "",
+      contract,
+      "",
+      "【世界硬约束】",
+      project.world_digest ?? "（无）",
+      "",
+      "【主线与卖点】",
+      arcText || "（无）",
+      "",
+      "【已写正文契约 · 最高优先级，不得违背】",
+      canonText || "（正文还没写，暂无约束）",
+      "",
+      `请输出第 ${volumeIdx} 卷《${vol.title}》的卷纲。`,
+    ].join("\n"),
+    onUsage: (u) => logUsage(db, projectId, `volume.outline.${volumeIdx}`, u),
+  });
+
+  const issues = validateVolumeOutline(value, {
+    idx: vol.idx,
+    fromChapter: vol.from_chapter,
+    toChapter: vol.to_chapter,
+  });
+  const errors = issues.filter((i) => i.level === "error");
+  if (errors.length > 0) {
+    throw new Error(`第 ${volumeIdx} 卷卷纲不合格：${errors.map((e) => e.message).join("；")}`);
+  }
+
+  const t = now();
+  tx(db, () => {
+    db.prepare(
+      `INSERT INTO volume_outline
+        (project_id, volume_idx, goal, core_conflict, beats_json, climax, escalation,
+         cast_json, foreshadow_ops_json, ending_state, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?)
+       ON CONFLICT(project_id, volume_idx) DO UPDATE SET
+         goal = excluded.goal, core_conflict = excluded.core_conflict, beats_json = excluded.beats_json,
+         climax = excluded.climax, escalation = excluded.escalation, cast_json = excluded.cast_json,
+         foreshadow_ops_json = excluded.foreshadow_ops_json, ending_state = excluded.ending_state,
+         status = 'draft', updated_at = excluded.updated_at`,
+    ).run(
+      projectId,
+      volumeIdx,
+      value.goal,
+      value.coreConflict,
+      JSON.stringify(value.beats),
+      value.climax,
+      value.escalation,
+      JSON.stringify(value.cast),
+      JSON.stringify(value.foreshadowOps ?? []),
+      value.endingState,
+      t,
+      t,
+    );
+
+    db.prepare(
+      `INSERT INTO volume_outline_detail (project_id, volume_idx, detail_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(project_id, volume_idx) DO UPDATE SET detail_json = excluded.detail_json, updated_at = excluded.updated_at`,
+    ).run(projectId, volumeIdx, JSON.stringify(value.detail), t, t);
+
+    // 同步回旧字段，保证章纲/导出等已有消费方不用等改版
+    db.prepare(
+      `UPDATE outline_volume SET conflict_escalation = ?, climax_json = ?, arc_json = ?, beats_json = ?, updated_at = ?
+        WHERE project_id = ? AND idx = ?`,
+    ).run(
+      value.escalation,
+      JSON.stringify({ climax: value.climax }),
+      JSON.stringify({
+        coreConflict: value.coreConflict,
+        cast: value.cast,
+        endingState: value.endingState,
+        foreshadowOps: value.foreshadowOps ?? [],
+      }),
+      JSON.stringify(value.beats),
+      t,
+      projectId,
+      volumeIdx,
+    );
+
+    db.prepare(
+      `INSERT INTO project_stage_state (project_id, stage, scope_key, status, confirmed_at, last_run_at, updated_at)
+       VALUES (?, 'volume', ?, 'done', ?, ?, ?)
+       ON CONFLICT(project_id, stage, scope_key) DO UPDATE SET status='done', confirmed_at=excluded.confirmed_at, last_run_at=excluded.last_run_at, updated_at=excluded.updated_at`,
+    ).run(projectId, String(volumeIdx), t, t, t);
+  });
+
+  recordWatchHashes(projectId, "volume", db);
+
+  const state = getOutline(projectId, db);
+  return {
+    state,
+    detail: state.volumeOutlines.find((v) => v.volumeIdx === volumeIdx) ?? null,
+    issues,
+  };
+}

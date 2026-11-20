@@ -1,0 +1,319 @@
+import type { CommercialIntensity } from "../skills/merge.ts";
+import { policyOf } from "../skills/merge.ts";
+import type { Metrics } from "./metrics.ts";
+
+export type GateLevel = "error" | "warn";
+export type GateStatus = "pass" | "fail" | "skipped";
+
+export interface GateResult {
+  id: number;
+  key: string;
+  name: string;
+  level: GateLevel;
+  status: GateStatus;
+  /** 实际值（给 UI 显示） */
+  value: string;
+  /** 期望值（一句话） */
+  expected: string;
+  detail?: string;
+}
+
+export interface GateContext {
+  intensity: CommercialIntensity;
+  chapterIdx?: number;
+  /** 章纲：必达点、钩子类型 */
+  outline?: { mustHit?: string[]; hookType?: string; goal?: string };
+  /** 已登记的专名（人名/地名/组织/物品） */
+  knownNames?: string[];
+  /** 最近 N 章是否有可见爽点；undefined = 无数据，跳过 */
+  recentPayoff?: boolean;
+  /** 当前未回收伏笔数；undefined = 无数据，跳过 */
+  openForeshadowCount?: number;
+  /** 本章目标字数；字数门禁只卡「不少于目标约 10%」，不设上限 */
+  targetWords?: number;
+}
+
+/** 前 100 字里出现这些，视为"进冲突了" */
+const CONFLICT_SIGNALS = [
+  "踢", "推", "砸", "抓", "拽", "摔", "跑", "冲", "喊", "夺", "挡", "劈", "砍", "刺", "撞", "撕",
+  "摁", "掐", "拍", "甩", "砸", "踹", "拖", "勒", "烫", "咬",
+  // 人已经进场/被拦住，也是冲突，不是景物开篇
+  "身影", "走出", "出现", "拦住", "盯", "回答", "指", "递",
+  "血", "尸", "刀", "剑", "火", "响", "碎", "倒", "跪", "疼", "冷", "黑", "死", "伤",
+  // 资源/期限压力同样是冲突，不只是打斗
+  "药", "费", "欠", "债", "钱", "铜", "银", "催", "逼", "期限", "三天", "只剩", "不够", "没时间",
+  "“", "「", "『", "?", "？", "!",
+];
+
+/** 纯景物开头的迹象（配合"无冲突信号"才判失败，避免误伤） */
+const SCENERY_OPENERS = ["天", "云", "风", "雨", "雪", "阳", "月", "山", "水", "晨", "暮", "夜色", "夕阳"];
+
+/** 最长公共子串长度（只用于 must_hit 模糊匹配，文本量很小） */
+function lcsLen(a: string, b: string): number {
+  if (!a || !b) return 0;
+  let best = 0;
+  let prev = new Array<number>(b.length + 1).fill(0);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = new Array<number>(b.length + 1).fill(0);
+    for (let j = 1; j <= b.length; j++) {
+      if (a[i - 1] === b[j - 1]) {
+        cur[j] = prev[j - 1] + 1;
+        if (cur[j] > best) best = cur[j];
+      }
+    }
+    prev = cur;
+  }
+  return best;
+}
+
+function mustHitHit(mustHit: string, text: string): boolean {
+  const clean = mustHit.replace(/[^\u4e00-\u9fffA-Za-z0-9]/g, "");
+  if (clean.length < 3) return text.includes(clean);
+  return lcsLen(clean, text) >= 3;
+}
+
+export function evaluateGates(m: Metrics, ctx: GateContext): GateResult[] {
+  const policy = policyOf(ctx.intensity);
+  const results: GateResult[] = [];
+
+  // 1 字数：只卡下限（目标约 10%），上不封顶
+  const targetWords = ctx.targetWords ?? Math.round((policy.words[0] + policy.words[1]) / 2);
+  const floor = Math.max(300, Math.round(targetWords * 0.1));
+  results.push({
+    id: 1,
+    key: "words",
+    name: "汉字数",
+    level: "error",
+    status: m.cjk >= floor ? "pass" : "fail",
+    value: `${m.cjk} 字`,
+    expected: `不少于目标 ${targetWords} 字的 10%（约 ${floor} 字），上不封顶`,
+  });
+
+  // 2 前 100 字进冲突
+  const head = m.paragraphs.slice(0, 3).map((p) => p.text).join("").slice(0, 100);
+  const headHits = CONFLICT_SIGNALS.filter((s) => head.includes(s));
+  const sceneryStart = SCENERY_OPENERS.some((s) => head.startsWith(s));
+  const openingOk = headHits.length > 0 && !(sceneryStart && headHits.length === 0);
+  results.push({
+    id: 2,
+    key: "opening",
+    name: "前 100 字进冲突",
+    level: "error",
+    status: openingOk ? "pass" : "fail",
+    value: headHits.length ? `命中 ${headHits.slice(0, 4).join("")}` : "无冲突信号",
+    expected: "出现对话 / 动作 / 异常，禁止景物开篇",
+    detail: sceneryStart && headHits.length === 0 ? "疑似景物开篇" : undefined,
+  });
+
+  // 3 本章有改变局面的事（依赖章纲）
+  const mustHit = ctx.outline?.mustHit ?? [];
+  if (mustHit.length === 0) {
+    results.push({
+      id: 3,
+      key: "event",
+      name: "改变局面的事",
+      level: "warn",
+      status: "skipped",
+      value: "无章纲",
+      expected: "章纲 must_hit 至少命中 1 条",
+    });
+  } else {
+    // must_hit 是「指令句」而不是正文原句（如「长老A必须提到林霄的异常」），
+    // 直接 includes 永远匹配不上。这里用最长公共子串做模糊命中：
+    // 连续 3 个字以上重合才算命中一条，既容忍改写，又不至于随便蹭到。
+    const text = m.paragraphs.map((p) => p.text).join("");
+    const hit = mustHit.filter((x) => mustHitHit(x, text));
+    results.push({
+      id: 3,
+      key: "event",
+      name: "改变局面的事",
+      level: "warn",
+      status: hit.length > 0 ? "pass" : "fail",
+      value: `${hit.length}/${mustHit.length} 条必达点命中`,
+      expected: "至少 1 条",
+      detail: hit.length === 0 ? `未命中：${mustHit.slice(0, 3).join("、")}` : undefined,
+    });
+  }
+
+  // 4 爽点（依赖节拍表）
+  if (ctx.recentPayoff === undefined) {
+    results.push({
+      id: 4,
+      key: "payoff",
+      name: "爽点",
+      level: "warn",
+      status: "skipped",
+      value: "无节拍数据",
+      expected: `最近 ${policy.payoffEvery} 章内有一次可见胜利/打脸/获得`,
+    });
+  } else {
+    results.push({
+      id: 4,
+      key: "payoff",
+      name: "爽点",
+      level: "warn",
+      status: ctx.recentPayoff ? "pass" : "fail",
+      value: ctx.recentPayoff ? `最近 ${policy.payoffEvery} 章内有` : "连续铺垫",
+      expected: `每 ${policy.payoffEvery} 章至少一次（${policy.label}）`,
+    });
+  }
+
+  // 5 章末断章
+  const tail = m.tail.slice(-120);
+  const tailHits = m.tailSignals;
+  results.push({
+    id: 5,
+    key: "hook",
+    name: "章末断章",
+    level: "error",
+    status: tailHits.length > 0 ? "pass" : "fail",
+    value: tailHits.length ? `信号：${tailHits.slice(0, 4).join(" ")}` : "平收",
+    expected: "最后 100 字有新麻烦 / 新信息 / 半句话",
+    detail: tailHits.length === 0 ? `末段：${tail.slice(-40)}` : undefined,
+  });
+
+  // 6 对话占比
+  // 段占比对「短对话多」的文本会虚高（Kimi 实测 65% 段 / 46% 字），
+  // 所以段占比或字占比任一落在 30–55% 即算达标；两个字占比都超才判 fail。
+  const dr = m.dialogRatio;
+  const dcr = m.dialogCharRatio;
+  const dialogOk = (dr >= 0.3 && dr <= 0.55) || (dcr >= 0.3 && dcr <= 0.55);
+  results.push({
+    id: 6,
+    key: "dialog",
+    name: "对话占比",
+    level: "error",
+    status: dialogOk ? "pass" : "fail",
+    value: `${(dr * 100).toFixed(0)}%（${m.dialogParagraphs}/${m.paraCount} 段）· 字 ${(dcr * 100).toFixed(0)}%`,
+    expected: "30%–55%（段或字任一达标）",
+  });
+
+  // 7 AI 味
+  results.push({
+    id: 7,
+    key: "ai",
+    name: "AI 味",
+    level: "error",
+    status: m.aiTotal < 8 ? "pass" : "fail",
+    value: `${m.aiTotal} 处 / ${m.aiKinds} 种`,
+    expected: "< 8 处（最长匹配、不重叠计数）",
+    detail: m.aiHits.length ? `高频：${m.aiHits.slice(0, 5).map((h) => `${h.word}×${h.count}`).join(" ")}` : undefined,
+  });
+
+  // 8 超长段
+  results.push({
+    id: 8,
+    key: "longPara",
+    name: "超长段",
+    level: "error",
+    status: m.longParagraphs.length === 0 ? "pass" : "fail",
+    value: m.longParagraphs.length ? `${m.longParagraphs.length} 段 >120 字` : "无",
+    expected: "无 >120 字段落",
+    detail: m.longParagraphs.length ? `第 ${m.longParagraphs.slice(0, 6).join("、")} 段` : undefined,
+  });
+
+  // 9 新专名（只能检测显式引入的，属于半自动）
+  const introduced = extractIntroducedNames(m);
+  if (!ctx.knownNames) {
+    results.push({
+      id: 9,
+      key: "newNames",
+      name: "新专名",
+      level: "error",
+      status: introduced.length <= 3 ? "pass" : "fail",
+      value: introduced.length ? `${introduced.length} 个：${introduced.slice(0, 5).join("、")}` : "无可识别新名",
+      expected: "本章 ≤3 个（仅统计显式引入：名叫/叫做/《》)",
+      detail: "未提供已登记专名表，仅做粗判",
+    });
+  } else {
+    const fresh = introduced.filter((n) => !ctx.knownNames!.includes(n));
+    results.push({
+      id: 9,
+      key: "newNames",
+      name: "新专名",
+      level: "error",
+      status: fresh.length <= 3 ? "pass" : "fail",
+      value: fresh.length ? `${fresh.length} 个：${fresh.slice(0, 5).join("、")}` : "无新增",
+      expected: "本章 ≤3 个",
+      detail: fresh.length > 3 ? "名词堆太多，读者记不住" : undefined,
+    });
+  }
+
+  // 10 一致性（需 canon 比对，规则层只能跳过）
+  results.push({
+    id: 10,
+    key: "consistency",
+    name: "设定一致性",
+    level: "warn",
+    status: "skipped",
+    value: "需 canon 比对",
+    expected: "境界 / 关系 / 时间与已写正文一致",
+  });
+
+  // 11 视角（规则判不了）
+  results.push({
+    id: 11,
+    key: "pov",
+    name: "单一视角",
+    level: "warn",
+    status: "skipped",
+    value: "需语义判断",
+    expected: "全章单一视角，不中途跳",
+  });
+
+  // 12 伏笔并发
+  if (ctx.openForeshadowCount === undefined) {
+    results.push({
+      id: 12,
+      key: "foreshadow",
+      name: "伏笔并发",
+      level: "warn",
+      status: "skipped",
+      value: "无台账数据",
+      expected: "同时未解 ≤3",
+    });
+  } else {
+    results.push({
+      id: 12,
+      key: "foreshadow",
+      name: "伏笔并发",
+      level: "warn",
+      status: ctx.openForeshadowCount <= 3 ? "pass" : "fail",
+      value: `未解 ${ctx.openForeshadowCount} 条`,
+      expected: "≤3 条（小钩子 3 章内收，中钩子一卷内收）",
+      detail: ctx.openForeshadowCount > 3 ? "开太多收不回来，本章必须收一条" : undefined,
+    });
+  }
+
+  return results;
+}
+
+function extractIntroducedNames(m: Metrics): string[] {
+  const text = m.paragraphs.map((p) => p.text).join("\n");
+  const names = new Set<string>();
+  const patterns = [/名叫([\u4e00-\u9fa5]{2,4})/g, /叫做([\u4e00-\u9fa5]{2,4})/g, /唤作([\u4e00-\u9fa5]{2,4})/g, /《([^》]{2,12})》/g];
+  for (const re of patterns) {
+    re.lastIndex = 0;
+    let mm: RegExpExecArray | null;
+    while ((mm = re.exec(text)) !== null) names.add(mm[1]);
+  }
+  return [...names];
+}
+
+export interface GateVerdict {
+  verdict: "pass" | "warn" | "fail";
+  errors: GateResult[];
+  warns: GateResult[];
+  results: GateResult[];
+}
+
+export function judge(results: GateResult[]): GateVerdict {
+  const errors = results.filter((r) => r.level === "error" && r.status === "fail");
+  const warns = results.filter((r) => r.level === "warn" && r.status === "fail");
+  return {
+    verdict: errors.length ? "fail" : warns.length ? "warn" : "pass",
+    errors,
+    warns,
+    results,
+  };
+}

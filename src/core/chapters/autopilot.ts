@@ -1,0 +1,165 @@
+import type { Db } from "../db/driver.ts";
+import { getProject } from "../db/repos/project.ts";
+import { writeChapter } from "./write.ts";
+import { summarizeChapter } from "./summary.ts";
+import { generateChapterOutlines } from "../outline/chapters.ts";
+import { findNextChapter, ensureVolumeOutlines } from "./pipeline.ts";
+import { saveWritingGoal } from "../goals/store.ts";
+import type { JobProgress } from "../jobs/runner.ts";
+
+export interface AutopilotOptions {
+  /** 写作目标：写到第几章停止 */
+  until?: number;
+  /** 全书目标字数，0 或未传表示不设字数目标 */
+  targetWords?: number;
+  /** 每批多少章（默认 10），写完一批会自动继续下一批 */
+  chunkSize?: number;
+}
+
+export interface AutopilotContext {
+  setProgress: (p: JobProgress) => void;
+  setLiveText: (text: string) => void;
+  signal: AbortSignal;
+}
+
+export interface AutopilotResult {
+  written: number[];
+  outlines: number;
+  words: number;
+  reason: "target" | "words" | "cancelled" | "empty";
+}
+
+/**
+ * 目标式无人值守写作：
+ * 以「写到第 N 章」和「全书目标字数」为约束，内部按 10 章一批推进，
+ * 写完一批自动继续，直到任一目标达成、没有可写内容，或用户主动停止。
+ */
+export async function runAutopilot(
+  projectId: string,
+  opts: AutopilotOptions,
+  ctx: AutopilotContext,
+  db: Db,
+): Promise<AutopilotResult> {
+  const project = getProject(projectId, db);
+  if (!project) throw new Error("项目不存在");
+
+  const target = Math.max(1, Math.min(project.target_chapters, Math.floor(Number(opts.until ?? project.target_chapters))));
+  const chunkSize = Math.max(1, Math.min(20, Math.floor(Number(opts.chunkSize ?? 10))));
+  const targetWords = Math.max(0, Math.floor(Number(opts.targetWords ?? 0)));
+  saveWritingGoal(projectId, { untilChapter: target, targetWords }, db);
+
+  const totalWords = (): number => {
+    const row = db
+      .prepare(`SELECT COALESCE(SUM(word_count), 0) AS words FROM chapter WHERE project_id = ?`)
+      .get(projectId) as unknown as { words: number };
+    return row.words;
+  };
+
+  const written: number[] = [];
+  let outlines = 0;
+  let chunkDone = 0;
+
+  const base = () => ({
+    done: chunkDone,
+    total: chunkSize,
+    overallDone: written.length,
+    target,
+    wordTarget: targetWords,
+  });
+
+  for (;;) {
+    if (ctx.signal.aborted) return { written, outlines, words: totalWords(), reason: "cancelled" };
+
+    const words = totalWords();
+    ctx.setProgress({ words, ...base() });
+    // 字数目标先到也停，避免超出用户预算
+    if (targetWords > 0 && words >= targetWords) {
+      return { written, outlines, words, reason: "words" };
+    }
+
+    const next = findNextChapter(db, projectId, target);
+    if (!next || next.idx > target) return { written, outlines, words, reason: "empty" };
+
+    if (next.needsOutline && next.idx < 4) {
+      throw new Error("第 1–3 章还没有章纲，先去「开篇方案」确认黄金三章");
+    }
+
+    if (next.needsOutline) {
+      const to = Math.min(target, next.idx + 9);
+      await ensureVolumeOutlines(
+        db,
+        projectId,
+        next.idx,
+        to,
+        (p) => ctx.setProgress({ ...p, ...base() }),
+        chunkSize,
+        chunkDone,
+        ctx.signal,
+      );
+      ctx.setProgress({ message: `自动生成第 ${next.idx}–${to} 章章纲…`, ...base() });
+      const r = await generateChapterOutlines(
+        projectId,
+        { from: next.idx, to },
+        db,
+        (p) => ctx.setProgress({ message: p.message, ...base() }),
+        ctx.signal,
+      );
+      outlines += r.generated;
+      continue;
+    }
+
+    if (next.idx > 1) {
+      const prev = db
+        .prepare(`SELECT content FROM chapter WHERE project_id = ? AND chapter_idx = ?`)
+        .get(projectId, next.idx - 1) as unknown as { content: string } | undefined;
+      if (!prev || prev.content.length <= 300) {
+        throw new Error(`第 ${next.idx - 1} 章还没有正文，不能跳写第 ${next.idx} 章`);
+      }
+    }
+
+    ctx.setProgress({
+      message: `自动写第 ${next.idx} 章（目标第 ${target} 章，累计 ${written.length} 章）…`,
+      current: next.idx,
+      chars: 0,
+      ...base(),
+    });
+    ctx.setLiveText("");
+    const r = await writeChapter(
+      {
+        projectId,
+        chapterIdx: next.idx,
+        signal: ctx.signal,
+        onDelta: (_delta, full) => {
+          ctx.setLiveText(full);
+          ctx.setProgress({ current: next.idx, chars: full.length });
+        },
+      },
+      db,
+    );
+    await summarizeChapter(projectId, next.idx, db).catch(() => null);
+    written.push(next.idx);
+    chunkDone += 1;
+
+    ctx.setProgress({
+      message: `第 ${next.idx} 章完成：${r.wordCount} 字（全书约 ${totalWords()} 字${
+        targetWords > 0 ? ` / 目标 ${targetWords} 字` : ""
+      }）`,
+      current: next.idx,
+      chars: r.wordCount,
+      ...base(),
+    });
+
+    if (next.idx >= target) return { written, outlines, words: totalWords(), reason: "target" };
+
+    if (chunkDone >= chunkSize) {
+      chunkDone = 0;
+      ctx.setProgress({
+        message: `本批 ${chunkSize} 章完成，自动继续下一批…`,
+        done: 0,
+        total: chunkSize,
+        overallDone: written.length,
+        words: totalWords(),
+      });
+    }
+  }
+}

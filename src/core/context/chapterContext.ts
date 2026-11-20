@@ -1,0 +1,416 @@
+import type { Db } from "../db/driver.ts";
+import { ensureMigrated } from "../db/migrate.ts";
+import { getProject } from "../db/repos/project.ts";
+import { getProtagonistName } from "../db/repos/brief.ts";
+import { genreContract } from "../recipes/context.ts";
+import { renderStageSkills } from "../skills/loader.ts";
+import { policyOf } from "../skills/merge.ts";
+import { estimateTokens } from "../llm/tokens.ts";
+import type { BookOutlineDetail } from "../outline/generate.ts";
+
+export interface ContextSegment {
+  key: string;
+  label: string;
+  chars: number;
+  tokens: number;
+  dropped?: boolean;
+  note?: string;
+}
+
+export interface BuiltContext {
+  system: string;
+  user: string;
+  segments: ContextSegment[];
+  estTokens: number;
+  /** 缺哪些关键素材（生成时如实告诉用户，而不是偷偷降级） */
+  missing: string[];
+}
+
+const TONE_LABEL: Record<string, string> = {
+  terse: "简洁利落：短句为主，少形容词，动词推进",
+  suspense: "悬疑紧张：短句 + 留白，信息一点点漏",
+  hot: "热血激昂：短促，允许短段，情绪外放",
+  lush: "华丽铺陈：允许长句与意象，但不要堆四字词",
+};
+
+const BEAT_LABEL: Record<string, string> = {
+  hook: "钩子",
+  setup: "铺垫",
+  turn: "转折",
+  payoff: "爽点",
+  cliff: "悬念",
+  reveal: "揭示",
+};
+
+function seg(key: string, label: string, text: string, dropped = false, note?: string): ContextSegment & { text: string } {
+  return { key, label, text, chars: text.length, tokens: estimateTokens(text), dropped, note };
+}
+
+/**
+ * 单章上下文组装。
+ * 原则：章纲与硬约束永不裁；可裁的先裁检索结果与摘要档位。
+ * 这里不做复杂压缩（那是长篇阶段的事），但把每一段的体积都记下来，
+ * 供"上下文预览"原样展示——用户必须能看见 AI 到底读了什么。
+ */
+export function buildChapterContext(projectId: string, chapterIdx: number, db: Db = ensureMigrated()): BuiltContext {
+  const project = getProject(projectId, db);
+  if (!project) throw new Error("项目不存在");
+  const contract = genreContract(projectId, db);
+  const protagonistName = getProtagonistName(projectId, db);
+
+  const style = db
+    .prepare(`SELECT commercial_intensity, tone FROM style_profile WHERE project_id = ?`)
+    .get(projectId) as unknown as { commercial_intensity: string; tone: string } | undefined;
+  const policy = policyOf(style?.commercial_intensity ?? "strong");
+  const tone = TONE_LABEL[style?.tone ?? "terse"] ?? TONE_LABEL.terse;
+
+  const oc = db
+    .prepare(
+      `SELECT goal, scenes_json, cast_json, conflict, hook_type, hook_text, must_hit_json,
+              foreshadow_ops_json, word_budget, continuity_anchor
+         FROM outline_chapter WHERE project_id = ? AND chapter_idx = ?`,
+    )
+    .get(projectId, chapterIdx) as unknown as
+    | {
+        goal: string;
+        scenes_json: string | null;
+        cast_json: string | null;
+        conflict: string | null;
+        hook_type: string | null;
+        hook_text: string | null;
+        must_hit_json: string;
+        foreshadow_ops_json: string | null;
+        word_budget: number;
+        continuity_anchor: string | null;
+      }
+    | undefined;
+
+  const missing: string[] = [];
+  if (!oc) missing.push("本章章纲");
+
+  const prev = db
+    .prepare(`SELECT content FROM chapter WHERE project_id = ? AND chapter_idx = ?`)
+    .get(projectId, chapterIdx - 1) as unknown as { content: string } | undefined;
+  const prevTail = prev?.content ? prev.content.slice(-700) : "";
+  if (chapterIdx > 1 && !prevTail) missing.push("上一章正文");
+
+  const prevSummary = db
+    .prepare(
+      `SELECT s.l1, s.l2 FROM chapter_summary s
+         JOIN chapter c ON c.id = s.chapter_id
+        WHERE c.project_id = ? AND c.chapter_idx = ?`,
+    )
+    .get(projectId, chapterIdx - 1) as unknown as { l1: string; l2: string } | undefined;
+
+  // 本卷卷纲：正文最容易脱离的就是卷级目标，必须单独注入
+  const vol = db
+    .prepare(
+      `SELECT v.idx, v.title, v.from_chapter, v.to_chapter, v.goal, v.climax_json, v.conflict_escalation,
+              vo.goal AS detail_goal, vo.core_conflict, vo.beats_json, vo.climax, vo.escalation, vo.ending_state
+         FROM outline_volume v
+         LEFT JOIN volume_outline vo ON vo.project_id = v.project_id AND vo.volume_idx = v.idx
+        WHERE v.project_id = ? AND ? BETWEEN v.from_chapter AND v.to_chapter
+        LIMIT 1`,
+    )
+    .get(projectId, chapterIdx) as unknown as
+    | {
+        idx: number;
+        title: string;
+        from_chapter: number;
+        to_chapter: number;
+        goal: string;
+        climax_json: string | null;
+        conflict_escalation: string | null;
+        detail_goal: string | null;
+        core_conflict: string | null;
+        beats_json: string | null;
+        climax: string | null;
+        escalation: string | null;
+        ending_state: string | null;
+      }
+    | undefined;
+  if (!vol) missing.push("本卷卷纲");
+
+  let volBeats: { title?: string; summary?: string; chapterHint?: number }[] = [];
+  try {
+    volBeats = JSON.parse(vol?.beats_json ?? "[]") as typeof volBeats;
+  } catch {
+    volBeats = [];
+  }
+  let legacyClimax = "";
+  try {
+    legacyClimax = (JSON.parse(vol?.climax_json ?? "{}") as { climax?: string }).climax ?? "";
+  } catch {
+    legacyClimax = "";
+  }
+  const volClimax = vol?.climax || legacyClimax;
+  const volEscalation = vol?.escalation || vol?.conflict_escalation || "";
+  const volText = vol
+    ? [
+        `第 ${vol.idx} 卷《${vol.title}》（第 ${vol.from_chapter}–${vol.to_chapter} 章），本章是第 ${chapterIdx - vol.from_chapter + 1} 章 / 共 ${vol.to_chapter - vol.from_chapter + 1} 章`,
+        `本卷目标：${vol.detail_goal || vol.goal}`,
+        vol.core_conflict ? `核心冲突：${vol.core_conflict}` : "",
+        volBeats.length
+          ? `关键节拍：\n${volBeats
+              .slice(0, 8)
+              .map(
+                (b, i) =>
+                  `${i + 1}. ${b.title ?? ""}${b.chapterHint ? `（约第 ${b.chapterHint} 章）` : ""}：${b.summary ?? ""}`,
+              )
+              .join("\n")}`
+          : "",
+        volClimax ? `卷末高潮：${volClimax}` : "",
+        volEscalation ? `压力升级：${volEscalation}` : "",
+        vol.ending_state ? `卷末状态：${vol.ending_state}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n")
+    : "（本章不在任何卷的区间内：检查卷骨架）";
+
+  const prevSummaryText = prevSummary
+    ? [prevSummary.l1, prevSummary.l2].filter(Boolean).join("\n")
+    : "";
+
+  // 全书大纲：书级契约，每章都要对齐核心冲突、主角弧与全书禁忌
+  const bookRow = db
+    .prepare(`SELECT logline, theme, ending, acts_json FROM book_outline WHERE project_id = ?`)
+    .get(projectId) as unknown as
+    | { logline: string; theme: string; ending: string; acts_json: string }
+    | undefined;
+  const bookDetailRow = db
+    .prepare(`SELECT detail_json FROM book_outline_detail WHERE project_id = ?`)
+    .get(projectId) as unknown as { detail_json: string } | undefined;
+  let bd: BookOutlineDetail | null = null;
+  try {
+    bd = bookDetailRow ? (JSON.parse(bookDetailRow.detail_json) as BookOutlineDetail) : null;
+  } catch {
+    bd = null;
+  }
+  let bookActs: { name: string; goal: string; turn: string }[] = [];
+  try {
+    bookActs = JSON.parse(bookRow?.acts_json ?? "[]") as typeof bookActs;
+  } catch {
+    bookActs = [];
+  }
+  if (!bookRow) missing.push("全书大纲");
+  const bookText = bookRow
+    ? [
+        `一句话故事：${bookRow.logline}`,
+        `主题：${bookRow.theme}`,
+        `结局方向：${bookRow.ending}`,
+        bookActs.length
+          ? `三幕：${bookActs.map((a) => `${a.name}（${a.goal}；转折：${a.turn}）`).join("；")}`
+          : "",
+        bd ? `读者承诺：${bd.readerPromise}` : "",
+        bd ? `核心冲突：${bd.coreConflict}` : "",
+        bd ? `主角弧：${bd.protagonistArc}` : "",
+        bd ? `世界赌注：${bd.worldStakes}` : "",
+        bd ? `情感线：${bd.emotionalLine}` : "",
+        bd && bd.taboos.length ? `全书禁忌：${bd.taboos.join("；")}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n")
+    : "（旧版大纲，没有独立全书大纲；按卷骨架执行）";
+
+  const prevOutline = db
+    .prepare(
+      `SELECT goal, hook_type, hook_text FROM outline_chapter
+        WHERE project_id = ? AND chapter_idx = ?`,
+    )
+    .get(projectId, chapterIdx - 1) as unknown as
+    | { goal: string; hook_type: string | null; hook_text: string | null }
+    | undefined;
+  const continuity =
+    (oc?.continuity_anchor ?? "").trim() ||
+    (prevTail ? `上一章最后停在——「${prevTail.slice(-120)}」` : "") ||
+    (prevSummaryText ? `上一章摘要：${prevSummary?.l1 ?? ""}` : "") ||
+    (prevOutline?.hook_text ?? "").trim();
+  const continuityText = continuity || "（第一章，无需承接上一章）";
+
+  // 本章出场人物（取声线卡与当前状态）
+  let castNames: string[] = [];
+  try {
+    castNames = oc?.cast_json ? (JSON.parse(oc.cast_json) as string[]) : [];
+  } catch {
+    castNames = [];
+  }
+  if (castNames.length === 0) {
+    const p = db.prepare(`SELECT name FROM character WHERE project_id = ? AND role = 'protagonist'`).get(projectId) as unknown as
+      | { name: string }
+      | undefined;
+    if (p) castNames = [p.name];
+    else if (protagonistName) castNames = [protagonistName];
+  }
+
+  const charLines: string[] = [];
+  for (const name of castNames) {
+    const c = db
+      .prepare(`SELECT id, name, role, profile_json FROM character WHERE project_id = ? AND name = ?`)
+      .get(projectId, name) as unknown as
+      | { id: string; name: string; role: string; profile_json: string }
+      | undefined;
+    if (!c) {
+      charLines.push(
+        name === protagonistName
+          ? `- ${name}（主角，姓名固定，不得改名；按章纲里的描述写，不要新增未登记的核心设定）`
+          : `- ${name}（未登记，按章纲里的描述写，不要给他加设定）`,
+      );
+      continue;
+    }
+    let prof: Record<string, unknown> = {};
+    try {
+      prof = JSON.parse(c.profile_json) as Record<string, unknown>;
+    } catch {
+      prof = {};
+    }
+    const vc = db
+      .prepare(
+        `SELECT catchphrase, frequent_actions_json, by_mood_json FROM voice_card WHERE project_id = ? AND character_id = ?`,
+      )
+      .get(projectId, c.id) as unknown as
+      | { catchphrase: string | null; frequent_actions_json: string; by_mood_json: string }
+      | undefined;
+    const vcBits: string[] = [];
+    if (vc?.catchphrase) vcBits.push(`口头禅「${vc.catchphrase}」`);
+    try {
+      const acts = vc ? (JSON.parse(vc.frequent_actions_json) as string[]) : [];
+      if (acts.length) vcBits.push(`常用动作：${acts.slice(0, 3).join("、")}`);
+    } catch {
+      /* ignore */
+    }
+    charLines.push(
+      `- ${c.name}（${c.role}）：想要 ${String(prof.want ?? "—")}｜缺陷 ${String(prof.flaw ?? "—")}｜底线 ${String(prof.bottomLine ?? "—")}｜说话 ${String(prof.voice ?? "—")}${
+        vcBits.length ? `｜${vcBits.join("｜")}` : ""
+      }`,
+    );
+  }
+
+  // 用户指令（优先级 ≥4 的不裁）
+  const directives = db
+    .prepare(`SELECT kind, priority, body FROM directive WHERE project_id = ? AND active = 1 ORDER BY priority DESC LIMIT 8`)
+    .all(projectId) as unknown as { kind: string; priority: number; body: string }[];
+  const directiveText = directives.map((d) => `- [${d.kind}·P${d.priority}] ${d.body}`).join("\n");
+
+  // 开篇契约（第 1 章之后才有意义，但注入始终有效）
+  const canonRows = db
+    .prepare(`SELECT kind, key, value_json FROM canon_constraint WHERE project_id = ? AND locked = 1 LIMIT 40`)
+    .all(projectId) as unknown as { kind: string; key: string; value_json: string }[];
+  const canonText = canonRows
+    .map((r) => {
+      try {
+        const v = JSON.parse(r.value_json) as Record<string, unknown>;
+        return `- [${r.kind}] ${r.key}：${JSON.stringify(v).slice(0, 120)}`;
+      } catch {
+        return `- [${r.kind}] ${r.key}`;
+      }
+    })
+    .join("\n");
+
+  const hookLine = oc?.hook_type ? `断章方式：${oc.hook_type}${oc.hook_text ? `——「${oc.hook_text}」` : ""}` : "";
+  const mustHit: string[] = (() => {
+    try {
+      return JSON.parse(oc?.must_hit_json ?? "[]") as string[];
+    } catch {
+      return [];
+    }
+  })();
+
+  // 黄金三章的节拍表：章纲只存了合并后的 goal，节拍顺序会丢；这里单独注入，
+  // 否则小模型容易只写前两拍、把 payoff / cliff 跳过去。
+  const beatRows =
+    chapterIdx <= 3
+      ? (db
+          .prepare(
+            `SELECT ord, beat_type, goal, conflict, must_hit_json
+               FROM opening_beat WHERE project_id = ? AND chapter_idx = ? ORDER BY ord`,
+          )
+          .all(projectId, chapterIdx) as unknown as {
+          ord: number;
+          beat_type: string;
+          goal: string;
+          conflict: string | null;
+          must_hit_json: string;
+        }[])
+      : [];
+  const beatText = beatRows
+    .map((b) => {
+      let hit: string[] = [];
+      try {
+        hit = JSON.parse(b.must_hit_json) as string[];
+      } catch {
+        hit = [];
+      }
+      return `${b.ord}. [${BEAT_LABEL[b.beat_type] ?? b.beat_type}] ${b.goal}${b.conflict ? `｜阻力：${b.conflict}` : ""}${
+        hit.length ? `｜必达：${hit.join("；")}` : ""
+      }`;
+    })
+    .join("\n");
+
+  const outlineText = oc
+    ? [
+        `本章目标：${oc.goal}`,
+        protagonistName ? `主角姓名：${protagonistName}（必须原样使用，不得改名）` : "",
+        oc.conflict ? `核心阻力：${oc.conflict}` : "",
+        castNames.length ? `出场人物：${castNames.join("、")}` : "",
+        mustHit.length ? `必须兑现：\n${mustHit.map((m) => `  · ${m}`).join("\n")}` : "",
+        hookLine,
+        `目标字数：约 ${oc.word_budget} 字（${policy.words[0]}–${policy.words[1]} 之间）`,
+      ]
+        .filter(Boolean)
+        .join("\n")
+    : "（本章还没有章纲，请按项目设定自由推进，但要保持单一视角与章末断章）";
+
+  const S = [
+    seg("genre", "题材契约", contract || "（无）"),
+    seg("world", "世界硬约束", project.world_digest ?? "（未生成）", false, project.world_digest ? undefined : "缺 world_digest"),
+    seg("canon", "已写正文契约", canonText || "（暂无）"),
+    seg("chars", "本章人物", charLines.join("\n") || "（无登记人物）"),
+    seg("book", "全书大纲", bookText),
+    seg("volume", "本卷卷纲", volText),
+    seg("prevSummary", "上一章摘要", prevSummaryText || "（暂无摘要，使用上一章末尾）"),
+    seg("prev", "上一章末尾", prevTail || "（第一章，无前文）"),
+    seg("outline", "本章章纲", outlineText),
+    seg("beats", "本章节拍（按顺序）", beatText || "（无节拍表）"),
+    seg("continuity", "开场承接", continuityText),
+    seg("directive", "用户指令", directiveText || "（无）"),
+  ];
+
+  const system = [
+    "你是这本书的作者，正在写连载正文。你不是在写作文，是在写让人想点下一章的东西。",
+    "",
+    "【铁律】",
+    `1. 节奏：${policy.note}`,
+    `2. 语气：${tone}`,
+    "3. 单一视角：全章只跟一个人，不跳视角，不写「与此同时，千里之外」。",
+    "4. 前 100 字必须已经在事件里：禁止景物开篇、禁止自我介绍、禁止世界观说明。",
+    "5. 章末必须断章：话说一半 / 门被推开 / 东西到手但不对 / 反常识画面 / 身份揭穿一半 / 时间压力。",
+    "6. 对话是硬指标：**对话段要占全章 30%–55%，优先 35%–50%**。每 500 字至少写 3 段人物对话，禁止连续 5 段纯叙述，也不要连续超过 3 段纯对话。",
+    "   人物说的话要短、要带情绪、要推动事情；不要写「他思考了很久」这类内心独白替代对话。",
+    "7. 只输出正文，不要标题、不要「第 X 章」、不要任何解释或总结。",
+    "8. 不要写「他知道，从这一刻起，一切都不同了」这类总结句结尾。",
+    "9. 人物说的话必须符合他的声线，宁可粗鲁也不要客气。",
+    "10. 如果给了【本章节拍（按顺序）】，必须按顺序写完全部节拍。payoff 拍必须让主角拿到具体好处（钱/名额/面子/救人），cliff 拍必须落在章末，不能跳过或合并。",
+    "11. 这些词是 AI 味重灾区，尽量不用：微微、缓缓、似乎、仿佛、一丝、一缕、瞬间、叹了口气、不容置疑、意味深长、眼中闪过。用具体动作和细节替代。",
+    "12. 必须遵守【题材契约】：这是本书的题材边界，不能写成别的类型，也不能触发契约里的禁忌。",
+    "13. 本章必须服务【全书大纲】的核心冲突与主角弧线；不能提前解决全书高潮，不能违背全书禁忌。",
+    "14. 本章必须服务【本卷卷纲】的目标与核心冲突；不能提前解决卷末高潮，不能跳到下一卷，也不能重复上一卷已经完成的升级。",
+    "15. 本章开头必须承接【开场承接】：先接住上一章留下的问题/动作/情绪，再推进本章目标。不要重新介绍人物和世界。",
+    "16. 如果【本章章纲】与【本卷卷纲】冲突，以本章章纲为准，但必须保持本卷目标不变；不要新增未登记的核心设定。",
+    "17. 【必须兑现】是硬指标：每一条都要在正文里发生，不能只用一句总结带过。",
+    "",
+    renderStageSkills("chapter"),
+  ].join("\n");
+
+  const user = [
+    `书名：${project.title}`,
+    "",
+    ...S.map((s) => `【${s.label}】\n${s.text}`),
+    "",
+    "现在开始写这一章。直接给正文。",
+  ].join("\n");
+
+  const segments = S.map(({ key, label, chars, tokens, dropped, note }) => ({ key, label, chars, tokens, dropped, note }));
+  const estTokens = estimateTokens(system) + estimateTokens(user);
+
+  return { system, user, segments, estTokens, missing };
+}

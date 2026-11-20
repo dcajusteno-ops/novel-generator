@@ -1,0 +1,453 @@
+"use client";
+
+import Link from "next/link";
+import { useParams } from "next/navigation";
+import { useCallback, useEffect, useRef, useState } from "react";
+
+type Severity = "error" | "warn" | "info";
+type RunMode = "audit" | "fix";
+
+interface AuditIssue {
+  severity: Severity;
+  type: string;
+  chapters: number[];
+  description: string;
+  suggestion?: string;
+  source: "local" | "llm";
+}
+
+interface AuditDiff {
+  resolvedCount: number;
+  addedCount: number;
+  retained: number;
+  resolved: AuditIssue[];
+  added: AuditIssue[];
+}
+
+interface AuditReport {
+  createdAt: number;
+  range: { from: number; to: number };
+  stats: { chapters: number; words: number; outlines: number; summaries: number; failedChunks?: number };
+  summary: { errors: number; warnings: number; infos: number };
+  issues: AuditIssue[];
+  diff?: AuditDiff | null;
+}
+
+interface FixQueueItem {
+  index: number;
+  label: string;
+  status: "pending" | "running" | "done" | "failed";
+  note?: string;
+}
+
+interface TaskView {
+  id: string;
+  stage: string;
+  status: string;
+  progress: {
+    message?: string;
+    done?: number;
+    total?: number;
+    current?: number;
+    fixQueue?: FixQueueItem[];
+  };
+  error?: { message?: string };
+}
+
+const SEVERITY: Record<Severity, { label: string; cls: string; dot: string; btn: string }> = {
+  error: { label: "错误", cls: "border-danger/40 bg-danger/10 text-danger", dot: "bg-danger", btn: "border-danger/50" },
+  warn: { label: "警告", cls: "border-warn/40 bg-warn/10 text-warn", dot: "bg-warn", btn: "border-warn/50" },
+  info: { label: "提示", cls: "border-line bg-elevated text-muted", dot: "bg-muted/60", btn: "border-line" },
+};
+
+const QUEUE_STATUS: Record<string, { label: string; cls: string; dot: string }> = {
+  pending: { label: "等待中", cls: "text-muted", dot: "bg-muted/40" },
+  running: { label: "修复中", cls: "text-primary", dot: "bg-primary animate-pulse" },
+  done: { label: "已修复", cls: "text-ok", dot: "bg-ok" },
+  failed: { label: "未通过", cls: "text-danger", dot: "bg-danger" },
+};
+
+function fmtTime(ts: number): string {
+  return new Date(ts).toLocaleString("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function isFixable(issue: AuditIssue): boolean {
+  return issue.source === "llm" && issue.chapters.length > 0;
+}
+
+export default function AuditPage() {
+  const params = useParams<{ id: string }>();
+  const id = params.id;
+  const [report, setReport] = useState<AuditReport | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [running, setRunning] = useState(false);
+  const [mode, setMode] = useState<RunMode>("audit");
+  const [progress, setProgress] = useState<string>("");
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [fixQueue, setFixQueue] = useState<FixQueueItem[]>([]);
+  const following = useRef(false);
+
+  const loadReport = useCallback(async (): Promise<AuditReport | null> => {
+    const res = await fetch(`/api/projects/${id}/audit`, { cache: "no-store" });
+    const json = (await res.json()) as { ok: boolean; data?: { report: AuditReport | null } };
+    const report = json.ok ? (json.data?.report ?? null) : null;
+    setReport(report);
+    return report;
+  }, [id]);
+
+  const follow = useCallback(
+    async (taskId: string, nextMode: RunMode) => {
+      if (following.current) return;
+      following.current = true;
+      setRunning(true);
+      setMode(nextMode);
+      let wasCancelled = false;
+      let finalMessage = "";
+      try {
+        for (let i = 0; i < 1200; i++) {
+          const res = await fetch(`/api/projects/${id}/tasks`, { cache: "no-store" });
+          const json = (await res.json()) as {
+            ok: boolean;
+            data?: { active: TaskView[]; recent: TaskView[] };
+          };
+          if (!json.ok || !json.data) throw new Error("读取任务状态失败");
+          const task = [...json.data.active, ...json.data.recent].find((t) => t.id === taskId);
+          if (task) {
+            if (task.progress.fixQueue?.length) setFixQueue(task.progress.fixQueue);
+            if (task.progress.message) {
+              const p = task.progress;
+              setProgress(
+                p.done !== undefined && p.total
+                  ? `${task.progress.message}（${p.done}/${p.total}）`
+                  : task.progress.message,
+              );
+            }
+            if (task.status !== "running" && task.status !== "queued") {
+              if (task.status === "failed") throw new Error(task.error?.message ?? "任务失败");
+              if (task.status === "cancelled") wasCancelled = true;
+              finalMessage = task.progress.message ?? "";
+              break;
+            }
+          }
+          await new Promise((r) => setTimeout(r, 1500));
+        }
+        const fresh = await loadReport();
+        if (wasCancelled) {
+          setNotice(nextMode === "fix" ? "已停止修复" : "已停止检测");
+        } else if (nextMode === "fix") {
+          if (fresh?.diff && (fresh.diff.resolvedCount > 0 || fresh.diff.addedCount > 0)) {
+            setNotice(
+              `修复完成：已解决 ${fresh.diff.resolvedCount} 条，新增 ${fresh.diff.addedCount} 条，仍有 ${fresh.issues.length} 条`,
+            );
+          } else {
+            setNotice(finalMessage || "修复完成，已重新检测");
+          }
+        } else {
+          setNotice("检测完成");
+        }
+      } catch (e) {
+        setError((e as Error).message);
+      } finally {
+        following.current = false;
+        setRunning(false);
+        setProgress("");
+      }
+    },
+    [id, loadReport],
+  );
+
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      try {
+        await loadReport();
+        const res = await fetch(`/api/projects/${id}/tasks`, { cache: "no-store" });
+        const json = (await res.json()) as { ok: boolean; data?: { active: TaskView[]; recent: TaskView[] } };
+        if (!alive || !json.ok || !json.data) return;
+        const all = [...json.data.active, ...json.data.recent];
+        const fixTask = all.find(
+          (t) => t.stage === "audit.fix" && (t.status === "running" || t.status === "queued"),
+        );
+        if (fixTask) {
+          void follow(fixTask.id, "fix");
+          return;
+        }
+        // 页面刷新后恢复上一次的修复列表
+        const lastFix = all.find((t) => t.stage === "audit.fix" && (t.progress.fixQueue?.length ?? 0) > 0);
+        if (lastFix?.progress.fixQueue?.length) setFixQueue(lastFix.progress.fixQueue);
+        const auditTask = all.find(
+          (t) => t.stage === "audit" && (t.status === "running" || t.status === "queued"),
+        );
+        if (auditTask) void follow(auditTask.id, "audit");
+      } finally {
+        if (alive) setLoading(false);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [id, loadReport, follow]);
+
+  async function start() {
+    setError(null);
+    setNotice(null);
+    setRunning(true);
+    setMode("audit");
+    setFixQueue([]);
+    setProgress("已提交检测任务…");
+    try {
+      const res = await fetch(`/api/projects/${id}/audit`, { method: "POST" });
+      const json = (await res.json()) as { ok: boolean; data?: { taskId?: string }; error?: { message: string } };
+      if (!json.ok || !json.data?.taskId) throw new Error(json.error?.message ?? "启动失败");
+      await follow(json.data.taskId, "audit");
+    } catch (e) {
+      setError((e as Error).message);
+      setRunning(false);
+      setProgress("");
+    }
+  }
+
+  async function startFix(issues?: number[]) {
+    setError(null);
+    setNotice(null);
+    setRunning(true);
+    setMode("fix");
+    setProgress("已提交修复任务…");
+    if (report) {
+      const picked = issues?.length
+        ? issues
+        : report.issues.map((issue, i) => ({ issue, i })).filter(({ issue }) => isFixable(issue)).map(({ i }) => i);
+      setFixQueue(
+        picked.map((i) => {
+          const issue = report.issues[i];
+          return {
+            index: i,
+            label: `[${issue.type}] 第${issue.chapters.join("、")}章 ${issue.description.slice(0, 26)}`,
+            status: "pending" as const,
+          };
+        }),
+      );
+    }
+    try {
+      const res = await fetch(`/api/projects/${id}/audit/fix`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(issues?.length ? { issues } : {}),
+      });
+      const json = (await res.json()) as { ok: boolean; data?: { taskId?: string }; error?: { message: string } };
+      if (!json.ok || !json.data?.taskId) throw new Error(json.error?.message ?? "启动失败");
+      await follow(json.data.taskId, "fix");
+    } catch (e) {
+      setError((e as Error).message);
+      setRunning(false);
+      setProgress("");
+    }
+  }
+
+  async function stop() {
+    await fetch(`/api/projects/${id}/audit${mode === "fix" ? "/fix" : ""}`, { method: "DELETE" });
+  }
+
+  const fixableCount = report?.issues.filter(isFixable).length ?? 0;
+  const queueDone = fixQueue.filter((q) => q.status === "done").length;
+  const queueFailed = fixQueue.filter((q) => q.status === "failed").length;
+
+  return (
+    <main className="mx-auto max-w-5xl px-6 py-8">
+      <div className="mb-5">
+        <Link href={`/projects/${id}`} className="text-2xs text-muted hover:text-ink">
+          ← 工作台
+        </Link>
+        <h1 className="mt-2 font-ui text-xl font-semibold">全文检测</h1>
+        <p className="mt-1 text-xs text-muted">
+          检查人物、时间线、能力、物品、设定和伏笔的跨章矛盾；会先做本地结构检查，再分段做连续性审校。
+          不同轮次的问题数会受分段超时和措辞粒度影响，看「相比上次」更准确。
+        </p>
+      </div>
+
+      <div className="mb-4 rounded-lg border border-primary/30 bg-primary/6 px-4 py-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="min-w-0 flex-1">
+            <div className="text-xs text-ink">连续性审校</div>
+            <div className="mt-0.5 text-2xs leading-relaxed text-muted">
+              {report
+                ? `上次检测：${fmtTime(report.createdAt)} · 第 ${report.range.from}–${report.range.to} 章 · ${report.stats.chapters} 章 / ${report.stats.words.toLocaleString("zh-CN")} 字`
+                : "还没有检测记录。建议每写完一卷或一批章节后跑一次。"}
+            </div>
+            {running && progress && <div className="mt-1 text-2xs text-primary">{progress}</div>}
+            {error && <div className="mt-1 text-2xs text-danger">{error}</div>}
+            {notice && !error && <div className="mt-1 text-2xs text-ok">{notice}</div>}
+          </div>
+          {running ? (
+            <button className="btn-ghost text-2xs" onClick={stop}>
+              {mode === "fix" ? "停止修复" : "停止检测"}
+            </button>
+          ) : (
+            <div className="flex items-center gap-2">
+              <button className="btn-primary text-2xs" onClick={start} disabled={loading}>
+                {report ? "重新检测" : "开始检测"}
+              </button>
+              {fixableCount > 0 && (
+                <button className="btn-ghost text-2xs" onClick={() => startFix()} disabled={loading}>
+                  一键修复全部（{fixableCount}）
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {fixQueue.length > 0 && (
+        <div className="mb-4 rounded-lg border border-line bg-elevated px-4 py-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="text-xs text-ink">修复列表</div>
+            <span className="text-2xs text-muted">
+              已修复 {queueDone} / 共 {fixQueue.length}
+              {queueFailed > 0 ? ` · 未通过 ${queueFailed}` : ""}
+            </span>
+            <div className="ml-auto flex items-center gap-2">
+              {running && mode === "fix" && <span className="text-2xs text-primary">逐条修复中…</span>}
+              {!running && (
+                <button className="text-2xs text-muted hover:text-ink" onClick={() => setFixQueue([])}>
+                  收起
+                </button>
+              )}
+            </div>
+          </div>
+          <ul className="mt-2 max-h-52 space-y-1.5 overflow-auto pr-1">
+            {fixQueue.map((q) => {
+              const stopped = q.status === "running" && !running;
+              const meta = stopped
+                ? { label: "已停止", cls: "text-warn", dot: "bg-warn" }
+                : (QUEUE_STATUS[q.status] ?? QUEUE_STATUS.pending);
+              return (
+                <li key={`${q.index}-${q.label}`} className="flex items-center gap-2 text-2xs">
+                  <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${meta.dot}`} />
+                  <span className="min-w-0 flex-1 truncate text-ink/80" title={q.label}>
+                    {q.label}
+                  </span>
+                  {q.note && (
+                    <span className="max-w-[220px] shrink-0 truncate text-[10px] text-muted/60" title={q.note}>
+                      {q.note}
+                    </span>
+                  )}
+                  <span className={`w-12 shrink-0 text-right ${meta.cls}`}>{meta.label}</span>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+
+      {report && (
+        <>
+          <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+            <Stat label="检测章节" value={`${report.stats.chapters} 章`} />
+            <Stat label="检测字数" value={`${(report.stats.words / 10000).toFixed(1)} 万`} />
+            <Stat label="章纲覆盖" value={`${report.stats.outlines}/${report.stats.chapters}`} />
+            <Stat label="摘要覆盖" value={`${report.stats.summaries}/${report.stats.chapters}`} />
+          </div>
+
+          {(report.stats.failedChunks ?? 0) > 0 && (
+            <div className="mb-3 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-2xs text-warn">
+              有 {report.stats.failedChunks} 个分段检测失败（超时/接口错误），本次报告可能漏检；建议等模型稳定后再跑一次。
+            </div>
+          )}
+
+          <div className="mb-3 flex flex-wrap items-center gap-2">
+            <span className={`chip border ${SEVERITY.error.cls}`}>错误 {report.summary.errors}</span>
+            <span className={`chip border ${SEVERITY.warn.cls}`}>警告 {report.summary.warnings}</span>
+            <span className={`chip border ${SEVERITY.info.cls}`}>提示 {report.summary.infos}</span>
+            {report.diff && (report.diff.resolvedCount > 0 || report.diff.addedCount > 0) && (
+              <>
+                <span className="text-2xs text-ok">已解决 {report.diff.resolvedCount}</span>
+                <span className="text-2xs text-danger">新增 {report.diff.addedCount}</span>
+                <span className="text-2xs text-muted/70">仍有 {report.diff.retained}</span>
+              </>
+            )}
+            {fixableCount > 0 && (
+              <span className="text-2xs text-primary/80">
+                其中 {fixableCount} 条可自动修复；单条修复不会重跑全书
+              </span>
+            )}
+            <span className="ml-auto text-2xs text-muted/50">
+              检测范围：第 {report.range.from}–{report.range.to} 章
+            </span>
+          </div>
+
+          {report.issues.length === 0 ? (
+            <div className="card px-6 py-14 text-center">
+              <p className="text-sm text-ok">没有发现明显问题</p>
+              <p className="mt-1 text-2xs text-muted/60">结构完整，跨章检查也没有报出矛盾。</p>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {report.issues.map((issue, i) => {
+                const meta = SEVERITY[issue.severity];
+                const fixable = isFixable(issue);
+                return (
+                  <div key={i} className={`rounded-lg border px-4 py-3 ${meta.cls}`}>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className={`h-1.5 w-1.5 rounded-full ${meta.dot}`} />
+                      <span className="text-2xs font-medium">{meta.label}</span>
+                      <span className="chip border border-current/20 text-2xs">{issue.type}</span>
+                      <span className="text-2xs opacity-70">
+                        {issue.source === "local" ? "结构检查" : "模型审校"}
+                      </span>
+                      <span className="ml-auto flex flex-wrap items-center gap-2 text-2xs">
+                        <span className="flex flex-wrap gap-1.5">
+                          {Array.from(new Set(issue.chapters))
+                            .slice(0, 6)
+                            .map((n) => (
+                              <Link
+                                key={`ch-${n}`}
+                                href={`/projects/${id}/chapters/${n}`}
+                                className="underline hover:no-underline"
+                              >
+                                第{n}章
+                              </Link>
+                            ))}
+                        </span>
+                        {fixable ? (
+                          <button
+                            className={`rounded border bg-transparent px-1.5 py-0.5 text-2xs hover:bg-current/10 ${meta.btn}`}
+                            onClick={() => startFix([i])}
+                            disabled={running}
+                            title="只修这一条：修订相关章节并做一次针对性验证，不重跑全书"
+                          >
+                            修复这条
+                          </button>
+                        ) : (
+                          <span className="text-[10px] opacity-60">需手动处理</span>
+                        )}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 text-xs leading-relaxed text-ink/90">{issue.description}</div>
+                    {issue.suggestion && <div className="mt-1 text-2xs text-muted">建议：{issue.suggestion}</div>}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </>
+      )}
+
+      {!report && loading && <div className="card px-6 py-14 text-center text-sm text-muted">读取上次报告…</div>}
+    </main>
+  );
+}
+
+function Stat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-lg border border-line bg-elevated px-3 py-2">
+      <div className="text-[10px] text-muted">{label}</div>
+      <div className="mt-0.5 text-sm text-ink">{value}</div>
+    </div>
+  );
+}
