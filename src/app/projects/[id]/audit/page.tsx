@@ -46,7 +46,7 @@ interface AuditReport {
 interface FixQueueItem {
   index: number;
   label: string;
-  status: "pending" | "running" | "done" | "failed";
+  status: "pending" | "running" | "done" | "failed" | "skipped" | "needsRewrite";
   note?: string;
 }
 
@@ -73,9 +73,17 @@ const SEVERITY: Record<Severity, { label: string; cls: string; dot: string; btn:
 const QUEUE_STATUS: Record<string, { label: string; cls: string; dot: string }> = {
   pending: { label: "等待中", cls: "text-muted", dot: "bg-muted/40" },
   running: { label: "修复中", cls: "text-primary", dot: "bg-primary animate-pulse" },
-  done: { label: "未再检出", cls: "text-ok", dot: "bg-ok" },
+  done: { label: "已解决", cls: "text-ok", dot: "bg-ok" },
   failed: { label: "仍存在", cls: "text-danger", dot: "bg-danger" },
+  skipped: { label: "已跳过", cls: "text-muted", dot: "bg-muted/50" },
+  needsRewrite: { label: "待重写", cls: "text-warn", dot: "bg-warn" },
 };
+
+/** 跨章过多或结构性冲突：最小补丁修不干净，给「整章重写」入口 */
+function needsRewrite(issue: AuditIssue): boolean {
+  if (issue.chapters.length > 3) return true;
+  return /(结构|顺序|重复|倒叙|视角|支线|剧情逻辑)/.test(`${issue.type}${issue.description.slice(0, 40)}`);
+}
 
 function fmtTime(ts: number): string {
   return new Date(ts).toLocaleString("zh-CN", {
@@ -84,6 +92,10 @@ function fmtTime(ts: number): string {
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+function fpOf(issue: { fingerprint?: string; id?: string }): string {
+  return issue.fingerprint ?? issue.id ?? "";
 }
 
 function isFixable(issue: AuditIssue): boolean {
@@ -106,6 +118,8 @@ export default function AuditPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [fixQueue, setFixQueue] = useState<FixQueueItem[]>([]);
+  const [ignored, setIgnored] = useState<string[]>([]);
+  const [localBusy, setLocalBusy] = useState(false);
   const following = useRef(false);
 
   const loadReport = useCallback(async (): Promise<AuditReport | null> => {
@@ -113,8 +127,40 @@ export default function AuditPage() {
     const json = (await res.json()) as { ok: boolean; data?: { report: AuditReport | null } };
     const report = json.ok ? (json.data?.report ?? null) : null;
     setReport(report);
+    try {
+      const ir = await fetch(`/api/projects/${id}/audit/ignore`, { cache: "no-store" });
+      const ij = (await ir.json()) as { ok: boolean; data?: { fingerprints: string[] } };
+      if (ij.ok && ij.data) setIgnored(ij.data.fingerprints);
+    } catch {
+      /* 忽略名单读取失败不影响报告 */
+    }
     return report;
   }, [id]);
+
+  const resyncLocal = useCallback(async () => {
+    setLocalBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch(`/api/projects/${id}/foreshadows/sync`, { method: "POST" });
+      const json = (await res.json()) as {
+        ok: boolean;
+        data?: { local: { removed: number; added: number } | null };
+        error?: { message?: string };
+      };
+      if (!res.ok || !json.ok) throw new Error(json.error?.message ?? "重算失败");
+      await loadReport();
+      setNotice(
+        json.data?.local
+          ? `本地检查已重算：移除 ${json.data.local.removed} 条、新增 ${json.data.local.added} 条（未调用模型）`
+          : "伏笔状态已按章纲重算（未调用模型）",
+      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "重算失败");
+    } finally {
+      setLocalBusy(false);
+    }
+  }, [id, loadReport]);
 
   const follow = useCallback(
     async (taskId: string, nextMode: RunMode) => {
@@ -228,7 +274,7 @@ export default function AuditPage() {
     }
   }
 
-  async function startFix(issues?: number[]) {
+  async function startFix(issues?: number[], rewrite = false) {
     setError(null);
     setNotice(null);
     setRunning(true);
@@ -237,7 +283,10 @@ export default function AuditPage() {
     if (report) {
       const picked = issues?.length
         ? issues
-        : report.issues.map((issue, i) => ({ issue, i })).filter(({ issue }) => isFixable(issue)).map(({ i }) => i);
+        : report.issues
+            .map((issue, i) => ({ issue, i }))
+            .filter(({ issue }) => isFixable(issue) && !ignored.includes(fpOf(issue)))
+            .map(({ i }) => i);
       setFixQueue(
         picked.map((i) => {
           const issue = report.issues[i];
@@ -253,7 +302,9 @@ export default function AuditPage() {
       const res = await fetch(`/api/projects/${id}/audit/fix`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(issues?.length ? { issues } : {}),
+        body: JSON.stringify(
+          rewrite ? { issues, mode: "rewrite" } : issues?.length ? { issues } : {},
+        ),
       });
       const json = (await res.json()) as { ok: boolean; data?: { taskId?: string }; error?: { message: string } };
       if (!json.ok || !json.data?.taskId) throw new Error(json.error?.message ?? "启动失败");
@@ -272,6 +323,8 @@ export default function AuditPage() {
   const fixableCount = report?.issues.filter(isFixable).length ?? 0;
   const queueDone = fixQueue.filter((q) => q.status === "done").length;
   const queueFailed = fixQueue.filter((q) => q.status === "failed").length;
+  const queueSkipped = fixQueue.filter((q) => q.status === "skipped").length;
+  const queueNeeds = fixQueue.filter((q) => q.status === "needsRewrite").length;
 
   return (
     <main className="mx-auto max-w-5xl px-6 py-8">
@@ -308,8 +361,28 @@ export default function AuditPage() {
               <button className="btn-primary text-2xs" onClick={start} disabled={loading}>
                 {report ? "重新检测" : "开始检测"}
               </button>
+              <button
+                className="btn-ghost text-2xs"
+                onClick={() => void resyncLocal()}
+                disabled={loading || localBusy}
+                title="按章纲回放伏笔状态，并只重算缺章/未完成/章纲/卷结构/到期伏笔这些本地问题，不调用模型"
+              >
+                {localBusy ? "重算中…" : "重算本地检查"}
+              </button>
               {fixableCount > 0 && (
-                <button className="btn-ghost text-2xs" onClick={() => startFix()} disabled={loading}>
+                <button
+                  className="btn-ghost text-2xs"
+                  onClick={() => {
+                    if (
+                      !window.confirm(
+                        `将逐条定点修复 ${fixableCount} 条问题。每条约 2 次模型调用，数值/物品类通常 1–2 分钟一条，可随时停止。继续？`,
+                      )
+                    )
+                      return;
+                    void startFix();
+                  }}
+                  disabled={loading}
+                >
                   一键修复全部（{fixableCount}）
                 </button>
               )}
@@ -323,8 +396,10 @@ export default function AuditPage() {
           <div className="flex flex-wrap items-center gap-2">
             <div className="text-xs text-ink">修复列表</div>
             <span className="text-2xs text-muted">
-              未再检出 {queueDone} / 共 {fixQueue.length}
+              已解决 {queueDone} / 共 {fixQueue.length}
               {queueFailed > 0 ? ` · 仍存在 ${queueFailed}` : ""}
+              {queueSkipped > 0 ? ` · 跳过 ${queueSkipped}` : ""}
+              {queueNeeds > 0 ? ` · 待重写 ${queueNeeds}` : ""}
             </span>
             <div className="ml-auto flex items-center gap-2">
               {running && mode === "fix" && <span className="text-2xs text-primary">逐条修复中…</span>}
@@ -402,11 +477,12 @@ export default function AuditPage() {
             )}
             {fixableCount > 0 && (
               <span className="text-2xs text-primary/80">
-                全部 {fixableCount} 条可自动修复；单条修复不会重跑全书
+                全部 {fixableCount} 条可逐条定点修复：模型只给最小替换片段，跨章结构问题会转「整章重写」
               </span>
             )}
             <span className="ml-auto text-2xs text-muted/50">
               检测范围：第 {report.range.from}–{report.range.to} 章
+              {ignored.length > 0 ? ` · 已人工处理 ${ignored.length} 条` : ""}
             </span>
           </div>
 
@@ -417,7 +493,10 @@ export default function AuditPage() {
             </div>
           ) : (
             <div className="space-y-2">
-              {report.issues.map((issue, i) => {
+              {report.issues
+                .map((issue, i) => ({ issue, i }))
+                .filter(({ issue }) => !ignored.includes(fpOf(issue)))
+                .map(({ issue, i }) => {
                 const meta = SEVERITY[issue.severity];
                 const fixable = isFixable(issue);
                 return (
@@ -444,16 +523,54 @@ export default function AuditPage() {
                             ))}
                         </span>
                         {fixable ? (
-                          <button
-                            className={`rounded border bg-transparent px-1.5 py-0.5 text-2xs hover:bg-current/10 ${meta.btn}`}
-                            onClick={() => startFix([i])}
-                            disabled={running}
-                            title="只修这一条：修订相关章节并做一次针对性验证，不重跑全书"
-                          >
-                            修复这条
-                          </button>
+                          needsRewrite(issue) ? (
+                            <button
+                              className={`rounded border bg-transparent px-1.5 py-0.5 text-2xs hover:bg-current/10 ${meta.btn}`}
+                              onClick={() => {
+                                if (
+                                  !window.confirm(
+                                    "跨章结构问题最小补丁修不干净，将整章重写较晚的一章并复检。可能膨胀字数、耗时 5–10 分钟，继续？",
+                                  )
+                                )
+                                  return;
+                                void startFix([i], true);
+                              }}
+                              disabled={running}
+                              title="整章重写：跨章结构问题的最小补丁容易改坏，改用整章重写"
+                            >
+                              整章重写
+                            </button>
+                          ) : (
+                            <button
+                              className={`rounded border bg-transparent px-1.5 py-0.5 text-2xs hover:bg-current/10 ${meta.btn}`}
+                              onClick={() => void startFix([i])}
+                              disabled={running}
+                              title="只修这一条：模型给最小替换片段，程序校验后原地改写，再单独验证"
+                            >
+                              定点修复
+                            </button>
+                          )
                         ) : (
                           <span className="text-[10px] opacity-60">结构问题</span>
+                        )}
+                        {fpOf(issue) && (
+                          <button
+                            className="rounded border border-line bg-transparent px-1.5 py-0.5 text-2xs text-muted hover:text-ink"
+                            onClick={async () => {
+                              const fp = fpOf(issue);
+                              if (!window.confirm("标记为已人工处理？之后检测和修复队列都不再显示这一条。")) return;
+                              await fetch(`/api/projects/${id}/audit/ignore`, {
+                                method: "POST",
+                                headers: { "content-type": "application/json" },
+                                body: JSON.stringify({ fingerprint: fp }),
+                              });
+                              setIgnored((v) => (v.includes(fp) ? v : [...v, fp]));
+                            }}
+                            disabled={running}
+                            title="已人工确认不是问题：从列表中隐藏，不再反复修复"
+                          >
+                            已人工处理
+                          </button>
                         )}
                       </span>
                     </div>

@@ -13,6 +13,7 @@ import { HOOK_TYPES } from "../opening/plan.ts";
 import { recordWatchHashes } from "../stages/state.ts";
 import { generateVolumeOutline } from "./generate.ts";
 import type { BookOutlineDetail } from "./generate.ts";
+import { syncForeshadowStatus } from "./foreshadowSync.ts";
 
 const chapterSchema = z.object({
   chapterIdx: z.number().int().min(1),
@@ -560,15 +561,11 @@ export async function generateChapterOutlines(
         );
         generated++;
       }
-
-      // 到期伏笔标记状态
-      for (const f of dueHere) {
-        db.prepare(
-          `UPDATE foreshadow SET status = CASE WHEN status = 'planned' THEN 'planted' ELSE status END, updated_at = ?
-            WHERE project_id = ? AND key = ?`,
-        ).run(t, projectId, f.key);
-      }
     });
+
+    // 章纲落库后按 foreshadow_ops 回放伏笔状态（plant/advance/payoff），
+    // 不再靠「到期即 planted」猜；payoff 也会写回收章，全书检测才不会假报「到期未回收」。
+    syncForeshadowStatus(projectId, { db });
 
     onProgress?.({
       message: `已完成第 ${start}–${end} 章`,

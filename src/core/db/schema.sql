@@ -761,7 +761,33 @@ CREATE TRIGGER IF NOT EXISTS trg_search_au AFTER UPDATE ON search_doc BEGIN
   INSERT INTO search_fts(rowid, bigram_text) VALUES (new.rowid, new.bigram_text);
 END;
 
+-- ---------------------------------------------------------------- 状态卡
+-- 每章从正文抽取的当前状态（数值/物品/阶位/位置/限时），写下一章时作为权威基线注入。
+CREATE TABLE IF NOT EXISTS chapter_state (
+  chapter_id  TEXT PRIMARY KEY REFERENCES chapter(id) ON DELETE CASCADE,
+  project_id  TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+  chapter_idx INTEGER NOT NULL,
+  state_json  TEXT NOT NULL,
+  text_hash   TEXT NOT NULL,
+  created_at  INTEGER NOT NULL
+) STRICT;
+
+-- 状态卡里的长期事实（专名/设定/身份），按 project+kind+key 取最新值。
+CREATE TABLE IF NOT EXISTS chapter_fact (
+  id          TEXT PRIMARY KEY,
+  project_id  TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+  chapter_idx INTEGER NOT NULL,
+  kind        TEXT NOT NULL,
+  key         TEXT NOT NULL,
+  value_json  TEXT NOT NULL,
+  quote       TEXT NOT NULL,
+  created_at  INTEGER NOT NULL,
+  UNIQUE(project_id, kind, key)
+) STRICT;
+
 -- ---------------------------------------------------------------- 索引
+CREATE INDEX IF NOT EXISTS idx_state_pid ON chapter_state(project_id, chapter_idx);
+CREATE INDEX IF NOT EXISTS idx_fact_pid ON chapter_fact(project_id, chapter_idx);
 CREATE INDEX IF NOT EXISTS idx_setting_pid ON setting_entry(project_id, kind);
 CREATE INDEX IF NOT EXISTS idx_char_pid ON character(project_id, role);
 CREATE INDEX IF NOT EXISTS idx_oc_pid ON outline_chapter(project_id, chapter_idx);

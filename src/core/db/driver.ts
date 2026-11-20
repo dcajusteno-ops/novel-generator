@@ -57,5 +57,26 @@ export function backupTo(target?: string): string {
   const db = getDb();
   // VACUUM INTO 不接受参数绑定，路径需转义单引号
   db.exec(`VACUUM INTO '${out.replace(/'/g, "''")}'`);
+  pruneBackups(path.dirname(out));
   return out;
+}
+
+/** 只保留最近 10 份自动备份，避免 data/ 无限膨胀 */
+function pruneBackups(dir: string): void {
+  try {
+    const files = fs
+      .readdirSync(dir)
+      .filter((n) => /^backup-\d{4}-\d{2}-\d{2}T[\d-]+\.db$/.test(n))
+      .map((n) => ({ n, t: fs.statSync(path.join(dir, n)).mtimeMs }))
+      .sort((a, b) => b.t - a.t);
+    for (const f of files.slice(10)) {
+      try {
+        fs.unlinkSync(path.join(dir, f.n));
+      } catch {
+        /* ignore */
+      }
+    }
+  } catch {
+    /* ignore */
+  }
 }

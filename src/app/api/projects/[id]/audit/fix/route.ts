@@ -1,4 +1,4 @@
-import { fixAuditIssues } from "@/core/audit/fix";
+import { fixAuditIssues, rewriteAuditIssue } from "@/core/audit/fix";
 import { cancelJob, findRunningJob, startJob } from "@/core/jobs/runner";
 import { getProject } from "@/core/db/repos/project";
 import { fail, handleError, ok, readJson } from "@/server/http";
@@ -28,10 +28,23 @@ export async function POST(req: Request, ctx: Ctx) {
       findRunningJob(id, "chapter.outline");
     if (busy) return fail("BUSY", "已有生成/检测任务在运行，等它完成或先停止再修复", 409);
 
-    const body = await readJson<{ issues?: number[] }>(req);
+    const body = await readJson<{ issues?: number[]; mode?: "rewrite" }>(req);
     const issues = Array.isArray(body.issues)
       ? body.issues.map((n) => Math.floor(Number(n))).filter((n) => Number.isFinite(n) && n >= 0)
       : undefined;
+
+    if (body.mode === "rewrite") {
+      if (issues?.length !== 1) return fail("BAD_REQUEST", "整章重写一次只能选一条问题", 400);
+      const job = startJob({
+        projectId: id,
+        stage: "audit.fix",
+        scopeKey: `rewrite:${issues[0]}`,
+        run: async ({ setProgress, signal }) => {
+          return rewriteAuditIssue(id, issues[0], { setProgress, signal });
+        },
+      });
+      return ok({ taskId: job.id, queued: true });
+    }
 
     const job = startJob({
       projectId: id,

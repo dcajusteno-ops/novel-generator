@@ -1050,6 +1050,8 @@ export default function SettingsPage() {
             </div>
           )}
         </section>
+
+        <BackupCard />
       </div>
 
       <div className="mt-5">
@@ -1058,6 +1060,44 @@ export default function SettingsPage() {
         </Link>
       </div>
     </main>
+  );
+}
+
+function BackupCard() {
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  async function run() {
+    setBusy(true);
+    setMsg(null);
+    setErr(null);
+    try {
+      const res = await fetch("/api/admin/backup", { method: "POST" });
+      const json = (await res.json()) as { ok: boolean; data?: { path: string }; error?: { message: string } };
+      if (!json.ok || !json.data?.path) throw new Error(json.error?.message ?? "备份失败");
+      setMsg(json.data.path);
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="card mt-4 p-5">
+      <h2 className="text-xs font-medium text-muted">数据备份</h2>
+      <p className="mt-1 text-2xs leading-relaxed text-muted/70">
+        写库前建议先备份：整库复制到 data/ 下，自动只保留最近 10 份。大批量修复、重建状态卡之前先点一次。
+      </p>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <button className="btn-ghost" onClick={() => void run()} disabled={busy}>
+          {busy ? "备份中…" : "立即备份"}
+        </button>
+        {msg && <span className="break-all text-2xs text-ok">已备份：{msg}</span>}
+        {err && <span className="text-2xs text-danger">{err}</span>}
+      </div>
+    </section>
   );
 }
 

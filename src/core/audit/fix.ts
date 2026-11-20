@@ -6,21 +6,28 @@ import { summarizeChapter } from "../chapters/summary.ts";
 import { requireLlm } from "../config/store.ts";
 import { callJson } from "../llm/callJson.ts";
 import { now, ulid } from "../util/id.ts";
+import { countCjk } from "../quality/metrics.ts";
+import { renderStateBlock } from "../state/state.ts";
 import {
   auditIssueOrder,
   auditIssueSchema,
   chapterExcerpt,
-  dedupeAuditIssues,
   diffAuditIssues,
   getAuditReport,
   groundAuditIssues,
   issueEvidenceStillValid,
-  runAudit,
   sameAuditIssue,
   saveAuditReport,
   type AuditIssue,
   type AuditReport,
 } from "./audit.ts";
+import {
+  applyPatches,
+  evidenceIntroducedByPatch,
+  proposePatches,
+  restoreChapters,
+  type ApplyPatchesResult,
+} from "./patch.ts";
 import type { JobProgress } from "../jobs/runner.ts";
 
 export interface FixContext {
@@ -35,9 +42,18 @@ export interface FixedChapter {
   issueCount: number;
 }
 
+export type FixStatus = "done" | "failed" | "skipped" | "needsRewrite";
+
 export interface FixResult {
   fixed: FixedChapter[];
+  /** 本次解决数 */
+  done: number;
+  /** 补丁已写入但复检未通过 */
+  failed: number;
+  /** 原文已变化或无需修改 */
   skipped: number;
+  /** 需要整章重写，未自动修改 */
+  needsRewrite: number;
   report: AuditReport;
 }
 
@@ -55,6 +71,15 @@ export function isFixable(issue: AuditIssue): boolean {
     Array.isArray(issue.evidence) &&
     issue.evidence.length > 0
   );
+}
+
+/**
+ * 跨章太多、或标题就指向结构问题（重复叙事/顺序/视角）的，最小补丁修不干净，
+ * 直接转「整章重写」由用户确认，避免自动改出一堆新问题。
+ */
+export function needsFullRewrite(issue: AuditIssue): boolean {
+  if (issue.chapters.length > 3) return true;
+  return /(结构|顺序|重复|倒叙|视角|支线|剧情逻辑)/.test(`${issue.type}${issue.description.slice(0, 40)}`);
 }
 
 const METRIC_PATTERNS: { key: string; re: RegExp }[] = [
@@ -78,6 +103,7 @@ function detectMetric(issues: AuditIssue[]): string | null {
 }
 
 function buildInstruction(issues: AuditIssue[], target: number, projectId: string, db: Db): string {
+  const stateText = renderStateBlock(projectId, target, db);
   const lines = issues.map((it, i) => {
     const where = it.chapters.map((n) => `第${n}章`).join("、");
     const quotes = (it.evidence ?? []).map((e) => `第${e.chapter}章「${e.quote}」`).join("；");
@@ -146,6 +172,7 @@ function buildInstruction(issues: AuditIssue[], target: number, projectId: strin
     ...lines,
     relatedText ? `\n【相关章节原文（问题直接涉及）】\n${relatedText}` : "",
     historyText ? `\n【同类指标历史（自动检索，用于定基准）】\n${historyText}` : "",
+    stateText ? `\n【当前状态基线（状态卡抽取，数值/物品以这里为准）】\n${stateText}` : "",
     "",
     "【修复需求（通用，适用于任何小说）】",
     "1. 先判断矛盾类型，再定基准：",
@@ -248,10 +275,59 @@ async function verifySingleIssue(
   }
 }
 
+interface QueueItem {
+  index: number;
+  label: string;
+  status: FixStatus | "pending" | "running";
+  note?: string;
+}
+
+function replaceIssue(issues: AuditIssue[], target: AuditIssue, next: AuditIssue[]): AuditIssue[] {
+  return [...issues.filter((it) => !sameAuditIssue(target, it)), ...next];
+}
+
+function finalizeReport(
+  report: AuditReport,
+  issues: AuditIssue[],
+  unverifiedDelta = 0,
+): AuditReport {
+  const sorted = [...issues].sort(auditIssueOrder);
+  return {
+    ...report,
+    createdAt: now(),
+    issues: sorted,
+    summary: {
+      errors: sorted.filter((i) => i.severity === "error").length,
+      warnings: sorted.filter((i) => i.severity === "warn").length,
+      infos: sorted.filter((i) => i.severity === "info").length,
+    },
+    stats: {
+      ...report.stats,
+      unverified: Math.max(0, (report.stats.unverified ?? 0) + unverifiedDelta),
+    },
+    diff: diffAuditIssues(report.issues, sorted),
+  };
+}
+
+function snapshotsToFixed(projectId: string, res: ApplyPatchesResult, issueCount: number, db: Db): FixedChapter[] {
+  const out: FixedChapter[] = [];
+  for (const [chapterIdx, snap] of res.before) {
+    const row = db
+      .prepare(`SELECT content FROM chapter WHERE project_id = ? AND chapter_idx = ?`)
+      .get(projectId, chapterIdx) as unknown as { content: string } | undefined;
+    out.push({
+      chapterIdx,
+      beforeWordCount: snap.wordCount,
+      wordCount: row?.content ? countCjk(row.content) : snap.wordCount,
+      issueCount,
+    });
+  }
+  return out.sort((a, b) => a.chapterIdx - b.chapterIdx);
+}
+
 /**
- * 一键修复：
- * - 选中单条：只改这一条对应的章节，修完只做一次针对性验证，不重跑全书；
- * - 选中多条/全部：按章节归组逐章修订，修前跳过原文已变化的条目，最后复检被改章节及向前一段范围。
+ * 一键修复：逐条走「模型出最小补丁 → 程序校验替换 → 单条验证」。
+ * 不再整章重写、不再自动全书复检：每条问题独立收敛，失败只影响自己。
  */
 export async function fixAuditIssues(
   projectId: string,
@@ -273,215 +349,185 @@ export async function fixAuditIssues(
     throw new Error("这次报告里没有可自动修复的矛盾。旧报告的问题没有原文依据，请先重新检测；缺章、卷结构、伏笔到期等问题需要手动处理");
   }
 
-  type QueueItem = {
-    index: number;
-    label: string;
-    status: "pending" | "running" | "done" | "failed";
-    note?: string;
-  };
   const queue: QueueItem[] = selected.map(({ issue, index }) => ({
     index,
     label: `[${issue.type}] 第${issue.chapters.join("、")}章 ${issue.description.slice(0, 26)}`,
     status: "pending",
   }));
-  const queuePos = new Map(selected.map((s, i) => [s.index, i]));
-  const issuePos = new Map(selected.map((s) => [s.issue, queuePos.get(s.index)!]));
-  const skipped = new Set<number>();
-  const publish = (message: string, done: number, total: number) =>
-    ctx.setProgress({ message, done, total, fixQueue: queue.map((q) => ({ ...q })) });
+  const queuePos = new Map(selected.map(({ index }, i) => [index, i]));
+  let doneCount = 0;
+  const publish = (message: string) => {
+    ctx.setProgress({
+      message,
+      done: doneCount,
+      total: selected.length,
+      fixQueue: queue.map((q) => ({ ...q })),
+    });
+  };
 
-  const single = issueIndexes?.length === 1 && selected.length === 1 ? selected[0] : null;
-
-  // 归组：同一章的问题一次性回喂模型，避免重复重写
-  const groups = new Map<number, AuditIssue[]>();
-  for (const { issue } of selected) {
-    const target = Math.max(...issue.chapters);
-    groups.set(target, [...(groups.get(target) ?? []), issue]);
-  }
-  const chapterIdxs = [...groups.keys()].sort((a, b) => a - b);
-  publish(`准备修复 ${selected.length} 条问题…`, 0, chapterIdxs.length);
-
+  let issues = [...report.issues];
   const fixed: FixedChapter[] = [];
-  for (let i = 0; i < chapterIdxs.length; i++) {
+  let done = 0;
+  let failed = 0;
+  let skipped = 0;
+  let needsRewrite = 0;
+  // 验证失败时丢掉的 rawLLM 条目计入 unverified，保持统计口径
+  let unverifiedDelta = 0;
+
+  publish(`准备修复 ${selected.length} 条问题…`);
+
+  for (const { issue, index } of selected) {
     if (ctx.signal.aborted) throw new Error("已停止");
-    const idx = chapterIdxs[i];
-    const allIssues = groups.get(idx)!;
-    // 前序章节可能已经被改写：只保留原文仍然成立的条目，避免拿过期矛盾去改下一章
-    const issues = allIssues.filter((it) => issueEvidenceStillValid(projectId, it, db));
-    for (const it of allIssues) {
-      if (issues.includes(it)) continue;
-      const p = issuePos.get(it)!;
-      queue[p].status = "done";
-      queue[p].note = "原文已变化，跳过";
-      skipped.add(p);
-    }
-    if (!issues.length) {
-      publish(`第 ${idx} 章已无需修订（原文已变化）`, i + 1, chapterIdxs.length);
+    const qp = queuePos.get(index)!;
+    const label = queue[qp].label;
+
+    // 之前的问题可能已经改动了同一章：原文变了就不再用过期证据去改
+    if (!issueEvidenceStillValid(projectId, issue, db)) {
+      queue[qp].status = "skipped";
+      queue[qp].note = "原文已变化，跳过";
+      skipped += 1;
+      doneCount += 1;
+      publish(`跳过（原文已变化）：${label}`);
       continue;
     }
-    const memberPos = issues.map((it) => issuePos.get(it)!);
-    for (const p of memberPos) queue[p].status = "running";
-    publish(`正在修复第 ${idx} 章（${i + 1}/${chapterIdxs.length}）…`, i, chapterIdxs.length);
 
-    try {
-      const r = await reviseChapter(
-        projectId,
-        idx,
-        { instruction: buildInstruction(issues, idx, projectId, db), signal: ctx.signal, temperature: 0.25 },
-        db,
-      );
-      // 摘要要跟着更新，否则下一次检测还会读到旧事实
-      await summarizeChapter(projectId, idx, db).catch(() => null);
-      fixed.push({
-        chapterIdx: idx,
-        beforeWordCount: r.beforeWordCount,
-        wordCount: r.wordCount,
-        issueCount: issues.length,
-      });
-      // 多条修复要等最后复检才知道是否真的解决；单条在下面验证
-      if (!single) {
-        for (const p of memberPos) {
-          queue[p].status = "done";
-          queue[p].note = "已重写，等待复检";
-        }
-        publish(`第 ${idx} 章修订完成（${i + 1}/${chapterIdxs.length}）`, i + 1, chapterIdxs.length);
-      }
-    } catch (e) {
-      for (const p of memberPos) {
-        queue[p].status = "failed";
-        queue[p].note = (e as Error).message.slice(0, 80);
-      }
-      publish(`第 ${idx} 章修复失败`, i, chapterIdxs.length);
-      throw e;
+    if (needsFullRewrite(issue)) {
+      queue[qp].status = "needsRewrite";
+      queue[qp].note = "跨章过多，建议整章重写";
+      needsRewrite += 1;
+      doneCount += 1;
+      publish(`转人工重写：${label}`);
+      continue;
     }
+
+    queue[qp].status = "running";
+    publish(`正在定点修复（${doneCount + 1}/${selected.length}）：${label}`);
+
+    let res: ApplyPatchesResult | null = null;
+    try {
+      let proposal = await proposePatches(projectId, issue, db, { signal: ctx.signal });
+      if (proposal.patches.length === 0 && !ctx.signal.aborted) {
+        // 一次反馈重试：把「没有可改片段」当成一种反馈
+        proposal = await proposePatches(projectId, issue, db, {
+          signal: ctx.signal,
+          feedback: proposal.note || "上次没有给出补丁；如果确实只需改数字/称呼，请给出最小替换。",
+        });
+      }
+      if (proposal.patches.length === 0) {
+        queue[qp].status = "needsRewrite";
+        queue[qp].note = proposal.note?.slice(0, 100) || "模型未给出可用的最小补丁";
+        needsRewrite += 1;
+        doneCount += 1;
+        publish(`转人工重写：${label}`);
+        continue;
+      }
+
+      res = applyPatches(projectId, proposal.patches, db);
+      if (res.applied.length === 0) {
+        const why = res.rejected.map((r) => `第${r.chapter}章 ${r.reason}`).join("；");
+        const retry = await proposePatches(projectId, issue, db, { signal: ctx.signal, feedback: why });
+        if (retry.patches.length) res = applyPatches(projectId, retry.patches, db);
+      }
+      if (res.applied.length === 0) {
+        queue[qp].status = "needsRewrite";
+        queue[qp].note = `定点替换定位失败：${res.rejected.map((r) => r.reason).slice(0, 2).join("；")}`;
+        needsRewrite += 1;
+        doneCount += 1;
+        publish(`定位失败，转人工：${label}`);
+        continue;
+      }
+
+      const target = Math.max(...res.applied.map((p) => p.chapter));
+      const verdict = await verifySingleIssue(projectId, issue, target, db, ctx.signal);
+      if (verdict.newIssues.some((n) => evidenceIntroducedByPatch(res!, n))) {
+        restoreChapters(projectId, res, db);
+        queue[qp].status = "failed";
+        queue[qp].note = "补丁引入新矛盾，已回滚";
+        failed += 1;
+        doneCount += 1;
+        publish(`已回滚：${label}`);
+        continue;
+      }
+
+      if (verdict.resolved) {
+        issues = replaceIssue(issues, issue, verdict.newIssues);
+        fixed.push(...snapshotsToFixed(projectId, res, 1, db));
+        for (const p of res.applied) {
+          await summarizeChapter(projectId, p.chapter, db).catch(() => null);
+        }
+        queue[qp].status = "done";
+        queue[qp].note = verdict.note?.slice(0, 100) || "已验证矛盾解决";
+        done += 1;
+      } else {
+        // 复检没通过就把补丁撤掉：留着会让证据失效，问题既没修好也无法再被检测到
+        restoreChapters(projectId, res, db);
+        queue[qp].status = "failed";
+        queue[qp].note = `补丁已回滚：复检未通过${verdict.note ? `：${verdict.note}` : ""}`.slice(0, 140);
+        failed += 1;
+      }
+      saveAuditReport(projectId, finalizeReport(report, issues), db);
+    } catch (e) {
+      if (ctx.signal.aborted) throw new Error("已停止");
+      if (res && res.applied.length) restoreChapters(projectId, res, db);
+      queue[qp].status = "failed";
+      queue[qp].note = (e as Error).message.slice(0, 100);
+      failed += 1;
+    }
+
+    doneCount += 1;
+    publish(`${label} → ${queue[qp].status}`);
   }
 
   if (ctx.signal.aborted) throw new Error("已停止");
 
-  // 单条修复：只验证这一条，报告里就地更新，不重跑全书
-  if (single && chapterIdxs.length === 1) {
-    const target = chapterIdxs[0];
-    const qi = queuePos.get(single.index)!;
-    publish("正在验证这条问题是否已解决…", 0, 1);
-    const verdict = await verifySingleIssue(projectId, single.issue, target, db, ctx.signal);
-
-    const rest = report.issues.filter((_, i) => i !== single.index);
-    const kept = verdict.resolved
-      ? []
-      : [
-          {
-            ...single.issue,
-            suggestion: [single.issue.suggestion, verdict.note ? `自动验证：${verdict.note}` : ""]
-              .filter(Boolean)
-              .join("；"),
-          },
-        ];
-    const added = verdict.newIssues;
-    const issues = dedupeAuditIssues([...rest, ...kept, ...added]).sort(auditIssueOrder);
-    const next: AuditReport = {
-      ...report,
-      createdAt: now(),
-      issues,
-      summary: {
-        errors: issues.filter((i) => i.severity === "error").length,
-        warnings: issues.filter((i) => i.severity === "warn").length,
-        infos: issues.filter((i) => i.severity === "info").length,
-      },
-      diff: diffAuditIssues(report.issues, issues),
-    };
-    saveAuditReport(projectId, next, db);
-
-    queue[qi].status = verdict.resolved ? "done" : "failed";
-    queue[qi].note = verdict.note ?? (verdict.resolved ? "验证通过" : "仍存在");
-    publish(
-      verdict.resolved
-        ? "单条修复完成，已验证矛盾解决"
-        : `修改已保存，但自动验证仍未通过${verdict.note ? `：${verdict.note}` : ""}`,
-      1,
-      1,
-    );
-    return { fixed, skipped: report.issues.length - 1, report: next };
-  }
-
-  // 多条/全部：复检被改章节、相关章节，并向前多看一段，捕捉被推到更早章节的矛盾
-  const touched = new Set<number>();
-  for (const { issue } of selected) for (const n of issue.chapters) touched.add(n);
-  for (const n of chapterIdxs) touched.add(n);
-  const lo = Math.max(report.range.from, Math.min(...touched) - 10);
-  const hi = Math.min(report.range.to, Math.max(...touched) + 3);
-  const span = report.range.to - report.range.from + 1;
-  const recheck =
-    hi - lo + 1 >= span * 0.8
-      ? { from: report.range.from, to: report.range.to }
-      : { from: lo, to: hi };
-  const fullRecheck = recheck.from === report.range.from && recheck.to === report.range.to;
-  publish(
-    fullRecheck
-      ? "修复完成，正在重新检测…"
-      : `修复完成，正在复检第 ${recheck.from}–${recheck.to} 章…`,
-    chapterIdxs.length,
-    chapterIdxs.length,
-  );
-  const fresh = await runAudit(
-    projectId,
-    { ...recheck, persist: false },
-    { setProgress: ctx.setProgress, signal: ctx.signal },
-    db,
-  );
-
-  // 只替换复检范围内的条目；跨出范围的旧问题保持原样，避免误删
-  const rechecked = new Set<number>();
-  for (let n = recheck.from; n <= recheck.to; n++) rechecked.add(n);
-  const keptIssues = report.issues.filter((it) => !it.chapters.every((n) => rechecked.has(n)));
-  const issues = dedupeAuditIssues([...keptIssues, ...fresh.issues]).sort(auditIssueOrder);
-  const next: AuditReport = {
-    ...report,
-    createdAt: now(),
-    issues,
-    summary: {
-      errors: issues.filter((i) => i.severity === "error").length,
-      warnings: issues.filter((i) => i.severity === "warn").length,
-      infos: issues.filter((i) => i.severity === "info").length,
-    },
-    stats: {
-      ...report.stats,
-      // 全量复检直接用新结果；局部复检保留原报告里其它区间的失败数
-      failedChunks: fullRecheck
-        ? (fresh.stats.failedChunks ?? 0)
-        : Math.max(report.stats.failedChunks ?? 0, fresh.stats.failedChunks ?? 0),
-      unverified: fresh.stats.unverified ?? 0,
-      rawLlm: fresh.stats.rawLlm ?? 0,
-    },
-    diff: diffAuditIssues(report.issues, issues),
-  };
-  saveAuditReport(projectId, next, db);
-
-  // 回填状态：只有“原文确实变了”且“复检没再发现同一条”才算本次未再检出
-  for (const { issue, index } of selected) {
-    const qp = queuePos.get(index)!;
-    if (skipped.has(qp)) continue;
-    const item = queue[qp];
-    if (item.status === "failed") continue;
-    const still = issues.some((f) => f.source === "llm" && sameAuditIssue(issue, f));
-    const evidenceGone = !issueEvidenceStillValid(projectId, issue, db);
-    if (still) {
-      item.status = "failed";
-      item.note = "复检仍发现同一问题";
-    } else if (!evidenceGone) {
-      item.status = "failed";
-      item.note = "原文未改动，修订未生效";
-    } else {
-      item.status = "done";
-      item.note = fresh.stats.failedChunks
-        ? "本次复检未再检出（部分分段失败）"
-        : "本次复检未再检出";
-    }
-  }
-  publish("修复完成，已复检受影响章节", chapterIdxs.length, chapterIdxs.length);
+  const finalReport = finalizeReport(report, issues, unverifiedDelta);
+  saveAuditReport(projectId, finalReport, db);
+  publish(`修复完成：解决 ${done}，仍存在 ${failed}，跳过 ${skipped}，转人工 ${needsRewrite}`);
 
   return {
     fixed,
-    skipped: report.issues.length - selected.length,
-    report: next,
+    done,
+    failed,
+    skipped,
+    needsRewrite,
+    report: finalReport,
   };
+}
+
+/**
+ * 整章重写（人工确认后调用）：用于跨章结构问题，走 reviseChapter + 单条验证。
+ */
+export async function rewriteAuditIssue(
+  projectId: string,
+  issueIndex: number,
+  ctx: FixContext,
+  db: Db = ensureMigrated(),
+): Promise<{ resolved: boolean; note?: string; report: AuditReport }> {
+  const report = getAuditReport(projectId, db);
+  if (!report) throw new Error("还没有检测报告");
+  const issue = report.issues[issueIndex];
+  if (!issue) throw new Error("问题不存在，请刷新页面");
+  if (!isFixable(issue)) throw new Error("这条问题没有原文依据，不能自动重写");
+
+  const target = Math.max(...issue.chapters);
+  ctx.setProgress({ message: `正在整章重写第 ${target} 章…`, done: 0, total: 1 });
+  const r = await reviseChapter(
+    projectId,
+    target,
+    { instruction: buildInstruction([issue], target, projectId, db), signal: ctx.signal, temperature: 0.25 },
+    db,
+  );
+  await summarizeChapter(projectId, target, db).catch(() => null);
+  const verdict = await verifySingleIssue(projectId, issue, target, db, ctx.signal);
+
+  const next = finalizeReport(report, replaceIssue(report.issues, issue, verdict.newIssues));
+  saveAuditReport(projectId, next, db);
+  ctx.setProgress({
+    message: verdict.resolved
+      ? `第 ${target} 章重写完成（${r.beforeWordCount} → ${r.wordCount} 字）`
+      : `第 ${target} 章已重写，但复检仍未通过`,
+    done: 1,
+    total: 1,
+  });
+  return { resolved: verdict.resolved, note: verdict.note, report: next };
 }

@@ -34,7 +34,19 @@ export async function DELETE(_req: Request, ctx: Ctx) {
         db.prepare(`DELETE FROM ${table} WHERE project_id = ?`).run(id);
       }
       db.prepare(`DELETE FROM chapter_version WHERE chapter_id IN (SELECT id FROM chapter WHERE project_id = ?)`).run(id);
+      const tasks = db
+        .prepare(`SELECT id FROM generation_task WHERE project_id = ?`)
+        .all(id) as unknown as { id: string }[];
+      for (const key of [`audit_report:${id}`, `audit_ignored:${id}`, `writing_goal:${id}`]) {
+        db.prepare(`DELETE FROM app_config WHERE key = ?`).run(key);
+      }
+      for (const t of tasks) db.prepare(`DELETE FROM app_config WHERE key = ?`).run(`job_cancel:${t.id}`);
       db.prepare(`DELETE FROM project WHERE id = ?`).run(id);
+      db.prepare(
+        `DELETE FROM app_config
+          WHERE key LIKE 'job_cancel:%'
+            AND substr(key, 12) NOT IN (SELECT id FROM generation_task)`,
+      ).run();
     });
 
     return ok({ deleted: true, id });

@@ -51,13 +51,16 @@ export function buildGateContext(projectId: string, chapterIdx?: number, db: Db 
   for (const e of entries) names.add(e.title);
   if (names.size > 0) ctx.knownNames = [...names];
 
-  // 伏笔并发数
+  // 伏笔并发数：只算「这一章前后真的会收」的，而不是全书所有未回收线索。
+  // 旧口径把全书 6 条长线全算进来，导致第 1 章到第 120 章每章都判 warn。
   const fs1 = db
     .prepare(
       `SELECT count(*) AS c FROM foreshadow
-        WHERE project_id = ? AND status IN ('planted','developing','due_soon','overdue')`,
+        WHERE project_id = ?
+          AND status IN ('planted','developing','due_soon','overdue')
+          AND (? IS NULL OR status = 'overdue' OR (due_chapter IS NOT NULL AND due_chapter <= ?))`,
     )
-    .get(projectId) as unknown as { c: number };
+    .get(projectId, chapterIdx ?? null, chapterIdx == null ? null : chapterIdx + 5) as unknown as { c: number };
   ctx.openForeshadowCount = fs1.c;
 
   // 最近 N 章是否有爽点：查节拍表里已兑现的 payoff

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { createHash } from "node:crypto";
 import type { Db } from "../db/driver.ts";
 import { ensureMigrated } from "../db/migrate.ts";
 import { requireLlm } from "../config/store.ts";
@@ -56,6 +57,12 @@ export interface AuditIssue {
   evidence?: AuditEvidence[];
   /** 稳定指纹：类型 + 关键实体/数值，用于跨轮次匹配 */
   fingerprint?: string;
+  /** 稳定 id：类型 + 章节 + 证据，跨轮次同一问题不变 */
+  id?: string;
+  /** 所有涉及章节都找到了原文证据 */
+  evidenceComplete?: boolean;
+  /** 只有部分章节找到原文证据：保留问题，但修复时只能依据已核实的引文 */
+  evidencePartial?: boolean;
 }
 
 export interface AuditReport {
@@ -76,6 +83,16 @@ export interface AuditReport {
   issues: AuditIssue[];
   /** 与上一次报告相比的变化，用于解释「为什么这次问题变多了」 */
   diff?: AuditDiff | null;
+  /** 最近 5 轮修复/检测的净变化，用于判断是否还在改善 */
+  history?: AuditRound[];
+}
+
+export interface AuditRound {
+  at: number;
+  resolved: number;
+  added: number;
+  retained: number;
+  errors: number;
 }
 
 export interface AuditDiff {
@@ -126,6 +143,7 @@ export function getAuditReport(projectId: string, db: Db = ensureMigrated()): Au
       }
     }
     report.issues.sort(auditIssueOrder);
+    report.issues = report.issues.map((i) => (i.id ? i : { ...i, id: issueId(i) }));
     return report;
   } catch {
     return null;
@@ -133,10 +151,36 @@ export function getAuditReport(projectId: string, db: Db = ensureMigrated()): Au
 }
 
 export function saveAuditReport(projectId: string, report: AuditReport, db: Db): void {
+  report.issues = report.issues.map((i) => (i.id ? i : { ...i, id: issueId(i) }));
+  if (report.diff) {
+    const last = report.history?.[report.history.length - 1];
+    if (!last || last.at !== report.createdAt) {
+      report.history = [
+        ...(report.history ?? []),
+        {
+          at: report.createdAt,
+          resolved: report.diff.resolvedCount,
+          added: report.diff.addedCount,
+          retained: report.diff.retained,
+          errors: report.summary.errors,
+        },
+      ].slice(-5);
+    }
+  }
   db.prepare(
     `INSERT INTO app_config (key, value_json, updated_at) VALUES (?, ?, ?)
      ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
   ).run(key(projectId), JSON.stringify(report), report.createdAt);
+}
+
+/** 同一问题跨轮次不变的身份：类型 + 章节 + 证据；找不到证据时退回指纹 */
+export function issueId(issue: AuditIssue): string {
+  const ev = (issue.evidence ?? [])
+    .map((e) => `${e.chapter}:${normEvidence(e.quote)}`)
+    .sort()
+    .join("|");
+  const base = `${issue.type}|${[...issue.chapters].sort((a, b) => a - b).join(",")}|${ev || issue.fingerprint || ""}`;
+  return createHash("sha1").update(base).digest("hex").slice(0, 16);
 }
 
 function logUsage(db: Db, projectId: string, stage: string, u: { model: string; promptTokens: number; completionTokens: number; latencyMs: number }): void {
@@ -281,7 +325,10 @@ export function diffAuditIssues(prev: AuditIssue[], next: AuditIssue[]): AuditDi
   const resolved: AuditIssue[] = [];
   let retained = 0;
   for (const old of prev) {
-    const idx = next.findIndex((n, i) => !used.has(i) && sameAuditIssue(old, n));
+    // 优先按稳定 id 配对，其次退回指纹/描述相似
+    const idx = next.findIndex(
+      (n, i) => !used.has(i) && ((old.id && n.id && old.id === n.id) || sameAuditIssue(old, n)),
+    );
     if (idx >= 0) {
       used.add(idx);
       retained++;
@@ -357,7 +404,7 @@ export function groundAuditIssues(
         continue;
       }
       const covered = new Set<number>();
-      let ok = true;
+      const validEvidence: AuditEvidence[] = [];
       for (const ev of items) {
         if (!required.includes(ev.chapter)) continue;
         const parts = ev.quote
@@ -367,18 +414,33 @@ export function groundAuditIssues(
           .map(normEvidence)
           .filter((p) => p.length >= 6);
         if (!parts.length || !parts.every((p) => (byChapter.get(ev.chapter) ?? "").includes(p))) {
-          ok = false;
-          break;
+          // 这条引文核对失败：剔除即可，其余章的引文仍可用
+          continue;
         }
         covered.add(ev.chapter);
+        validEvidence.push(ev);
       }
-      // 涉及几章就要有几章的原文；缺一侧的“矛盾”多半是摘要转述或臆测
-      if (!ok || required.some((n) => !covered.has(n))) {
+      // 一条能核实的原文都没有 → 丢弃（摘要转述/臆测）
+      if (validEvidence.length === 0) {
         unverified++;
         continue;
       }
+      // 涉及多章但只有部分章有原文：保留问题，标 partial，只带可核实的证据
+      const partial = required.some((n) => !covered.has(n));
+      const keptIssue: AuditIssue = {
+        ...issue,
+        evidence: validEvidence,
+        fingerprint,
+        evidenceComplete: !partial,
+        evidencePartial: partial,
+      };
+      keptIssue.id = issue.id ?? issueId(keptIssue);
+      kept.push(keptIssue);
+      continue;
     }
-    kept.push({ ...issue, fingerprint });
+    const plain: AuditIssue = { ...issue, fingerprint };
+    plain.id = issue.id ?? issueId(plain);
+    kept.push(plain);
   }
 
   return { issues: kept, unverified };
@@ -432,6 +494,149 @@ const SYSTEM_VERIFY_GLOBAL = [
   '【输出格式】{"issues":[{"severity":"error|warn|info","type":"人物|时间线|能力|物品|设定|伏笔","chapters":[12,18],"description":"具体矛盾","suggestion":"最小改法","evidence":[{"chapter":12,"quote":"原文原句"},{"chapter":18,"quote":"原文原句"}]}]}',
   "没有确认的问题就输出 {\"issues\":[]}。",
 ].join("\n");
+
+/**
+ * 不调模型的本地结构检查：缺章/未完成/章纲缺失/卷空档/到期未回收伏笔。
+ * 抽出来是为了让「重算本地检查」能在不重跑 LLM 的情况下刷新这几类问题。
+ */
+export function collectLocalIssues(
+  projectId: string,
+  from: number,
+  to: number,
+  db: Db,
+  rows: { chapter_idx: number; word_count: number }[],
+  scope: { chapter_idx: number }[],
+  outlines: Map<number, string>,
+  volumeRows: { from_chapter: number; to_chapter: number }[],
+): AuditIssue[] {
+  const local: AuditIssue[] = [];
+
+  // 1. 区间内缺章 / 字数不足
+  const shortRows = new Map(rows.map((r) => [r.chapter_idx, r.word_count]));
+  for (let i = from; i <= to; i++) {
+    const wc = shortRows.get(i);
+    if (wc === undefined) {
+      local.push({
+        severity: "warn",
+        type: "缺章",
+        chapters: [i],
+        description: `第 ${i} 章没有正文，正文序列在这里断了`,
+        suggestion: "补齐这一章，或确认是否漏写",
+        source: "local",
+      });
+    } else if (wc <= 300) {
+      local.push({
+        severity: "warn",
+        type: "未完成",
+        chapters: [i],
+        description: `第 ${i} 章只有 ${wc} 字，正文还没完成，连续性无法判断`,
+        suggestion: "先写完这一章再跑全文检测",
+        source: "local",
+      });
+    }
+  }
+
+  // 2. 正文没有对应章纲 / 章纲没有正文
+  const missingOutline = scope.filter((r) => !outlines.has(r.chapter_idx)).map((r) => r.chapter_idx);
+  if (missingOutline.length > 0) {
+    local.push({
+      severity: "warn",
+      type: "章纲",
+      chapters: missingOutline.slice(0, 8),
+      description: `第 ${missingOutline.slice(0, 8).join("、")}${missingOutline.length > 8 ? " 等" : ""} 章有正文但没有章纲，无法核对是否偏离计划`,
+      suggestion: "补排这些章的章纲，或确认它们是临时加写",
+      source: "local",
+    });
+  }
+
+  // 3. 卷区间没覆盖到的章
+  const noVolume = scope
+    .filter((r) => !volumeRows.some((v) => r.chapter_idx >= v.from_chapter && r.chapter_idx <= v.to_chapter))
+    .map((r) => r.chapter_idx);
+  if (noVolume.length > 0) {
+    local.push({
+      severity: "warn",
+      type: "卷结构",
+      chapters: noVolume.slice(0, 8),
+      description: `第 ${noVolume.slice(0, 8).join("、")}${noVolume.length > 8 ? " 等" : ""} 章不在任何卷的区间里`,
+      suggestion: "检查卷骨架是否有空档，必要时用「追加章节」重排",
+      source: "local",
+    });
+  }
+
+  // 4. 到期未回收的伏笔
+  const overdue = db
+    .prepare(
+      `SELECT key, title, due_chapter FROM foreshadow
+        WHERE project_id = ? AND due_chapter IS NOT NULL AND due_chapter <= ?
+          AND status NOT IN ('paid_off','abandoned')
+        ORDER BY due_chapter`,
+    )
+    .all(projectId, to) as unknown as { key: string; title: string; due_chapter: number }[];
+  for (const f of overdue.slice(0, 10)) {
+    local.push({
+      severity: "warn",
+      type: "伏笔",
+      chapters: [f.due_chapter],
+      description: `伏笔「${f.title || f.key}」计划在第 ${f.due_chapter} 章前回收，但正文到第 ${to} 章仍未标记回收`,
+      suggestion: "补一次回收，或把 due 章往后调整",
+      source: "local",
+    });
+  }
+
+  return local;
+}
+
+/**
+ * 只重算本地结构问题并合并进已保存的报告（不调模型）。
+ * 用于「伏笔状态同步后，把假阳性从报告里清掉」。
+ */
+export function refreshLocalAuditIssues(
+  projectId: string,
+  db: Db = ensureMigrated(),
+): { removed: number; added: number; report: AuditReport } | null {
+  const report = getAuditReport(projectId, db);
+  if (!report) return null;
+
+  const rows = db
+    .prepare(`SELECT chapter_idx, word_count FROM chapter WHERE project_id = ? ORDER BY chapter_idx`)
+    .all(projectId) as unknown as { chapter_idx: number; word_count: number }[];
+  const written = rows.filter((r) => r.word_count > 300);
+  const { from, to } = report.range;
+  const scope = written.filter((r) => r.chapter_idx >= from && r.chapter_idx <= to);
+  const outlines = new Map(
+    (
+      db.prepare(`SELECT chapter_idx, goal FROM outline_chapter WHERE project_id = ?`).all(projectId) as unknown as {
+        chapter_idx: number;
+        goal: string;
+      }[]
+    ).map((r) => [r.chapter_idx, r.goal]),
+  );
+  const volumeRows = db
+    .prepare(`SELECT idx, title, from_chapter, to_chapter FROM outline_volume WHERE project_id = ? ORDER BY idx`)
+    .all(projectId) as unknown as { idx: number; title: string; from_chapter: number; to_chapter: number }[];
+
+  const fresh = collectLocalIssues(projectId, from, to, db, rows, scope, outlines, volumeRows);
+  const before = report.issues.filter((i) => i.source === "local");
+  const issueKey = (i: AuditIssue): string => `${i.type}|${i.chapters.join(",")}|${i.description}`;
+  const beforeKeys = new Set(before.map(issueKey));
+  const freshKeys = new Set(fresh.map(issueKey));
+  const removed = before.filter((i) => !freshKeys.has(issueKey(i))).length;
+  const added = fresh.filter((i) => !beforeKeys.has(issueKey(i))).length;
+
+  const issues = [...report.issues.filter((i) => i.source !== "local"), ...fresh].sort(auditIssueOrder);
+  const next: AuditReport = {
+    ...report,
+    summary: {
+      errors: issues.filter((i) => i.severity === "error").length,
+      warnings: issues.filter((i) => i.severity === "warn").length,
+      infos: issues.filter((i) => i.severity === "info").length,
+    },
+    issues,
+  };
+  saveAuditReport(projectId, next, db);
+  return { removed, added, report: next };
+}
 
 /**
  * 全文检测：本地结构检查 + 分段正文审校 + 跨段线索回正文核对。
@@ -515,80 +720,7 @@ export async function runAudit(
     .filter(Boolean)
     .join("\n");
 
-  const local: AuditIssue[] = [];
-
-  // 1. 区间内缺章 / 字数不足
-  const shortRows = new Map(rows.map((r) => [r.chapter_idx, r.word_count]));
-  for (let i = from; i <= to; i++) {
-    const wc = shortRows.get(i);
-    if (wc === undefined) {
-      local.push({
-        severity: "warn",
-        type: "缺章",
-        chapters: [i],
-        description: `第 ${i} 章没有正文，正文序列在这里断了`,
-        suggestion: "补齐这一章，或确认是否漏写",
-        source: "local",
-      });
-    } else if (wc <= 300) {
-      local.push({
-        severity: "warn",
-        type: "未完成",
-        chapters: [i],
-        description: `第 ${i} 章只有 ${wc} 字，正文还没完成，连续性无法判断`,
-        suggestion: "先写完这一章再跑全文检测",
-        source: "local",
-      });
-    }
-  }
-
-  // 2. 正文没有对应章纲 / 章纲没有正文
-  const missingOutline = scope.filter((r) => !outlines.has(r.chapter_idx)).map((r) => r.chapter_idx);
-  if (missingOutline.length > 0) {
-    local.push({
-      severity: "warn",
-      type: "章纲",
-      chapters: missingOutline.slice(0, 8),
-      description: `第 ${missingOutline.slice(0, 8).join("、")}${missingOutline.length > 8 ? " 等" : ""} 章有正文但没有章纲，无法核对是否偏离计划`,
-      suggestion: "补排这些章的章纲，或确认它们是临时加写",
-      source: "local",
-    });
-  }
-
-  // 3. 卷区间没覆盖到的章
-  const noVolume = scope
-    .filter((r) => !volumeRows.some((v) => r.chapter_idx >= v.from_chapter && r.chapter_idx <= v.to_chapter))
-    .map((r) => r.chapter_idx);
-  if (noVolume.length > 0) {
-    local.push({
-      severity: "warn",
-      type: "卷结构",
-      chapters: noVolume.slice(0, 8),
-      description: `第 ${noVolume.slice(0, 8).join("、")}${noVolume.length > 8 ? " 等" : ""} 章不在任何卷的区间里`,
-      suggestion: "检查卷骨架是否有空档，必要时用「追加章节」重排",
-      source: "local",
-    });
-  }
-
-  // 4. 到期未回收的伏笔
-  const overdue = db
-    .prepare(
-      `SELECT key, title, due_chapter FROM foreshadow
-        WHERE project_id = ? AND due_chapter IS NOT NULL AND due_chapter <= ?
-          AND status NOT IN ('paid_off','abandoned')
-        ORDER BY due_chapter`,
-    )
-    .all(projectId, to) as unknown as { key: string; title: string; due_chapter: number }[];
-  for (const f of overdue.slice(0, 10)) {
-    local.push({
-      severity: "warn",
-      type: "伏笔",
-      chapters: [f.due_chapter],
-      description: `伏笔「${f.title || f.key}」计划在第 ${f.due_chapter} 章前回收，但正文到第 ${to} 章仍未标记回收`,
-      suggestion: "补一次回收，或把 due 章往后调整",
-      source: "local",
-    });
-  }
+  const local = collectLocalIssues(projectId, from, to, db, rows, scope, outlines, volumeRows);
 
   ctx.setProgress({ message: `本地结构检查完成，发现 ${local.length} 个问题，开始连续性检测…`, done: 0, total: 1 });
 
@@ -603,7 +735,10 @@ export async function runAudit(
     const items = scope.slice(i, i + chunkSize);
     chunks.push({ from: items[0].chapter_idx, to: items[items.length - 1].chapter_idx, items });
   }
-  let totalSteps = chunks.length + (scope.length >= 6 ? 1 : 0);
+  // 总步数在开跑前一次定死：分段 + 跨段筛查 + 最多 6 条回正文核对。
+  // 旧实现拿到候选后再 totalSteps += n，进度条会先到 80% 再退回 50%。
+  const candidateCap = 6;
+  const totalSteps = chunks.length + (scope.length >= 6 ? 1 + candidateCap : 0);
 
   for (let ci = 0; ci < chunks.length; ci++) {
     if (ctx.signal.aborted) throw new Error("已停止");
@@ -667,8 +802,7 @@ export async function runAudit(
   // 跨段线索：先用一句话摘要筛可疑章节对，再回正文逐条核对，避免摘要直接变成「问题」
   if (scope.length >= 6) {
     if (ctx.signal.aborted) throw new Error("已停止");
-    ctx.setProgress({ message: "正在筛查跨段可疑线索…", done: chunks.length, total: totalSteps, current: to });
-    const lines = scope
+    ctx.setProgress({ message: "正在筛查跨段可疑线索…", done: chunks.length, total: totalSteps, current: to });    const lines = scope
       .map((c) => {
         const s = summaries.get(c.chapter_idx);
         return `第${c.chapter_idx}章：${s?.l1 || c.content.slice(0, 80).replace(/\n/g, " ")}`;
@@ -707,7 +841,6 @@ export async function runAudit(
     }
     if (!screened) failedChunks += 1;
 
-    totalSteps += candidates.length;
     for (let ci = 0; ci < candidates.length; ci++) {
       if (ctx.signal.aborted) throw new Error("已停止");
       const cand = candidates[ci];

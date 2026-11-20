@@ -1,5 +1,7 @@
 import { writeChapter } from "@/core/chapters/write";
 import { summarizeChapter } from "@/core/chapters/summary";
+import { extractChapterState } from "@/core/state/state";
+import { extractLedger } from "@/core/ledger/ledger";
 import { generateChapterOutlines } from "@/core/outline/chapters";
 import { findNextChapter, ensureVolumeOutlines } from "@/core/chapters/pipeline";
 import { cancelJob, findRunningJob, getJobLive, getJobView, startJob } from "@/core/jobs/runner";
@@ -78,6 +80,44 @@ export async function POST(req: Request, ctx: Ctx) {
         scopeKey: `count:${count}`,
         run: async ({ setProgress, setLiveText, signal }) => {
           const written: { idx: number; wordCount: number }[] = [];
+          let summaryFailed = 0;
+          let stateFailed = 0;
+
+          /** 摘要失败会让下一轮检测读到旧事实，重试一次并把失败数暴露到进度里 */
+          const summarize = async (idx: number): Promise<void> => {
+            for (let attempt = 0; attempt < 2; attempt++) {
+              try {
+                const ok = await summarizeChapter(id, idx, db);
+                if (ok) return;
+              } catch {
+                // 重试一次；仍失败则计数，不阻断正文生成
+              }
+            }
+            summaryFailed += 1;
+            setProgress({
+              message: `第 ${idx} 章摘要生成失败（已重试），已累计 ${summaryFailed} 章；可在章节页手动重生成`,
+              done: written.length,
+              total: count,
+            });
+          };
+
+          /** 状态卡是下一章的硬事实基线：失败不阻断，但要重试一次并计数 */
+          const captureState = async (idx: number): Promise<void> => {
+            for (let attempt = 0; attempt < 2; attempt++) {
+              try {
+                const st = await extractChapterState(id, idx, db, { signal });
+                if (st) return;
+              } catch {
+                // 重试一次
+              }
+            }
+            stateFailed += 1;
+            setProgress({
+              message: `第 ${idx} 章状态卡抽取失败（已重试），已累计 ${stateFailed} 章；可在工作台点「重建全书状态卡」`,
+              done: written.length,
+              total: count,
+            });
+          };
 
           for (let n = 0; n < count; n++) {
             if (signal.aborted) break;
@@ -135,10 +175,11 @@ export async function POST(req: Request, ctx: Ctx) {
               },
               db,
             );
-            await summarizeChapter(id, next.idx, db).catch(() => null);
+            await summarize(next.idx);
+            await captureState(next.idx);
             written.push({ idx: next.idx, wordCount: r.wordCount });
             setProgress({
-              message: `第 ${next.idx} 章完成：${r.wordCount} 字`,
+              message: `第 ${next.idx} 章完成：${r.wordCount} 字${summaryFailed ? ` · 摘要失败 ${summaryFailed} 章` : ""}${stateFailed ? ` · 状态卡失败 ${stateFailed} 章` : ""}`,
               current: next.idx,
               chars: r.wordCount,
               done: written.length,
@@ -146,7 +187,28 @@ export async function POST(req: Request, ctx: Ctx) {
             });
           }
 
-          return { written };
+          // 写完这一批顺手抽台账：每 4 章约 1 次调用，缺省开启，可在台账页关掉
+          if (written.length > 0 && !signal.aborted) {
+            try {
+              const cfgRow = db
+                .prepare(`SELECT value_json FROM app_config WHERE key = ?`)
+                .get(`ledger_auto:${id}`) as unknown as { value_json: string } | undefined;
+              if (cfgRow?.value_json !== "off") {
+                setProgress({ message: "正在抽取本批新增章节的数值台账…", done: written.length, total: count });
+                await extractLedger(id, { setProgress, signal }, db, { chapters: written.map((w) => w.idx) });
+              }
+            } catch (e) {
+              if (!signal.aborted) {
+                setProgress({
+                  message: `台账抽取失败（不影响正文）：${(e as Error).message.slice(0, 60)}`,
+                  done: written.length,
+                  total: count,
+                });
+              }
+            }
+          }
+
+          return { written, summaryFailed, stateFailed };
         },
       },
       db,

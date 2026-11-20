@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Db } from "../db/driver.ts";
 import { ensureMigrated } from "../db/migrate.ts";
+import { tx } from "../db/tx.ts";
 import { requireLlm } from "../config/store.ts";
 import { callJson } from "../llm/callJson.ts";
 import { now, ulid } from "../util/id.ts";
@@ -48,6 +49,8 @@ export interface LedgerRow {
   pos: number;
   status: "ok" | "mismatch" | "income" | "expense" | "state" | "unbaselined";
   note?: string;
+  /** 与台账余额不一致、且前面没有抽到任何收支：多半是漏抽，不应据此改写正文 */
+  missed?: boolean;
 }
 
 export interface LedgerView {
@@ -254,6 +257,7 @@ function buildRows(events: LedgerEventRow[]): LedgerRow[] {
         ...base,
         expected,
         diff,
+        missed,
         status: run === null || approx(e.value, expected) ? "ok" : "mismatch",
         note:
           run === null
@@ -264,7 +268,8 @@ function buildRows(events: LedgerEventRow[]): LedgerRow[] {
                 ? "中间未抽到收支，可能漏记"
                 : "与台账余额不一致",
       });
-      run = expected;
+      // 平衡句是正文里写明的余额，用它重设基线；否则一次漏抽会让后面所有章节越算越偏
+      run = e.value;
       movements = 0;
       continue;
     }
@@ -281,6 +286,7 @@ function buildRows(events: LedgerEventRow[]): LedgerRow[] {
         expected,
         expected2,
         diff: e.value2 - expected2,
+        missed,
         status: ok ? "ok" : "mismatch",
         note:
           run === null
@@ -291,7 +297,8 @@ function buildRows(events: LedgerEventRow[]): LedgerRow[] {
                 ? "中间未抽到收支，可能漏记"
                 : "与台账余额不一致",
       });
-      run = expected2;
+      // 同 balance：以正文写明的结束值重设基线
+      run = e.value2;
       movements = 0;
       continue;
     }
@@ -634,6 +641,8 @@ export function applyLedgerFixes(
   let edits = 0;
   let skipped = 0;
 
+  // 整批一个事务：中途失败不留下半套修正
+  tx(db, () => {
   for (const [chapterIdx, rows] of byChapter) {
     const row = db
       .prepare(`SELECT id, content FROM chapter WHERE project_id = ? AND chapter_idx = ?`)
@@ -651,14 +660,17 @@ export function applyLedgerFixes(
         skipped++;
         continue;
       }
-      let pos = f.pos;
-      if (content.slice(pos, pos + f.quote.length) !== f.quote) {
-        pos = content.indexOf(f.quote);
-      }
-      if (pos < 0) {
+      // 台账余额是推断值：前面漏抽收支时它会越算越偏，负数余额绝不能写进正文
+      if (f.missed || expected < 0 || (f.expected2 !== undefined && f.expected2 < 0)) {
         skipped++;
         continue;
       }
+      // 同一句原文出现多次时无法判断改哪一处，宁可跳过让人工确认
+      if (content.split(f.quote).length - 1 !== 1) {
+        skipped++;
+        continue;
+      }
+      const pos = content.indexOf(f.quote);
       let next = replaceToken(f.quote, f.valueText, expected);
       if (!next) {
         skipped++;
@@ -693,11 +705,16 @@ export function applyLedgerFixes(
       `INSERT INTO chapter_version (id, chapter_id, version, content, word_count, source, note, created_at)
        VALUES (?, ?, ?, ?, ?, 'repair', ?, ?)`,
     ).run(ulid(), row.id, version, content, cjk, `数值台账修正：${view.metric}`, t);
-    db.prepare(
-      `DELETE FROM ledger_event WHERE project_id = ? AND chapter_idx = ?`,
-    ).run(projectId, chapterIdx);
+    // 正文改了，该章台账与状态卡都过期：删掉缓存，下次显示 missing 而不是旧数据
+    db.prepare(`DELETE FROM ledger_event WHERE project_id = ? AND chapter_idx = ?`).run(projectId, chapterIdx);
+    db.prepare(`DELETE FROM ledger_extract_cache WHERE project_id = ? AND chapter_idx = ?`).run(
+      projectId,
+      chapterIdx,
+    );
+    db.prepare(`DELETE FROM chapter_state WHERE project_id = ? AND chapter_idx = ?`).run(projectId, chapterIdx);
     changed.push(chapterIdx);
   }
+  });
 
   return { changed: changed.sort((a, b) => a - b), edits, skipped };
 }

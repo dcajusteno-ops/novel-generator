@@ -4,9 +4,27 @@
 
 单机本地运行，数据全在本地 SQLite，不经过任何中转。
 
-当前版本：**v0.0.1.1**
+当前版本：**v0.0.2.1**
 
 ---
+
+## v0.0.2.1 更新内容
+
+- **补丁定位更稳**：模型把引号/空格写错时，`find` 会先做「去空白 + 引号归一」再定位；同一章补丁范围重叠直接整章拒收，避免互相覆盖。
+- **复检不过就回滚**：补丁改完但定向复检没通过时，整组恢复原文并标失败，不再把未验证的修改留在正文里（否则该问题的证据会失效、以后永远被跳过）。
+- **台账不再放大误差**：余额句以正文写明的余额重设基线，避免一次漏抽让后面所有章节越算越偏；负数余额与「中间漏抽收支」的条目不参与自动改数；修复脚本的台账阶段默认只读，显式 `APPLY=1` 才改正文。
+- **修复脚本**：`scripts/repair-run.mjs`（state / audit / fix / rewrite / ledger / report / chain 分阶段，可断点续跑、可随时停）、`scripts/rollback-ledger.mjs`（按 `chapter_version` 回滚台账改数）。
+- **正式库执行记录**：见 `docs/repair-residual.md`，含已完成的自动修复与剩余人工待办清单。
+
+## v0.0.2 更新内容
+
+- **定点修补取代整章重写**：一键修复改为逐条生成「find → replace」最小补丁，只替换逐字存在的片段；补丁必须唯一命中，整组校验失败就不落库；改后写 `chapter_version`，复检若发现补丁引入新矛盾会整组回滚。整章重写降级为人工确认按钮。
+- **状态卡（连续性事实层）**：每写完一章自动抽取数值/物品/阶位/位置/倒计时/悬念，落 `chapter_state` + `chapter_fact`；下一章生成时注入「当前状态」权威基线 + 近六章脉络，正文铁律要求变化写明原因。可在台账页「重建状态卡」回填旧章。
+- **伏笔状态按章纲同步**：按 `foreshadow_ops_json` 回放 plant / advance / payoff，回收后自动 `paid_off`；检测页新增「重算本地检查」，几秒重算缺章/章纲/卷结构/到期伏笔，不调模型。伏笔也能手动标记已回收/放弃。
+- **检测更少误杀**：多章问题只要有一章原文能对上就保留，并标「证据部分」；问题获得稳定 id，报告对比按 id 配对，保留最近 5 轮「解决/新增」历史；可把问题标记为「已人工处理」不再显示。
+- **进度与字数护栏**：检测进度总量一次定死、不再回退；新增字数上限门禁（>1.35× 警告、>1.6× 错误）；修订提示改为保持原文 85%–115% 篇幅，超 1.2× 自动压一次。
+- **可运维**：`npm run backup` / 设置页「立即备份」（自动保留最近 10 份）；写完自动抽台账可开关；删除项目会清掉残留的取消标记。
+- **测试**：`npm test`（Node 原生 test runner，14 个用例覆盖补丁/证据/状态合并），`scripts/fix-check.mjs` 用假模型跑通「修复成功」和「引入新矛盾回滚」两条链路。
 
 ## v0.0.1.1 更新内容
 
@@ -309,6 +327,10 @@ node scripts/editor-check.mjs                        # 编辑器链路（7 项�
 node scripts/mcp-check.mjs                           # MCP 通道断言（12 项）
 node scripts/mcp-demo.mjs                            # MCP 实战演练（打印真实往返记录）
 node scripts/llm-check.mjs                           # LLM 客户端行为（7 项，含响应体挂起超时）
+node scripts/state-check.mjs                         # 状态卡抽取/合并/渲染（本地假模型）
+node scripts/fix-check.mjs                           # 定点修复成功 + 回滚两条链路（本地假模型）
+node --test tests/                                   # 单元测试（补丁/证据/状态合并，14 项）
+node scripts/backup.mjs                              # 备份 data/novel.db（自动保留最近 10 份）
 node scripts/probe-model.mjs                         # 模型目录探针（哪些还活着）
 node scripts/model-benchmark.mjs                     # NVIDIA 全模型基准（独立 DB，不写主库）
 node scripts/live-test.mjs                           # 真实模型跑一次 13 块总览（会花 token）

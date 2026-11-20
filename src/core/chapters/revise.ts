@@ -39,8 +39,10 @@ export async function reviseChapter(
   db: Db = ensureMigrated(),
 ): Promise<ReviseResult> {
   const row = db
-    .prepare(`SELECT id, content FROM chapter WHERE project_id = ? AND chapter_idx = ?`)
-    .get(projectId, chapterIdx) as unknown as { id: string; content: string } | undefined;
+    .prepare(`SELECT id, content, word_count FROM chapter WHERE project_id = ? AND chapter_idx = ?`)
+    .get(projectId, chapterIdx) as unknown as
+    | { id: string; content: string; word_count: number }
+    | undefined;
   if (!row?.content?.trim()) throw new Error("这一章还没有正文，先生成或粘贴正文再修");
 
   const proj = db
@@ -68,7 +70,7 @@ export async function reviseChapter(
   ].join("\n");
 
   const user = [
-    `本章目标字数约 ${targetWords} 字，修订后不得少于这个数字的 10%，上不封顶。`,
+    `本章目标字数约 ${targetWords} 字，原文 ${row.word_count || countCjk(row.content)} 字。修订后请保持原文篇幅（约为原文的 85%–115%），不要为了凑字数扩写，也不要删掉与问题无关的情节。`,
     "",
     "【必须修掉的问题】",
     problems.length ? problems.join("\n") : "（无门禁失败项，按用户要求修改）",
@@ -82,26 +84,40 @@ export async function reviseChapter(
     .filter(Boolean)
     .join("\n");
 
-  const res = await chat(cfg, {
-    messages: [
-      { role: "system", content: system },
-      { role: "user", content: user },
-    ],
-    temperature: opts.temperature ?? 0.6,
-    maxTokens: 8192,
-    timeoutMs: 600_000,
-    stage: `chapter.revise.${chapterIdx}`,
-    signal: opts.signal,
-    onUsage: (u) => {
-      db.prepare(
-        `INSERT INTO llm_call_log (id, project_id, stage, model, kind, prompt_tokens, completion_tokens, latency_ms, ok, created_at)
-         VALUES (?, ?, ?, ?, 'text', ?, ?, ?, 1, ?)`,
-      ).run(ulid(), projectId, `chapter.revise.${chapterIdx}`, u.model, u.promptTokens, u.completionTokens, u.latencyMs, now());
-    },
-  });
+  const callRevise = async (extraNote: string) => {
+    const res = await chat(cfg, {
+      messages: [
+        { role: "system", content: system },
+        { role: "user", content: extraNote ? `${user}\n\n【字数反馈】${extraNote}` : user },
+      ],
+      temperature: opts.temperature ?? 0.6,
+      maxTokens: 8192,
+      timeoutMs: 600_000,
+      stage: `chapter.revise.${chapterIdx}`,
+      signal: opts.signal,
+      onUsage: (u) => {
+        db.prepare(
+          `INSERT INTO llm_call_log (id, project_id, stage, model, kind, prompt_tokens, completion_tokens, latency_ms, ok, created_at)
+           VALUES (?, ?, ?, ?, 'text', ?, ?, ?, 1, ?)`,
+        ).run(ulid(), projectId, `chapter.revise.${chapterIdx}`, u.model, u.promptTokens, u.completionTokens, u.latencyMs, now());
+      },
+    });
+    return cleanChapterText(res.text);
+  };
 
-  const cleaned = cleanChapterText(res.text);
-  const cjk = countCjk(cleaned);
+  const beforeCjk = row.word_count || countCjk(row.content);
+  const hardCap = Math.round(Math.max(beforeCjk * 1.2, targetWords * 1.5));
+
+  let cleaned = await callRevise("");
+  let cjk = countCjk(cleaned);
+  if (cjk > hardCap) {
+    if (opts.signal?.aborted) throw new Error("已停止");
+    // 修订膨胀一次：明确告诉模型压回去，仍超标则保留并交给字数上限门禁
+    cleaned = await callRevise(
+      `上次修订后 ${cjk} 字，超过允许的 ${hardCap} 字。请在保留剧情的前提下删除重复表述与扩写，压到 ${Math.round(beforeCjk * 1.1)} 字以内。`,
+    );
+    cjk = countCjk(cleaned);
+  }
   if (cjk < 300) throw new Error("模型返回的内容过短，未保存；请重试或换模型");
 
   const newMetrics = computeMetrics(cleaned);

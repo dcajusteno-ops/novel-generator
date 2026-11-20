@@ -7,6 +7,8 @@ import { renderStageSkills } from "../skills/loader.ts";
 import { policyOf } from "../skills/merge.ts";
 import { estimateTokens } from "../llm/tokens.ts";
 import type { BookOutlineDetail } from "../outline/generate.ts";
+import { renderStateBlock } from "../state/state.ts";
+import { getRecentSummaries } from "../chapters/summary.ts";
 
 export interface ContextSegment {
   key: string;
@@ -170,6 +172,11 @@ export function buildChapterContext(projectId: string, chapterIdx: number, db: D
   const prevSummaryText = prevSummary
     ? [prevSummary.l1, prevSummary.l2].filter(Boolean).join("\n")
     : "";
+
+  // 状态卡：跨章硬事实（数值/物品归属/阶位/倒计时）的权威来源
+  const stateBlock = renderStateBlock(projectId, chapterIdx, db);
+  // 近六章脉络：只给 l1 一行，避免模型只记住上一章而忘了前情
+  const recentBlock = getRecentSummaries(projectId, chapterIdx, db, 6);
 
   // 全书大纲：书级契约，每章都要对齐核心冲突、主角弧与全书禁忌
   const bookRow = db
@@ -367,6 +374,8 @@ export function buildChapterContext(projectId: string, chapterIdx: number, db: D
     seg("chars", "本章人物", charLines.join("\n") || "（无登记人物）"),
     seg("book", "全书大纲", bookText),
     seg("volume", "本卷卷纲", volText),
+    seg("state", "当前状态（数值/物品/阶位以这里为准）", stateBlock || "（暂无状态卡：从本章起按正文自己记录的状态推进，不要与最近几章冲突）"),
+    seg("recent", "近六章脉络", recentBlock || "（前情不足六章）"),
     seg("prevSummary", "上一章摘要", prevSummaryText || "（暂无摘要，使用上一章末尾）"),
     seg("prev", "上一章末尾", prevTail || "（第一章，无前文）"),
     seg("outline", "本章章纲", outlineText),
@@ -397,6 +406,7 @@ export function buildChapterContext(projectId: string, chapterIdx: number, db: D
     "15. 本章开头必须承接【开场承接】：先接住上一章留下的问题/动作/情绪，再推进本章目标。不要重新介绍人物和世界。",
     "16. 如果【本章章纲】与【本卷卷纲】冲突，以本章章纲为准，但必须保持本卷目标不变；不要新增未登记的核心设定。",
     "17. 【必须兑现】是硬指标：每一条都要在正文里发生，不能只用一句总结带过。",
+    "18. 数值、物品归属/消耗、阶位、倒计时以【当前状态】为权威基线：变化必须在正文里写明原因（获得/消耗/转让/突破），不得无故改回旧值，也不得凭空多出或消失。",
     "",
     renderStageSkills("chapter"),
   ].join("\n");

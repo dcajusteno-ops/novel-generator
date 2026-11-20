@@ -1,6 +1,6 @@
 {
   "name": "novel-generator",
-  "version": "0.0.1.1",
+  "version": "0.0.2.1",
   "private": true,
   "type": "module",
   "scripts": {
@@ -8,6 +8,8 @@
     "build": "next build",
     "start": "next start -p 3210",
     "typecheck": "tsc --noEmit",
+    "test": "node --test tests/",
+    "backup": "node scripts/backup.mjs",
     "mcp": "node src/mcp/server.ts"
   },
   "dependencies": {

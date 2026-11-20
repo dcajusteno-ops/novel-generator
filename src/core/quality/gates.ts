@@ -89,6 +89,19 @@ export function evaluateGates(m: Metrics, ctx: GateContext): GateResult[] {
     expected: `不少于目标 ${targetWords} 字的 10%（约 ${floor} 字），上不封顶`,
   });
 
+  // 13 字数上限：整章重写/续写最容易膨胀，超过目标 135% 提醒、160% 判错
+  const softMax = Math.round(targetWords * 1.35);
+  const hardMax = Math.round(targetWords * 1.6);
+  results.push({
+    id: 13,
+    key: "wordCeiling",
+    name: "字数上限",
+    level: m.cjk > hardMax ? "error" : "warn",
+    status: m.cjk <= softMax ? "pass" : "fail",
+    value: `${m.cjk} 字`,
+    expected: `不超过目标 ${targetWords} 字的 135%（约 ${softMax} 字）；超过 160%（约 ${hardMax} 字）视为异常膨胀`,
+  });
+
   // 2 前 100 字进冲突
   const head = m.paragraphs.slice(0, 3).map((p) => p.text).join("").slice(0, 100);
   const headHits = CONFLICT_SIGNALS.filter((s) => head.includes(s));

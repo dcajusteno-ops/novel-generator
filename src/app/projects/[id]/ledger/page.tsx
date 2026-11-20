@@ -125,6 +125,7 @@ export default function LedgerPage() {
   const [toChapter, setToChapter] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [autoLedger, setAutoLedger] = useState(true);
   const following = useRef(false);
 
   const load = useCallback(
@@ -190,6 +191,9 @@ export default function LedgerPage() {
     void (async () => {
       try {
         await load(metric);
+        const autoRes = await fetch(`/api/projects/${id}/ledger/auto`, { cache: "no-store" });
+        const autoJson = (await autoRes.json()) as { ok: boolean; data?: { enabled: boolean } };
+        if (alive && autoJson.ok && autoJson.data) setAutoLedger(autoJson.data.enabled);
         const res = await fetch(`/api/projects/${id}/tasks`, { cache: "no-store" });
         const json = (await res.json()) as {
           ok: boolean;
@@ -245,6 +249,59 @@ export default function LedgerPage() {
       await follow(json.data.taskId);
     } catch (e) {
       setError((e as Error).message);
+      setRunning(false);
+      setProgress("");
+    }
+  }
+
+  async function rebuildStatesNow() {
+    const ok = window.confirm(
+      "重建全书状态卡？\n\n每章调用一次小模型（120 章约 30–60 分钟），只读正文、不改剧情；已是最新的章会自动跳过，可随时停止。",
+    );
+    if (!ok) return;
+    setError(null);
+    setNotice(null);
+    setRunning(true);
+    setProgress("已提交状态卡重建…");
+    try {
+      const res = await fetch(`/api/projects/${id}/state/rebuild`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const json = (await res.json()) as {
+        ok: boolean;
+        data?: { taskId?: string; running?: boolean };
+        error?: { message: string };
+      };
+      if (!json.ok || !json.data?.taskId) throw new Error(json.error?.message ?? "启动失败");
+      const taskId = json.data.taskId;
+      let finalMessage = "";
+      for (let i = 0; i < 3200; i++) {
+        const tRes = await fetch(`/api/projects/${id}/tasks`, { cache: "no-store" });
+        const tJson = (await tRes.json()) as {
+          ok: boolean;
+          data?: { active: TaskView[]; recent: TaskView[] };
+        };
+        if (!tJson.ok || !tJson.data) throw new Error("读取任务状态失败");
+        const task = [...tJson.data.active, ...tJson.data.recent].find((t) => t.id === taskId);
+        if (task) {
+          if (task.progress.message) {
+            const p = task.progress;
+            setProgress(p.done !== undefined && p.total ? `${p.message ?? ""}（${p.done}/${p.total}）` : (p.message ?? ""));
+          }
+          if (task.status !== "running" && task.status !== "queued") {
+            if (task.status === "failed") throw new Error(task.error?.message ?? "状态卡重建失败");
+            finalMessage = task.progress.message ?? "";
+            break;
+          }
+        }
+        await new Promise((r) => setTimeout(r, 1500));
+      }
+      setNotice(finalMessage || "状态卡重建完成");
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
       setRunning(false);
       setProgress("");
     }
@@ -343,6 +400,29 @@ export default function LedgerPage() {
                 <button className="btn-ghost text-2xs" onClick={startExtract} disabled={loading}>
                   {data?.stats.events ? "重新抽取" : "抽取台账"}
                 </button>
+                <button className="btn-ghost text-2xs" onClick={rebuildStatesNow} disabled={loading || running}>
+                  重建状态卡
+                </button>
+                <label className="flex items-center gap-1 text-2xs text-muted">
+                  <input
+                    type="checkbox"
+                    checked={autoLedger}
+                    onChange={async (e) => {
+                      const enabled = e.target.checked;
+                      setAutoLedger(enabled);
+                      try {
+                        await fetch(`/api/projects/${id}/ledger/auto`, {
+                          method: "PATCH",
+                          headers: { "content-type": "application/json" },
+                          body: JSON.stringify({ enabled }),
+                        });
+                      } catch {
+                        setAutoLedger(!enabled);
+                      }
+                    }}
+                  />
+                  写完自动抽台账
+                </label>
                 {data?.additive && mismatchCount > 0 && (
                   <button className="btn-primary text-2xs" onClick={apply}>
                     按台账修正（{mismatchCount}）

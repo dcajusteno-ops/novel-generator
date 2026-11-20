@@ -19,7 +19,12 @@ export interface JobProgress {
   /** 全书目标字数（0 表示未设置） */
   wordTarget?: number;
   /** 修复队列：逐条展示每个修复项的状态 */
-  fixQueue?: { index: number; label: string; status: "pending" | "running" | "done" | "failed"; note?: string }[];
+  fixQueue?: {
+    index: number;
+    label: string;
+    status: "pending" | "running" | "done" | "failed" | "skipped" | "needsRewrite";
+    note?: string;
+  }[];
   /** 正文末尾预览，随进度一起落库，跨路由/刷新也能接上 */
   liveText?: string;
 }

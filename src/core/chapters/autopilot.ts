@@ -2,6 +2,7 @@ import type { Db } from "../db/driver.ts";
 import { getProject } from "../db/repos/project.ts";
 import { writeChapter } from "./write.ts";
 import { summarizeChapter } from "./summary.ts";
+import { extractChapterState } from "../state/state.ts";
 import { generateChapterOutlines } from "../outline/chapters.ts";
 import { findNextChapter, ensureVolumeOutlines } from "./pipeline.ts";
 import { saveWritingGoal } from "../goals/store.ts";
@@ -58,6 +59,8 @@ export async function runAutopilot(
   const written: number[] = [];
   let outlines = 0;
   let chunkDone = 0;
+  let summaryFailed = 0;
+  let stateFailed = 0;
 
   const base = () => ({
     done: chunkDone,
@@ -136,14 +139,30 @@ export async function runAutopilot(
       },
       db,
     );
-    await summarizeChapter(projectId, next.idx, db).catch(() => null);
+    await summarizeChapter(projectId, next.idx, db)
+      .then((ok) => {
+        if (!ok) summaryFailed += 1;
+      })
+      .catch(() => {
+        summaryFailed += 1;
+      });
+    // 状态卡：写下一章前的硬事实基线，失败只计数不阻断
+    let stateOk = false;
+    for (let attempt = 0; attempt < 2 && !stateOk; attempt++) {
+      try {
+        stateOk = (await extractChapterState(projectId, next.idx, db, { signal: ctx.signal })) !== null;
+      } catch {
+        stateOk = false;
+      }
+    }
+    if (!stateOk) stateFailed += 1;
     written.push(next.idx);
     chunkDone += 1;
 
     ctx.setProgress({
       message: `第 ${next.idx} 章完成：${r.wordCount} 字（全书约 ${totalWords()} 字${
         targetWords > 0 ? ` / 目标 ${targetWords} 字` : ""
-      }）`,
+      }）${summaryFailed ? ` · 摘要失败 ${summaryFailed} 章` : ""}${stateFailed ? ` · 状态卡失败 ${stateFailed} 章` : ""}`,
       current: next.idx,
       chars: r.wordCount,
       ...base(),

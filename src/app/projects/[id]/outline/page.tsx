@@ -59,6 +59,44 @@ export default function OutlinePage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [issues, setIssues] = useState<{ level: string; message: string }[]>([]);
+  const [fsRows, setFsRows] = useState<
+    { key: string; status: string; due_chapter: number | null; payoff_chapter: number | null; note: string | null }[]
+  >([]);
+  const [fsBusy, setFsBusy] = useState("");
+
+  const loadForeshadows = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/projects/${id}/foreshadows`, { cache: "no-store" });
+      const json = (await res.json()) as {
+        ok: boolean;
+        data?: { foreshadows: { key: string; status: string; due_chapter: number | null; payoff_chapter: number | null; note: string | null }[] };
+      };
+      if (json.ok && json.data) setFsRows(json.data.foreshadows);
+    } catch {
+      /* 伏笔状态表不是主流程，失败不打断大纲页 */
+    }
+  }, [id]);
+
+  const markForeshadow = useCallback(
+    async (key: string, status: "paid_off" | "abandoned" | "planned") => {
+      setFsBusy(key);
+      try {
+        const res = await fetch(`/api/projects/${id}/foreshadows`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ key, status }),
+        });
+        const json = (await res.json()) as { ok: boolean; error?: { message?: string } };
+        if (!res.ok || !json.ok) throw new Error(json.error?.message ?? "更新失败");
+        await loadForeshadows();
+      } catch (e) {
+        setError((e as Error).message);
+      } finally {
+        setFsBusy("");
+      }
+    },
+    [id, loadForeshadows],
+  );
 
   const load = useCallback(async () => {
     const res = await fetch(`/api/projects/${id}/outline`, { cache: "no-store" });
@@ -77,7 +115,8 @@ export default function OutlinePage() {
 
   useEffect(() => {
     void load();
-  }, [load]);
+    void loadForeshadows();
+  }, [load, loadForeshadows]);
 
   async function generate() {
     if ((outline?.volumes.length ?? 0) > 0) {
@@ -117,6 +156,15 @@ export default function OutlinePage() {
     : null;
   const firstMissing = missing[0];
   const book = outline?.book;
+  const FS_LABEL: Record<string, string> = {
+    planned: "未埋",
+    planted: "已埋",
+    developing: "推进中",
+    due_soon: "临近回收",
+    paid_off: "已回收",
+    overdue: "已逾期",
+    abandoned: "已放弃",
+  };
 
   return (
     <main className="mx-auto max-w-5xl px-6 py-8">
@@ -446,6 +494,68 @@ export default function OutlinePage() {
               <p className="mt-2 text-2xs text-muted/50">
                 规则：同一时间未解不超过 3 条；小钩子 3 章内收，中钩子一卷内收。
               </p>
+            </section>
+          )}
+
+          {fsRows.length > 0 && (
+            <section className="card mb-4 p-4">
+              <h2 className="mb-1 text-xs font-medium text-muted">伏笔状态（登记表）</h2>
+              <p className="mb-2 text-2xs text-muted/50">
+                正文已回收但状态没更新时，全文检测会误报「到期未回收」。这里手动标记后，检测页的「重算本地检查」会重新计算。
+              </p>
+              <div className="space-y-1">
+                {fsRows.map((f) => (
+                  <div key={f.key} className="flex flex-wrap items-center gap-2 text-2xs">
+                    <span className="w-40 shrink-0 truncate text-ink">{f.key}</span>
+                    <span
+                      className={
+                        f.status === "paid_off"
+                          ? "text-ok"
+                          : f.status === "abandoned"
+                            ? "text-muted/60"
+                            : f.status === "overdue"
+                              ? "text-danger"
+                              : "text-warn"
+                      }
+                    >
+                      {FS_LABEL[f.status] ?? f.status}
+                    </span>
+                    <span className="text-muted/60">
+                      埋 第 {f.due_chapter ?? "?"} 章前
+                      {f.payoff_chapter ? ` · 收 第 ${f.payoff_chapter} 章` : ""}
+                    </span>
+                    <span className="ml-auto flex items-center gap-2">
+                      {f.status !== "paid_off" && (
+                        <button
+                          className="btn-ghost text-2xs"
+                          disabled={fsBusy === f.key}
+                          onClick={() => void markForeshadow(f.key, "paid_off")}
+                        >
+                          标为已回收
+                        </button>
+                      )}
+                      {f.status !== "abandoned" && (
+                        <button
+                          className="text-2xs text-muted hover:text-ink"
+                          disabled={fsBusy === f.key}
+                          onClick={() => void markForeshadow(f.key, "abandoned")}
+                        >
+                          放弃
+                        </button>
+                      )}
+                      {f.status !== "planned" && (
+                        <button
+                          className="text-2xs text-muted hover:text-ink"
+                          disabled={fsBusy === f.key}
+                          onClick={() => void markForeshadow(f.key, "planned")}
+                        >
+                          恢复未收
+                        </button>
+                      )}
+                    </span>
+                  </div>
+                ))}
+              </div>
             </section>
           )}
 

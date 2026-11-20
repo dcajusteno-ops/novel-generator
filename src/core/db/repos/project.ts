@@ -1,5 +1,6 @@
 import { ensureMigrated } from "../migrate.ts";
 import type { Db } from "./../driver.ts";
+import { tx } from "../tx.ts";
 import { now, ulid } from "../../util/id.ts";
 
 export interface ProjectRow {
@@ -80,5 +81,21 @@ export function patchProject(
 }
 
 export function deleteProject(id: string, db: Db = ensureMigrated()): void {
-  db.prepare(`DELETE FROM project WHERE id = ?`).run(id);
+  tx(db, () => {
+    // 关联的配置项与取消标记不能留在库里，否则同名/同 id 残留会干扰新任务
+    const tasks = db
+      .prepare(`SELECT id FROM generation_task WHERE project_id = ?`)
+      .all(id) as unknown as { id: string }[];
+    for (const key of [`audit_report:${id}`, `audit_ignored:${id}`, `writing_goal:${id}`]) {
+      db.prepare(`DELETE FROM app_config WHERE key = ?`).run(key);
+    }
+    for (const t of tasks) db.prepare(`DELETE FROM app_config WHERE key = ?`).run(`job_cancel:${t.id}`);
+    db.prepare(`DELETE FROM project WHERE id = ?`).run(id);
+    // 进程被杀会留下永远没有任务读取的孤儿取消标记，顺手清掉
+    db.prepare(
+      `DELETE FROM app_config
+        WHERE key LIKE 'job_cancel:%'
+          AND substr(key, 12) NOT IN (SELECT id FROM generation_task)`,
+    ).run();
+  });
 }
