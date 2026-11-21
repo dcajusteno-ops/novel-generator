@@ -208,12 +208,44 @@ export function groundState(content: string, value: z.infer<typeof extractSchema
   return { numbers, items, rank, location, timeLeft, threads, facts };
 }
 
+/** 物品名归一：把「转账记录U盘」对到登记的「U盘」，避免同一物品断成两件 */
+function canonicalItemNames(projectId: string, state: ChapterState, db: Db): ChapterState {
+  let keys: string[] = [];
+  try {
+    const rows = db
+      .prepare(`SELECT key FROM story_fact WHERE project_id = ? AND kind = 'item'`)
+      .all(projectId) as unknown as { key: string }[];
+    keys = rows.map((r) => r.key).filter((k) => k.length >= 2);
+  } catch {
+    return state;
+  }
+  if (!keys.length) return state;
+  const core = (name: string) => name.replace(/[（(][^）)]*[）)]/g, "").trim();
+  const resolve = (name: string): string => {
+    const c = core(name);
+    // 「记忆碎片·第一段」「第二段记忆碎片」是同一类物品的不同个体，不做归一
+    if (/第[一二三四五六七八九十\d]+[段件份张]|之[一二三四五六七八九十]|卷[一二三四五六七八九十\d]/.test(c)) return name;
+    let best: { key: string; len: number } | null = null;
+    for (const key of keys) {
+      if (c === key) return key;
+      if (c.includes(key) || key.includes(c)) {
+        if (!best || key.length > best.len) best = { key, len: key.length };
+      }
+    }
+    return best?.key ?? name;
+  };
+  return { ...state, items: state.items.map((it) => ({ ...it, name: resolve(it.name) })) };
+}
+
 /** 状态卡与事实落库（摘要合并场景复用） */
 export function persistState(projectId: string, chapterIdx: number, state: ChapterState, content: string, db: Db): boolean {
   const chapterId = db
     .prepare(`SELECT id FROM chapter WHERE project_id = ? AND chapter_idx = ?`)
     .get(projectId, chapterIdx) as unknown as { id: string } | undefined;
   if (!chapterId) return false;
+  // 物品名归一：模型常写「U盘（顾衍之账户流水）」「转账记录U盘」，先对到全书事实里的登记名，
+  // 否则同一条物品状态机在相邻章之间会断成两件东西，对账必然漏。
+  const canonical = canonicalItemNames(projectId, state, db);
   const textHash = hashText(content);
   const t = now();
   tx(db, () => {
@@ -222,7 +254,7 @@ export function persistState(projectId: string, chapterIdx: number, state: Chapt
        VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT(chapter_id) DO UPDATE SET
          state_json = excluded.state_json, text_hash = excluded.text_hash, created_at = excluded.created_at`,
-    ).run(chapterId.id, projectId, chapterIdx, JSON.stringify(state), textHash, t);
+    ).run(chapterId.id, projectId, chapterIdx, JSON.stringify(canonical), textHash, t);
     for (const f of state.facts) {
       db.prepare(
         `INSERT INTO chapter_fact (id, project_id, chapter_idx, kind, key, value_json, quote, created_at)

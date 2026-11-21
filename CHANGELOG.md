@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.0.6.1 - 2026-11-21
+
+### 事实账本对账
+
+- 新增 src/core/continuity/factAudit.ts：人物别名冲突（warn）、物品 destroyed/lost 后复得且无找回文案（error）、同一任务多章 done 且无重新开启（error）；id 为 act-<sha1>。
+- persistState 增加物品名归一（包含关系 + 个体编号豁免），减少「同一件东西写成两件」。
+- erifyContinuity 合并事实对账；新增 	ests/factAudit.test.ts（4 例），全套 52/52。
+- 实测：120 章老书 1 条真实物品复得；8 章样书 0 条（状态卡一致，剩余为叙事矛盾）。
+
 ## v0.0.6 - 2026-11-21
 
 ### 字数权威、开篇结算、事实登记、数值算术与成本合并

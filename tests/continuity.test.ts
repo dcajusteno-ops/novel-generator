@@ -82,9 +82,9 @@ test("规则层：负数、同章两个余额、倒计时倒走、物品毁后�
   assert.ok(issues.some((i) => /倒计时从第 4 章.*增加到第 5 章/.test(i.description)), "countdown increase");
   assert.ok(issues.some((i) => /玉佩/.test(i.description) && /碎|毁|失去/.test(i.description)), "item reuse");
   assert.ok(issues.some((i) => /阶位/.test(i.description)), "rank jump");
-  // 规则问题都带稳定 id 与证据
+  // 规则问题都带稳定 id 与证据（事实对账的问题 id 以 fact- 开头）
   for (const i of issues) {
-    assert.ok(i.id?.startsWith("rule-"));
+    assert.ok(i.id?.startsWith("rule-") || i.id?.startsWith("fact-"));
     assert.ok((i.evidence?.length ?? 0) > 0);
   }
 });

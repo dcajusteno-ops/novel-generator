@@ -4,6 +4,7 @@ import { ensureMigrated } from "../db/migrate.ts";
 import type { AuditIssue } from "../audit/audit.ts";
 import { collectBalancePoints, type BalancePoint } from "../audit/ledgerChain.ts";
 import { verifyArithmetic } from "./arithmetic.ts";
+import { auditFacts } from "./factAudit.ts";
 
 /**
  * L1：确定性事实层。
@@ -366,6 +367,13 @@ export function verifyContinuity(projectId: string, db: Db = ensureMigrated(), o
     out.push(...verifyArithmetic(projectId, db, { from, to }));
   } catch {
     /* 算术核对失败不影响其他规则 */
+  }
+
+  // 4) 事实账本：物品状态机 / 任务重复完成 / 人物别名冲突
+  try {
+    out.push(...auditFacts(projectId, db, { from, to }));
+  } catch {
+    /* 事实核对失败不影响其他规则 */
   }
 
   // 去重（同 key 只留一条）
