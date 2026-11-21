@@ -105,6 +105,9 @@ export default function ChaptersPage() {
   // 一键生成正文
   const [bodyCount, setBodyCount] = useState(3);
   const [bodyBusy, setBodyBusy] = useState(false);
+  const [settleBusy, setSettleBusy] = useState(false);
+  const [settleNotice, setSettleNotice] = useState<string | null>(null);
+  const [settlePending, setSettlePending] = useState(0);
   const [bodyIdx, setBodyIdx] = useState<number | null>(null);
   const [bodyChars, setBodyChars] = useState(0);
   const [bodyNotice, setBodyNotice] = useState<string | null>(null);
@@ -141,9 +144,20 @@ export default function ChaptersPage() {
     } else setError(json.error?.message ?? "加载失败");
   }, [id]);
 
+  const loadPending = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/projects/${id}/settle`, { cache: "no-store" });
+      const json = (await res.json()) as { ok: boolean; data?: { pending: unknown[] } };
+      if (json.ok) setSettlePending((json.data?.pending ?? []).length);
+    } catch {
+      /* 计数失败不影响主流程 */
+    }
+  }, [id]);
+
   useEffect(() => {
     void load();
-  }, [load]);
+    void loadPending();
+  }, [load, loadPending]);
 
   // 全书字数实时刷新（生成过程中每 5 秒更新）
   useEffect(() => {
@@ -359,6 +373,40 @@ export default function ChaptersPage() {
     setFrom(r.from);
     setTo(r.to);
     setNotice(`已自动匹配第 ${r.from}–${r.to} 章${r.volume ? `（第 ${r.volume.idx} 卷《${r.volume.title}》）` : ""}`);
+  }
+
+  async function settleUnresolved() {
+    if (settlePending <= 0) return;
+    const go = window.confirm(
+      `对 ${settlePending} 章「结算待处理」的正文重结算？\n每章最多 3 次模型调用；对不平会自动回滚并保持待处理。`,
+    );
+    if (!go) return;
+    setSettleBusy(true);
+    setSettleNotice(null);
+    setBodyError(null);
+    try {
+      const res = await fetch(`/api/projects/${id}/settle`, { method: "POST" });
+      const json = (await res.json()) as {
+        ok: boolean;
+        data?: { taskId: string | null; total?: number };
+        error?: { message: string };
+      };
+      if (!json.ok) throw new Error(json.error?.message ?? "启动结算失败");
+      if (!json.data?.taskId) {
+        setSettleNotice("没有需要结算的章");
+        await load();
+        return;
+      }
+      const final = await waitForTask(json.data.taskId, () => {});
+      if (final.status === "failed") throw new Error(final.error?.message ?? "结算失败");
+      setSettleNotice(final.status === "cancelled" ? "已停止结算" : (final.progress?.message ?? "结算完成"));
+      await load();
+      await loadPending();
+    } catch (e) {
+      setBodyError((e as Error).message);
+    } finally {
+      setSettleBusy(false);
+    }
   }
 
   async function generateBody() {
@@ -682,6 +730,16 @@ export default function ChaptersPage() {
               一键生成
             </button>
           )}
+          {settlePending > 0 && (
+            <button
+              className="btn-ghost text-2xs"
+              onClick={settleUnresolved}
+              disabled={settleBusy || bodyBusy || autoBusy || busy}
+              title="对未对平的章逐章重结算：抽状态卡 → 对账 → 必要时补写 → 复抽确认"
+            >
+              {settleBusy ? "结算中…" : `结算待处理（${settlePending}）`}
+            </button>
+          )}
         </div>
         {bodyError && (
           <div className="mt-2 rounded-lg border border-danger/40 bg-danger/10 px-3 py-1.5 text-2xs text-danger">
@@ -691,6 +749,11 @@ export default function ChaptersPage() {
         {bodyNotice && !bodyError && (
           <div className="mt-2 rounded-lg border border-ok/30 bg-ok/10 px-3 py-1.5 text-2xs text-ok">
             {bodyNotice}
+          </div>
+        )}
+        {settleNotice && !bodyError && (
+          <div className="mt-2 rounded-lg border border-ok/30 bg-ok/10 px-3 py-1.5 text-2xs text-ok">
+            {settleNotice}
           </div>
         )}
         {bodyLiveText && (

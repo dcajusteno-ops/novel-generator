@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.0.5.6 - 2026-11-21
+
+### 批量重结算未对平的章节
+
+- 新路由 `GET/POST/DELETE /api/projects/:id/settle`：GET 返回 `pending`（`chapter_settle.status='unresolved'` 且正文 >300 字）；POST 启动 `settle.batch` 后台任务逐章重跑 `settleChapter`；DELETE 取消。
+- 章纲页「一键生成正文」卡片新增「结算待处理（N）」：数量来自 `GET /settle`（覆盖没有章纲的开篇 1–3 章），点击确认后跑任务，完成消息「结算完成：对平 X 章、补平 Y 章、待处理 Z 章、跳过 W 章」，按钮与计数自动刷新。
+- 忙时保护：与 audit / audit.fix / autopilot / chapter / ledger.extract / state.rebuild / repair.all 互斥，返回 409。
+- 验证：种 2 章 unresolved → GET pending [2,3] → POST task → done「对平 2 章」→ pending 空；CDP 驱动真实页面点击按钮，验证按钮渲染、确认、任务、notice、计数清零；测试种子已清理。
+
 ## v0.0.5.5 - 2026-11-21
 
 ### 结算状态在列表与详情里可见

@@ -443,3 +443,24 @@ v0.0.5.3 的结算只在批量/自动任务的后台进度里出现，作者打�
 
 - `npx tsc --noEmit` 0 错；`node --test tests/` 34/34。
 - 临时给 demo 第 5 章种一条 unresolved 记录：`GET /outline/chapters` 返回 `settleStatus:"unresolved"`，列表徽标与章节页「待处理 + 展开全部 6 处」均渲染正确（截图）；随后删除种子记录，`chapter_settle` 回到 0 行。
+
+## 二十二、v0.0.5.6：批量重结算
+
+### 背景
+
+到 v0.0.5.5，结算欠账已经「看得见」，但只能进单章手动点。开篇 1–3 章还没有章纲、不在章纲列表里，欠账计数也会漏掉它们。
+
+### 实现
+
+- 新路由 `src/app/api/projects/[id]/settle/route.ts`：
+  - `GET` 返回 `pending`：`chapter_settle.status='unresolved'` 且 `chapter.word_count>300` 的章，带 `chapter_idx / note / updated_at / word_count`。
+  - `POST` 复用 `findRunningJob(id,"settle.batch")`；与审计、自动修复、自动巡航、写作、台账抽取、状态重建互斥（409）；`startJob` 逐章 `settleChapter`，进度含 message/current/done/total，汇总 `{total,clean,settled,unresolved,skipped}`，完成消息「结算完成：对平 X 章、补平 Y 章、待处理 Z 章、跳过 W 章」。
+  - `DELETE` 取消任务。
+- 章纲页：`settlePending` 由 `GET /settle` 独立加载（不再从章纲 items 派生），「一键生成正文」卡片内新增「结算待处理（N）」按钮；`settleUnresolved()` 确认后 POST、`waitForTask` 跟随，完成后 `load()` + `loadPending()` 刷新，notice 显示汇总。
+
+### 验证
+
+- 后端：种 demo ch2/ch3 unresolved → `GET /settle` 返回 `[2,3]` → `POST` 返回 taskId → 任务 done「对平 2 章、补平 0 章、待处理 0 章、跳过 0 章」→ pending 空。
+- 前端：CDP 驱动无头 Chrome 打开章纲页，断言按钮文本「结算待处理（2）」；覆盖 `window.confirm` 后点击，页面出现同一条完成消息、按钮消失、`GET /settle` pending=0；截图 `data/settle-batch-done.png`。
+- `npx tsc --noEmit` 0 错；测试种子已删除（`chapter_settle` 回到 0 行）。
+
