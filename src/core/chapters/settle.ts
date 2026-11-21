@@ -4,6 +4,7 @@ import { checkStateDrift } from "../outline/contract.ts";
 import { verifyContinuity } from "../continuity/verify.ts";
 import { extractChapterState, renderStateBlock } from "../state/state.ts";
 import { fixIssueBySentence } from "../audit/sentenceFix.ts";
+import { applyArithmeticRepair } from "../continuity/settleArithmetic.ts";
 import { restoreChapters } from "../audit/patch.ts";
 import type { AuditIssue } from "../audit/audit.ts";
 
@@ -227,13 +228,43 @@ export async function settleChapter(
   base.before = drift.map((d) => d.message);
   if (!drift.length) return finish({ ...base, status: "clean" });
 
+  // 先做确定性算术对平：余额 = 上章末余额 + 本章明确收支，能算就不问模型
+  let remaining = drift;
+  let arithApplied = 0;
+  const arith = applyArithmeticRepair(projectId, chapterIdx, db);
+  if (arith.result?.applied.length) {
+    arithApplied = arith.result.applied.length;
+    try {
+      const arithState = await extractChapterState(projectId, chapterIdx, db, { signal: ctx.signal, force: true });
+      if (arithState) {
+        remaining = collectSettleDrift(projectId, chapterIdx, db);
+        if (!remaining.length) {
+          markSettled(db, projectId, chapterIdx);
+          ctx.onProgress?.(`第 ${chapterIdx} 章算术对平：${arithApplied} 处`);
+          return finish({
+            ...base,
+            after: [],
+            status: "settled",
+            changed: true,
+            note: `算术对平 ${arithApplied} 处（余额 = 上章末 + 本章收支）`,
+          });
+        }
+        ctx.onProgress?.(
+          `第 ${chapterIdx} 章算术对平 ${arithApplied} 处，仍有 ${remaining.length} 处偏差，尝试定点补写…`,
+        );
+      }
+    } catch {
+      // 复抽失败就保留算术修复，继续走模型补写
+    }
+  }
+
   const issue: AuditIssue = {
     severity: "error",
     type: "章末结算",
     chapters: [chapterIdx],
-    description: drift.map((d) => d.message).join("；"),
+    description: remaining.map((d) => d.message).join("；"),
     suggestion: "把正文里与这些数值/状态相关的句子改成章纲契约值；只改相关句，不新增剧情。",
-    evidence: drift.flatMap((d) => d.evidence ?? []).slice(0, 4),
+    evidence: remaining.flatMap((d) => d.evidence ?? []).slice(0, 4),
     source: "manual",
     fingerprint: `settle-${chapterIdx}`,
   };
@@ -254,7 +285,14 @@ export async function settleChapter(
 
   if (!result || !result.applied.length) {
     markUnresolved(db, projectId, chapterIdx);
-    return finish({ ...base, status: "unresolved", note: note ?? "模型没有给出可用的句子级补丁" });
+    return finish({
+      ...base,
+      status: "unresolved",
+      changed: arithApplied > 0,
+      note: arithApplied
+        ? `算术已对平 ${arithApplied} 处，剩余偏差需人工或整章重写`
+        : (note ?? "模型没有给出可用的句子级补丁"),
+    });
   }
 
   // 用补丁后的正文重抽状态卡，再对一次账
@@ -284,12 +322,12 @@ export async function settleChapter(
     // 状态卡稍后重建即可
   }
   markUnresolved(db, projectId, chapterIdx);
-  const remaining = after.length ? after : drift.map((d) => d.message);
+  const leftover = after.length ? after : drift.map((d) => d.message);
   return finish({
     ...base,
-    after: remaining,
+    after: leftover,
     status: "unresolved",
-    changed: false,
-    note: `补写未能对平，已回滚：${remaining.slice(0, 2).join("；")}`,
+    changed: arithApplied > 0,
+    note: `补写未能对平，已回滚：${leftover.slice(0, 2).join("；")}`,
   });
 }

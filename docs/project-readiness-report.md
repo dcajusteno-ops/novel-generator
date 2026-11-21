@@ -692,6 +692,24 @@ v0.0.6 的 8 章样书完整检测约 9 次调用、17–22 条问题；其中�
 
 结论：字数控制与「超限必压缩」按预期生效（4–8 章从 1.37× 降到 1.05×，开篇 2.98×→1.10×）；检测条数从 22 降到 16，但同文本重跑仍有波动，不能把单次差当因果；代价是压缩本身多花约 12 次调用。剩余 3 章 unresolved 是待作者或「意见」功能定向修订的内容，不是工具没接上。
 
+## 三十、v0.0.6.8：结算算术对平
 
+### 做法
 
+- 新增 `src/core/continuity/settleArithmetic.ts`：
+  - `planArithmeticRepair`：同一指标、本章有明确 `transition`（「余额 A → B」）时，期望余额 = 上章末余额 + Σ(B − A)；产出需要修改的余额句。
+  - `applyArithmeticRepair`：走 `applyPatches` 写 repair 版本；短句（如「余额：0」）扩到所在整句/前后窗口，保证 find 唯一；不碰收支句、历史余额与 transition 起值。
+  - 负数保护：期望为负且指标不可为负时不动，欠债机制交给作者。
+- `settleChapter` 顺序改为「抽状态 → 对契约/规则 → 算术对平 → 复抽 → 句子级补写」；算术清零即 `settled`，不再花模型调用。
+- `verifyArithmetic` 补一条：同章 transition 终值与该章另一余额句不一致时报告（此前 transition 分支重设基线，矛盾被吞）。
 
+### 验证
+
+- 副本注入「余额：100 → 50」+「当前积分：30」：`settleChapter` → `settled`，`note = 算术对平 2 处`，版本 2，0 次补写调用；正文里 30 被改成 50。
+- 测试：`tests/settleArithmetic.test.ts` 4 例、`tests/arithmetic.test.ts` +1 例；`tsc` 0 错、`node --test tests/` 73/73。
+
+### 边界
+
+- 没有 transition 时不推断（可能是漏写的收支，程序不该猜）。
+- 同章历史余额（如「本月累计」）不在 transition 链上时不改；只改与 transition 终值冲突的当前余额句。
+- 算术对平只保证「数字算得上」，不保证剧情合理；叙事类偏差仍走句子补写/人工。

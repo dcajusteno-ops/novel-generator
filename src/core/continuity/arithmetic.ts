@@ -68,6 +68,21 @@ export function verifyArithmetic(projectId: string, db: Db, opts: { from?: numbe
         if (prev && Math.abs(prev.value - b.transition.from) > 1) {
           out.push(issueFor(projectId, metric, prev, { chapter: ch, value: b.transition.from, quote: b.transition.quote }, "transition"));
         }
+        // 同一章里既写了「A → B」又写了余额句 C，且 C 与 B 不符：以 transition 为准报出来
+        if (b.balance && Math.abs(b.balance.value - b.transition.to) > 1) {
+          const same = issueFor(
+            projectId,
+            metric,
+            { chapter: ch, value: b.transition.to, quote: b.transition.quote },
+            { chapter: ch, value: b.balance.value, quote: b.balance.quote },
+            "balance",
+            b.transition.to,
+            0,
+          );
+          same.description = `${metric}：第 ${ch} 章的收支写 ${fmt(b.transition.to)}，但同一章另有余额句写 ${fmt(b.balance.value)}，两者不一致。`;
+          same.suggestion = `把同一章的余额句改成 ${fmt(b.transition.to)}，或修正收支终值。`;
+          out.push(same);
+        }
         prev = { chapter: ch, value: b.transition.to, quote: b.transition.quote };
         continue;
       }

@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.0.6.8 - 2026-11-21
+
+### 结算算术对平
+
+- 新增 `src/core/continuity/settleArithmetic.ts`：
+  - `planArithmeticRepair(projectId, chapterIdx, db)`：只在同一指标、本章有明确 transition 时，按「上章末余额 + Σ(终值 − 起值)」推算期望余额，产出要改的余额句。
+  - `applyArithmeticRepair(...)`：走 `applyPatches` 写 repair 版本；find 不足 6 字或全文不唯一时扩到所在整句/前后窗口，仍不唯一则跳过。
+  - 期望为负且指标不可为负（积分/寿命/融合度/清醒度/意识稳定性/完整度/污染率）时不动。
+- `settleChapter` 流程改为：抽状态 → 对契约/规则 → **先尝试算术对平** → 复抽状态 → 若清零则 `settled`（不再调用模型）；仍有偏差才走句子级补写；补写失败只回滚补写，保留已验证的算术修复。
+- 规则补缺：`verifyArithmetic` 现在会报「同章 transition 终值与另一余额句不一致」，此前 transition 分支直接重设基线导致漏报。
+
+### 验证
+
+- 副本注入「余额：100 → 50」+「当前积分：30」：结算 `settled`，2 处算术对平、版本 +1、0 次补写调用；正式库未改。
+- 测试：`tests/settleArithmetic.test.ts` 4 例、`tests/arithmetic.test.ts` +1 例；`tsc` 0 错、`node --test tests/` 73/73。
+
 ## v0.0.6.7 - 2026-11-21
 
 ### 叙事性矛盾的生成端约束

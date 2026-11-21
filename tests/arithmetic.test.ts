@@ -56,6 +56,31 @@ test("过渡句起值接不上上一章也报", () => {
   assert.match(a!.description, /900/);
 });
 
+test("同章既有过渡句又有不符的余额句时报出来", () => {
+  const R = "PA3";
+  db.prepare(
+    `INSERT INTO project (id, title, status, phase, target_chapters, chapter_words, created_at, updated_at)
+     VALUES (?, '过渡与余额冲突', 'writing', 'body', 10, 1500, ?, ?)`,
+  ).run(R, now, now);
+  const rows: [number, string][] = [
+    [1, "当前积分：100。"],
+    [2, "系统结算，余额：100 → 50。面板显示，当前积分：30。"],
+  ];
+  let k = 0;
+  for (const [i, text] of rows) {
+    k += 1;
+    db.prepare(
+      `INSERT INTO chapter (id, project_id, chapter_idx, title, content, word_count, status, current_version, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 500, 'generated', 1, ?, ?)`,
+    ).run(`R${k}`, R, i, `第${i}章`, text, now, now);
+  }
+  const issues = verifyArithmetic(R, db, { from: 1, to: 2 });
+  const a = issues.find((i) => /同一章/.test(i.description));
+  assert.ok(a, JSON.stringify(issues));
+  assert.match(a!.description, /50/);
+  assert.match(a!.description, /30/);
+});
+
 test("收支与余额自洽的链不报", () => {
   const Q = "PA2";
   db.prepare(
