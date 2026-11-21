@@ -8,6 +8,7 @@ import { evaluateGates, judge, type GateResult } from "../quality/gates.ts";
 import { buildGateContext } from "../quality/context.ts";
 import { cleanChapterText } from "./write.ts";
 import { resolveChapterBudget } from "./budget.ts";
+import { pruneChapterVersions } from "./versions.ts";
 
 export interface ReviseOptions {
   /** 用户补充的修改要求 */
@@ -147,6 +148,11 @@ export async function reviseChapter(
     `INSERT INTO chapter_version (id, chapter_id, version, content, word_count, source, note, created_at)
      VALUES (?, ?, ?, ?, ?, 'repair', ?, ?)`,
   ).run(ulid(), row.id, version, cleaned, cjk, "按质量建议修改", t);
+  try {
+    pruneChapterVersions(projectId, chapterIdx, db);
+  } catch {
+    /* 版本清理失败不影响正文 */
+  }
 
   db.prepare(
     `INSERT INTO chapter_quality (id, project_id, chapter_id, version, metrics_json, gate_json, rubric_json, verdict, stage, created_at)

@@ -649,4 +649,31 @@ v0.0.6 的 8 章样书完整检测约 9 次调用、17–22 条问题；其中�
 - 作者仍可 `force` 继续；闸门只保证"不再静默"，不替作者判断剧情。
 - 若卷纲反复生成仍不平衡，需要作者在大纲页改卷纲或接受偏差——工具不自动篡改设定。
 
+## 二十九、v0.0.6.7：叙事性矛盾的生成端约束与工程欠账
+
+### 生成端自检
+
+- `chapterContext` 铁律第 21 条：输出前核对人名/称呼、已丢失物品、数字、任务结算、时间说法与倒计时。
+- 目的不是让模型"自证正确"，而是把最容易漂移的五类事实写进写作清单，减少结算与检测的返工。
+
+### 时间口径规则
+
+- 新增 `src/core/continuity/timeAudit.ts`：
+  - `parseTimeSkips`：「次日/第二天/翌日」=1 天；「N 天/日后」；「半个/一/两/三个时辰后」=0.5/1/2/3×7200 秒；「N 小时后」；「一炷香」1800 秒、「一盏茶」600 秒。
+  - 跨章比较：本章时间跳跃 vs 上一章末到本章末的倒计时实际消耗；没有上一章时用本章内首尾差。
+  - 阈值放得很宽：比值超过 3 倍或小于 1/3 才报 warn；命中「重置/刷新/重新计时」则跳过。
+- 接入 `verifyContinuity`，因此规则检测、写作后自检、结算都会带这条。
+
+### 工程欠账
+
+- `GET /api/projects/:id` → 项目 + `counts {chapters, written, words, needsReview, volumes}`；实测返回 `{chapters:8,written:8,words:17394,needsReview:4,volumes:1}`。
+- `GET /api/projects/:id/chapters?from&to` → 轻量章节清单；实测第 1–3 章返回 3 条（含 `settleStatus`）。
+- `pruneChapterVersions`：保留每章最近 40 个版本；在 `writeChapter`、`reviseChapter`、`trimChapterToBudget`、`applyPatches` 后调用。
+- 测试：`tests/timeAudit.test.ts` 3 例、`tests/versions.test.ts` 2 例；`tsc` 0 错、`node --test tests/` 68/68。
+
+### 仍未做
+
+- 动机冲突、信息越界（角色知道了不该知道的事）无法用规则判定；当前策略是写作期约束 + 人工意见（章节页「意见」页签）兜底，不再新增不稳定的 LLM 检测。
+
+
 

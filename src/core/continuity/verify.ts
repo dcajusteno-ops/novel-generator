@@ -5,6 +5,7 @@ import type { AuditIssue } from "../audit/audit.ts";
 import { collectBalancePoints, type BalancePoint } from "../audit/ledgerChain.ts";
 import { verifyArithmetic } from "./arithmetic.ts";
 import { auditFacts } from "./factAudit.ts";
+import { auditTimeSkips } from "./timeAudit.ts";
 
 /**
  * L1：确定性事实层。
@@ -374,6 +375,13 @@ export function verifyContinuity(projectId: string, db: Db = ensureMigrated(), o
     out.push(...auditFacts(projectId, db, { from, to }));
   } catch {
     /* 事实核对失败不影响其他规则 */
+  }
+
+  // 5) 时间说法 vs 倒计时（只报 warn）
+  try {
+    out.push(...auditTimeSkips(projectId, db, { from, to }));
+  } catch {
+    /* 时间核对失败不影响其他规则 */
   }
 
   // 去重（同 key 只留一条）

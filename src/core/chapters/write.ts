@@ -12,6 +12,7 @@ import { buildGateContext } from "../quality/context.ts";
 import { buildChapterContext } from "../context/chapterContext.ts";
 import { resolveChapterBudget } from "./budget.ts";
 import { trimChapterToBudget } from "./trim.ts";
+import { pruneChapterVersions } from "./versions.ts";
 import type { GateResult } from "../quality/gates.ts";
 
 export interface WriteOptions {
@@ -290,6 +291,11 @@ export async function writeChapter(opts: WriteOptions, db: Db = ensureMigrated()
     `INSERT INTO chapter_version (id, chapter_id, version, content, word_count, source, note, created_at)
      VALUES (?, ?, ?, ?, ?, 'gen', ?, ?)`,
   ).run(ulid(), row.id, version, cleaned, cjk, aborted ? "生成中断，保留部分内容" : null, t1);
+  try {
+    pruneChapterVersions(projectId, chapterIdx, db);
+  } catch {
+    /* 版本清理失败不影响正文 */
+  }
 
   // L3 写完即校验：规则层能判定的硬矛盾（负余额/同章两个余额/倒计时倒走）当场标 needs_review，
   // 不必等全书检测才发现；这是零模型成本的拦截。

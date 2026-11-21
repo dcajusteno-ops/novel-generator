@@ -10,6 +10,7 @@ import { evaluateGates, judge } from "../quality/gates.ts";
 import { buildGateContext } from "../quality/context.ts";
 import { type AuditIssue } from "./audit.ts";
 import { findAnchors, itemTimeline, numericIndex } from "./locate.ts";
+import { pruneChapterVersions } from "../chapters/versions.ts";
 
 /**
  * 定点修补：让模型只输出「原文片段 → 替换片段」，由程序校验后原地替换。
@@ -488,6 +489,11 @@ export function applyPatches(
         verdict.verdict,
         t,
       );
+      try {
+        pruneChapterVersions(projectId, chapterIdx, db);
+      } catch {
+        /* 版本清理失败不影响正文 */
+      }
     }
   });
 

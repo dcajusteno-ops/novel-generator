@@ -11,6 +11,7 @@ import { loadAuditEntities } from "../audit/audit.ts";
 import { tokenizeNumbers } from "../audit/numericEdit.ts";
 import { getContract, type BookContract } from "../outline/contract.ts";
 import { resolveChapterBudget, type ChapterBudget } from "./budget.ts";
+import { pruneChapterVersions } from "./versions.ts";
 
 /**
  * 超长章节的「按场景重写」压缩。
@@ -529,6 +530,11 @@ function saveTrimmed(
     `INSERT INTO chapter_version (id, chapter_id, version, content, word_count, source, note, created_at)
      VALUES (?, ?, ?, ?, ?, 'repair', ?, ?)`,
   ).run(ulid(), chapterId, version, text, cjk, note ?? `场景重写压缩：${before}→${cjk}（目标 ${budget.target}）`, t);
+  try {
+    pruneChapterVersions(projectId, chapterIdx, db);
+  } catch {
+    /* 版本清理失败不影响正文 */
+  }
   db.prepare(
     `INSERT INTO chapter_quality (id, project_id, chapter_id, version, metrics_json, gate_json, rubric_json, verdict, stage, created_at)
      VALUES (?, ?, ?, ?, ?, ?, NULL, ?, 'manual', ?)`,

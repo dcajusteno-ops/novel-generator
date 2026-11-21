@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.0.6.7 - 2026-11-21
+
+### 叙事性矛盾的生成端约束
+
+- `chapterContext` 铁律新增第 21 条「输出前自检」：人名/称呼、已丢失物品、数字、任务结算、时间说法与倒计时——把问题挡在生成端，不靠事后 LLM 检测。
+- 新增 `src/core/continuity/timeAudit.ts`：解析「次日 / 三日后 / 半个时辰后 / 一炷香 / 一盏茶 / 几小时」并换算秒数，跨章比较倒计时实际消耗；只在差值到 3 倍以上时报 warn（`type: "时间线"`），并接入 `verifyContinuity`（规则模式与写作后自检都会用）。
+- 说明：动机、信息越界这类冲突仍无法用规则判定；本版只保证「时间口径」和「已登记事实」不再静默漂移。
+
+### 工程欠账
+
+- `GET /api/projects/:id`：项目摘要 + `counts {chapters, written, words, needsReview, volumes}`（此前 405）。
+- `GET /api/projects/:id/chapters?from&to`：轻量章节清单（索引、字数、状态、版本、结算状态），不返回正文（此前 404）。
+- `pruneChapterVersions(projectId, chapterIdx, keep=40)`：每章只留最近 40 个版本；写入、修订、压缩、定点修复后触发，避免 `chapter_version` 无限增长。
+- 测试：新增 `tests/timeAudit.test.ts` 3 例、`tests/versions.test.ts` 2 例；`tsc` 0 错、`node --test tests/` 68/68。
+
 ## v0.0.6.6 - 2026-11-21
 
 ### 卷契约闸门（不再静默带着错误基线写章纲）
