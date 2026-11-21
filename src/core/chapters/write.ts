@@ -2,7 +2,7 @@ import type { Db } from "../db/driver.ts";
 import { ensureMigrated } from "../db/migrate.ts";
 import { now, ulid } from "../util/id.ts";
 import { requireLlm } from "../config/store.ts";
-import { chatStream, type ChatMessage } from "../llm/client.ts";
+import { chat, chatStream, type ChatMessage } from "../llm/client.ts";
 import { computeMetrics, countCjk } from "../quality/metrics.ts";
 import { evaluateGates, judge } from "../quality/gates.ts";
 import { verifyContinuity } from "../continuity/verify.ts";
@@ -196,6 +196,41 @@ export async function writeChapter(opts: WriteOptions, db: Db = ensureMigrated()
     }
     if (countCjk(cleanChapterText(add)) < 50) break;
     full = `${full}\n\n${add}`;
+  }
+
+  // 续写两轮仍明显不足，或最后一段没有收束标点（流式截断/模型半途停），再补一次结尾。
+  // 这一枪只补尾巴、不重写全文：把最近 1200 字给模型，让它接着写完并收束。
+  const preClean = cleanChapterText(full);
+  const tailClosed = /[。！？…”’」』）)\]】]$/.test(preClean.trim());
+  if (!aborted && (countCjk(preClean) < minAccept * 0.9 || !tailClosed)) {
+    try {
+      const r3 = await chat(
+        cfg,
+        {
+          messages: [
+            ...initialMessages,
+            { role: "assistant", content: preClean.slice(-1200) },
+            {
+              role: "user",
+              content:
+                "上面的正文在结尾处断了。请从断点接着写完本章的最后一部分（150–400 字），让情节落到一个明确的本章收束点，" +
+                "最后一句必须以句号或问号结束。不要重复已写内容，不要总结，不要写「本章完」，直接续写正文。",
+            },
+          ],
+          temperature: 0.7,
+          maxTokens: 1500,
+          timeoutMs: 300_000,
+          stage: `chapter.finish.${chapterIdx}`,
+          useWriterModel: opts.useWriterModel,
+          signal: opts.signal,
+          onUsage: logUsage,
+        },
+      );
+      const add = cleanChapterText(r3.text);
+      if (countCjk(add) >= 30) full = `${full}\n\n${add}`;
+    } catch {
+      /* 补尾失败保留原样，交给门禁与人工处理 */
+    }
   }
 
   const cleaned = cleanChapterText(full);

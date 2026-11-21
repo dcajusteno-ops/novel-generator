@@ -4,9 +4,11 @@ import { ensureMigrated } from "../db/migrate.ts";
 import { reviseChapter } from "../chapters/revise.ts";
 import { summarizeChapter } from "../chapters/summary.ts";
 import { requireLlm } from "../config/store.ts";
+import { chat } from "../llm/client.ts";
 import { callJson } from "../llm/callJson.ts";
 import { now, ulid } from "../util/id.ts";
 import { countCjk } from "../quality/metrics.ts";
+import { cleanChapterText } from "../chapters/write.ts";
 import { renderStateBlock } from "../state/state.ts";
 import { listFacts } from "../continuity/facts.ts";
 import {
@@ -69,12 +71,79 @@ const verifySchema = z.object({
 
 /** 能自动修的类型：模型审校 / 规则层发现、能落到原文、且已定位章节的矛盾；结构性问题保留给人工 */
 export function isFixable(issue: AuditIssue): boolean {
+  if (issue.type === "截断") return issue.chapters.length > 0;
   return (
     (issue.source === "llm" || issue.source === "rule" || issue.source === "manual") &&
     issue.chapters.length > 0 &&
     Array.isArray(issue.evidence) &&
     issue.evidence.length > 0
   );
+}
+
+const TAIL_CLOSED = /[。！？…”’」』）)\]】]$/;
+
+/**
+ * 截断章不是「矛盾」，不能靠替换句修复：让模型从断点续写最后一段并收束。
+ * 只追加、不改前文；写 chapter_version 可回滚。
+ */
+async function completeTruncatedChapter(
+  projectId: string,
+  issue: AuditIssue,
+  ctx: FixContext,
+  db: Db,
+): Promise<{ ok: boolean; note: string }> {
+  const idx = Math.max(...issue.chapters);
+  const row = db
+    .prepare(`SELECT id, content FROM chapter WHERE project_id = ? AND chapter_idx = ?`)
+    .get(projectId, idx) as unknown as { id: string; content: string } | undefined;
+  if (!row) return { ok: false, note: "章节不存在" };
+  if (TAIL_CLOSED.test(row.content.trim())) return { ok: true, note: "结尾已经完整，无需补写" };
+
+  const cfg = requireLlm(db);
+  let add = "";
+  try {
+    const r = await chat(cfg, {
+      messages: [
+        {
+          role: "system",
+          content:
+            "你是修稿编辑。用户会给你一章的结尾片段，它在半句话处断了。你只做一件事：从断点接着写完这一章的最后 150–400 字，" +
+            "让情节落到一个明确的本章收束点，最后一句必须以句号或问号结束。不要重复已写内容，不要总结，不要写章节标题或「本章完」。",
+        },
+        {
+          role: "user",
+          content: `【正文结尾】\n${row.content.slice(-1500)}\n\n请从断点继续写，直接输出续写正文。`,
+        },
+      ],
+      temperature: 0.6,
+      maxTokens: 1200,
+      timeoutMs: 120_000,
+      stage: `chapter.complete.${idx}`,
+      signal: ctx.signal,
+    });
+    add = cleanChapterText(r.text);
+  } catch (err) {
+    return { ok: false, note: `补写失败：${(err as Error).message.slice(0, 80)}` };
+  }
+
+  const next = `${row.content}\n\n${add}`;
+  if (countCjk(add) < 30) return { ok: false, note: `补写内容过短（${countCjk(add)} 字）` };
+  if (!TAIL_CLOSED.test(next.trim())) return { ok: false, note: "补写后结尾仍没有收束标点" };
+
+  const version =
+    ((db.prepare(`SELECT max(version) AS v FROM chapter_version WHERE chapter_id = ?`).get(row.id) as unknown as {
+      v: number | null;
+    })?.v ?? 0) + 1;
+  const wordCount = countCjk(next);
+  db.prepare(
+    `UPDATE chapter SET content = ?, word_count = ?, status = 'needs_review', current_version = ?, updated_at = ? WHERE id = ?`,
+  ).run(next, wordCount, version, now(), row.id);
+  db.prepare(
+    `INSERT INTO chapter_version (id, chapter_id, version, content, word_count, source, note, created_at)
+     VALUES (?, ?, ?, ?, ?, 'repair', '补完截断结尾', ?)`,
+  ).run(ulid(), row.id, version, next, wordCount, now());
+  await summarizeChapter(projectId, idx, db).catch(() => null);
+  return { ok: true, note: `补写 ${countCjk(add)} 字，结尾已收束（${wordCount} 字）` };
 }
 
 /** 复核模型：设置里可选一个与写作模型不同的模型，做独立验证（L3） */
@@ -446,6 +515,32 @@ export async function fixAuditIssues(
     if (ctx.signal.aborted) throw new Error("已停止");
     const qp = queuePos.get(index)!;
     const label = queue[qp].label;
+
+    // 截断章：不适用证据/替换逻辑，直接补完结尾
+    if (issue.type === "截断") {
+      publish(`正在补写截断章第 ${issue.chapters[0]} 章…`);
+      const r = await completeTruncatedChapter(projectId, issue, ctx, db);
+      if (r.ok) {
+        queue[qp].status = "done";
+        queue[qp].note = r.note;
+        done += 1;
+        issues = issues.filter((x) => (issue.id ? x.id !== issue.id : x !== issue));
+        fixed.push({
+          chapterIdx: Math.max(...issue.chapters),
+          beforeWordCount: 0,
+          wordCount: 0,
+          issueCount: 1,
+        });
+      } else {
+        queue[qp].status = "failed";
+        queue[qp].note = r.note;
+        failed += 1;
+      }
+      doneCount += 1;
+      publish(`${r.ok ? "已补完" : "补写失败"}：${label}${r.note ? `（${r.note}）` : ""}`);
+      saveAuditReport(projectId, finalizeReport(report, issues), db);
+      continue;
+    }
 
     // 之前的问题可能已经改动了同一章：原文变了就不再用过期证据去改
     if (!issueEvidenceStillValid(projectId, issue, db)) {

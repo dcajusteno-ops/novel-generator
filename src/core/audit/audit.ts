@@ -567,7 +567,25 @@ export function collectLocalIssues(
     }
   }
 
-  // 2. 正文没有对应章纲 / 章纲没有正文
+  // 2. 结尾没有收束标点的章（流式截断最常见，肉眼看字数不一定能发现）
+  const tailRows = db
+    .prepare(`SELECT chapter_idx, content FROM chapter WHERE project_id = ? AND chapter_idx BETWEEN ? AND ? AND word_count > 300`)
+    .all(projectId, from, to) as unknown as { chapter_idx: number; content: string }[];
+  const truncated = tailRows
+    .filter((r) => !/[。！？…”’」』）)\]】]$/.test(r.content.trim()))
+    .map((r) => r.chapter_idx);
+  if (truncated.length > 0) {
+    local.push({
+      severity: "error",
+      type: "截断",
+      chapters: truncated.slice(0, 8),
+      description: `第 ${truncated.slice(0, 8).join("、")}${truncated.length > 8 ? " 等" : ""} 章结尾没有收束标点，正文疑似在生成中途被截断`,
+      suggestion: "对这一章点「重新生成」或「整章重写」，把结尾补完整再检测",
+      source: "local",
+    });
+  }
+
+  // 3. 正文没有对应章纲 / 章纲没有正文
   const missingOutline = scope.filter((r) => !outlines.has(r.chapter_idx)).map((r) => r.chapter_idx);
   if (missingOutline.length > 0) {
     local.push({
