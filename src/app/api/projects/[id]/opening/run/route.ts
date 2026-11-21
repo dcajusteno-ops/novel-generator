@@ -1,5 +1,6 @@
 import { writeChapter } from "@/core/chapters/write";
 import { summarizeChapter } from "@/core/chapters/summary";
+import { extractChapterState } from "@/core/state/state";
 import { extractCanon } from "@/core/opening/extractCanon";
 import { getProject } from "@/core/db/repos/project";
 import { ensureMigrated } from "@/core/db/migrate";
@@ -39,6 +40,8 @@ export async function POST(req: Request, ctx: Ctx) {
     for (const idx of list) {
       const r = await writeChapter({ projectId: id, chapterIdx: idx });
       await summarizeChapter(id, idx).catch(() => null);
+      // 开篇三章也要有状态卡，否则第 4 章的【当前状态】是空的
+      await extractChapterState(id, idx, ensureMigrated()).catch(() => null);
       out.push(r);
     }
     let canon = null;
@@ -66,6 +69,7 @@ export async function POST(req: Request, ctx: Ctx) {
         gates: r.gates,
       });
       const s = await summarizeChapter(id, idx).catch(() => null);
+      await extractChapterState(id, idx, ensureMigrated()).catch(() => null);
       emit("chapter", { idx, phase: "done", chapterId: r.chapterId, summary: s?.l1 ?? null, wordCount: r.wordCount });
       done.push(idx);
     }
