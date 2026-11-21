@@ -5,6 +5,7 @@ import { requireLlm } from "../config/store.ts";
 import { chatStream, type ChatMessage } from "../llm/client.ts";
 import { computeMetrics, countCjk } from "../quality/metrics.ts";
 import { evaluateGates, judge } from "../quality/gates.ts";
+import { verifyContinuity } from "../continuity/verify.ts";
 import { buildGateContext } from "../quality/context.ts";
 import { buildChapterContext } from "../context/chapterContext.ts";
 import { policyOf, type CommercialIntensity } from "../skills/merge.ts";
@@ -211,7 +212,7 @@ export async function writeChapter(opts: WriteOptions, db: Db = ensureMigrated()
   const gateResults = evaluateGates(metrics, gateCtx);
   const verdict = judge(gateResults);
 
-  const status: WriteResult["status"] = aborted
+  let status: WriteResult["status"] = aborted
     ? "needs_review"
     : verdict.verdict === "fail"
       ? "needs_review"
@@ -239,6 +240,20 @@ export async function writeChapter(opts: WriteOptions, db: Db = ensureMigrated()
     `INSERT INTO chapter_version (id, chapter_id, version, content, word_count, source, note, created_at)
      VALUES (?, ?, ?, ?, ?, 'gen', ?, ?)`,
   ).run(ulid(), row.id, version, cleaned, cjk, aborted ? "生成中断，保留部分内容" : null, t1);
+
+  // L3 写完即校验：规则层能判定的硬矛盾（负余额/同章两个余额/倒计时倒走）当场标 needs_review，
+  // 不必等全书检测才发现；这是零模型成本的拦截。
+  let ruleErrors = 0;
+  try {
+    const rules = verifyContinuity(projectId, db, { from: chapterIdx, to: chapterIdx });
+    ruleErrors = rules.filter((r) => r.severity === "error").length;
+    if (ruleErrors > 0 && status === "generated") {
+      status = "needs_review";
+      db.prepare(`UPDATE chapter SET status = 'needs_review', updated_at = ? WHERE id = ?`).run(now(), row.id);
+    }
+  } catch {
+    /* 规则检查失败不影响正文落库 */
+  }
 
   db.prepare(
     `INSERT INTO chapter_quality (id, project_id, chapter_id, version, metrics_json, gate_json, rubric_json, verdict, stage, created_at)

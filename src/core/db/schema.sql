@@ -785,9 +785,25 @@ CREATE TABLE IF NOT EXISTS chapter_fact (
   UNIQUE(project_id, kind, key)
 ) STRICT;
 
+-- ---------------------------------------------------------------- 连续性事实
+-- 作者/裁决锁定的「真相」：某一章某个指标/物品的权威值。修复时优先按它传播。
+CREATE TABLE IF NOT EXISTS continuity_fact (
+  id          TEXT PRIMARY KEY,
+  project_id  TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+  kind        TEXT NOT NULL,
+  key         TEXT NOT NULL,
+  chapter_idx INTEGER NOT NULL,
+  value_json  TEXT NOT NULL,
+  quote       TEXT NOT NULL DEFAULT '',
+  note        TEXT NOT NULL DEFAULT '',
+  created_at  INTEGER NOT NULL,
+  UNIQUE(project_id, kind, key)
+) STRICT;
+
 -- ---------------------------------------------------------------- 索引
 CREATE INDEX IF NOT EXISTS idx_state_pid ON chapter_state(project_id, chapter_idx);
 CREATE INDEX IF NOT EXISTS idx_fact_pid ON chapter_fact(project_id, chapter_idx);
+CREATE INDEX IF NOT EXISTS idx_cfact_pid ON continuity_fact(project_id, kind);
 CREATE INDEX IF NOT EXISTS idx_setting_pid ON setting_entry(project_id, kind);
 CREATE INDEX IF NOT EXISTS idx_char_pid ON character(project_id, role);
 CREATE INDEX IF NOT EXISTS idx_oc_pid ON outline_chapter(project_id, chapter_idx);

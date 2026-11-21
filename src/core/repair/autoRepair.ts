@@ -1,9 +1,11 @@
 import type { JobProgress } from "../jobs/runner.ts";
 import type { Db } from "../db/driver.ts";
 import { ensureMigrated } from "../db/migrate.ts";
-import { runAudit, refreshLocalAuditIssues, getAuditReport, diffAuditIssues, type AuditReport } from "../audit/audit.ts";
+import { runAudit, refreshLocalAuditIssues, getAuditReport, diffAuditIssues, saveAuditReport, type AuditReport } from "../audit/audit.ts";
 import { fixAuditIssues, isFixable } from "../audit/fix.ts";
 import { rebuildStates } from "../state/state.ts";
+import { applyLockedFacts, getAdjudicated } from "../continuity/facts.ts";
+import { mergeRuleIssues, verifyContinuity } from "../continuity/verify.ts";
 
 /**
  * 全书自动修复：一条命令/一个按钮完成「状态卡 → 检测 → 逐条模型修复 → 复检」的闭环。
@@ -81,12 +83,26 @@ export async function autoRepair(
     ctx.setProgress({ message: `状态卡：新抽 ${state.extracted}，跳过 ${state.skipped}，失败 ${state.failed}` });
   }
 
-  // 2) 全书检测，拿到本轮问题清单
+  // 2) 已裁决事实先落库（L2）：同一冲突链不再每轮重新猜
+  const factsApplied = applyLockedFacts(projectId, db);
+  if (factsApplied.applied || factsApplied.rejected) {
+    ctx.setProgress({
+      done: 0,
+      total: 1,
+      message: `已锁定事实回写：应用 ${factsApplied.applied} 处、跳过 ${factsApplied.rejected} 处（${factsApplied.chapters.length} 章）`,
+    });
+  }
+
+  // 3) 全书检测 + 规则层扫描，合成一份问题清单（L1 + L4 事实键）
   ctx.setProgress({ done: 0, total: 1, message: "全书检测…" });
   await runAudit(projectId, { from, to }, ctx, db);
   refreshLocalAuditIssues(projectId, db);
-  const first = getAuditReport(projectId, db);
-  if (!first) throw new Error("检测没有产出报告");
+  const audited = getAuditReport(projectId, db);
+  if (!audited) throw new Error("检测没有产出报告");
+  const rules = verifyContinuity(projectId, db, { from, to });
+  const merged = mergeRuleIssues(audited, rules);
+  saveAuditReport(projectId, merged, db);
+  const first = getAuditReport(projectId, db)!;
   const before = { errors: first.summary.errors, warnings: first.summary.warnings };
 
   // 3) 逐批修复，直到连续两批没有任何进展
@@ -106,12 +122,14 @@ export async function autoRepair(
     const report = getAuditReport(projectId, db);
     if (!report) break;
     const ignored = ignoredSet(projectId, db);
+    const adjudicated = new Set(getAdjudicated(projectId, db));
     const candidates = report.issues
       .map((issue, i) => ({ issue, i }))
       .filter(
         ({ issue }) =>
           isFixable(issue) &&
           !ignored.has(issue.fingerprint ?? issue.id ?? "") &&
+          !adjudicated.has(issue.id ?? "") &&
           (attempts.get(keyOf(issue)) ?? 0) < 2,
       );
     if (!candidates.length) break;
@@ -141,11 +159,32 @@ export async function autoRepair(
     if (stalled >= 2) break;
   }
 
-  // 4) 终检：给出修复后的真实检测结果
+  // 5) 终检：模型检测 + 规则层复扫（L1 独立于模型，同一事实每轮 id 不变）
   ctx.setProgress({ done: 0, total: 1, message: "修复后终检…" });
   if (!ctx.signal.aborted) {
     await runAudit(projectId, { from, to }, ctx, db);
     refreshLocalAuditIssues(projectId, db);
+    const rep = getAuditReport(projectId, db);
+    if (rep) {
+      const finalRules = verifyContinuity(projectId, db, { from, to });
+      const mergedFinal = mergeRuleIssues(rep, finalRules);
+      // 已裁决（以某章为准）的问题算「有终态」，不再计入未处理
+      const adj = new Set(getAdjudicated(projectId, db));
+      const issues = mergedFinal.issues.filter((i) => !adj.has(i.id ?? ""));
+      saveAuditReport(
+        projectId,
+        {
+          ...mergedFinal,
+          issues,
+          summary: {
+            errors: issues.filter((i) => i.severity === "error").length,
+            warnings: issues.filter((i) => i.severity === "warn").length,
+            infos: issues.filter((i) => i.severity === "info").length,
+          },
+        },
+        db,
+      );
+    }
   }
   const finalReport = getAuditReport(projectId, db);
   const after = finalReport

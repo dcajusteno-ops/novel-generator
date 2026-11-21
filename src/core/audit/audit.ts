@@ -52,7 +52,7 @@ export interface AuditIssue {
   chapters: number[];
   description: string;
   suggestion?: string;
-  source: "local" | "llm";
+  source: "local" | "llm" | "rule";
   /** 每一章各一条正文原句，用来证明问题不是摘要转述或模型臆测 */
   evidence?: AuditEvidence[];
   /** 稳定指纹：类型 + 关键实体/数值，用于跨轮次匹配 */
@@ -173,13 +173,26 @@ export function saveAuditReport(projectId: string, report: AuditReport, db: Db):
   ).run(key(projectId), JSON.stringify(report), report.createdAt);
 }
 
-/** 同一问题跨轮次不变的身份：类型 + 章节 + 证据；找不到证据时退回指纹 */
+/**
+ * 同一问题跨轮次不变的身份（L4 事实键）。
+ *
+ * 旧版把证据原句也哈希进去：原文改一个字、模型换一句引文，就会变成一条「新问题」，
+ * 于是每轮检测都能刷出一百多条，永远修不完。现在身份只取
+ * 「类型 + 章节 + 描述里的数字」——措辞、引文、证据顺序都不再影响身份。
+ * 没有数字的问题退回指纹（类型 + 关键实体）。
+ */
 export function issueId(issue: AuditIssue): string {
-  const ev = (issue.evidence ?? [])
-    .map((e) => `${e.chapter}:${normEvidence(e.quote)}`)
-    .sort()
-    .join("|");
-  const base = `${issue.type}|${[...issue.chapters].sort((a, b) => a - b).join(",")}|${ev || issue.fingerprint || ""}`;
+  // 章节号已在 chapters 里；描述中的「第 N 章」只是措辞，不应影响事实键，
+  // 否则同一处矛盾换一种说法就会被当成新问题。
+  const text = `${issue.description} ${issue.suggestion ?? ""}`.replace(/第\s*\d+\s*[章卷]/g, " ");
+  const numbers = [...text.matchAll(/\d[\d,]*(?:\.\d+)?/g)]
+    .map((m) => m[0].replace(/[,，]/g, ""))
+    .filter((n) => n !== "")
+    .sort();
+  const chapters = [...issue.chapters].sort((a, b) => a - b).join(",");
+  const base = numbers.length
+    ? `${issue.type}|${chapters}|${numbers.join("+")}`
+    : `${issue.type}|${chapters}|${issue.fingerprint ?? ""}`;
   return createHash("sha1").update(base).digest("hex").slice(0, 16);
 }
 

@@ -1,5 +1,32 @@
 # Changelog
 
+## v0.0.4 — 2026-11-21
+
+### L1 确定性连续性层
+
+- 新增 `src/core/continuity/verify.ts`：负余额、同章双余额、倒计时倒走、物品毁后复得、阶位回退、地点瞬移六类规则检查；问题 `source: "rule"`、id 为 `rule-<事实键>`，同一条事实每轮 id 不变。
+- `writeChapter` 写完即跑单章规则检查：命中 error 直接把状态置 `needs_review`，不等全书检测。
+
+### L2 单一真相源（一次选边）
+
+- 新增 `continuity_fact` 表（schema v6）与 `src/core/continuity/facts.ts`：`lockFact` / `applyLockedFacts` / `getAdjudicated`。
+- 新增 `GET/POST/DELETE /api/projects/:id/continuity/facts`；检测页对数值/物品问题提供「以本章为准」，一次写入、回写正文、并标记该问题已裁决。
+- 修复提示新增【作者已锁定的事实】段，数值与物品以锁定值为最高优先级。
+
+### L3 独立复核
+
+- 设置页新增「复核模型」：`GET/PUT /api/config/verify`，`verifySingleIssue` 用另一模型复核（stage `audit.verify2.*`）。
+- `introducedHardConflict`：补丁把 积分/寿命/余额 改成负数时规则层直接回滚，不等复核模型。
+
+### L4 稳定事实键
+
+- `issueId` 改为「类型 + 章节 + 描述/建议数字」，去掉证据原文哈希；描述中的「第 N 章」不影响键。
+- `autoRepair` 终检会合并规则层问题、过滤已裁决问题，并按开跑清单统计 resolved/retained/newFound。
+
+### 测试
+
+- 新增 `tests/continuity.test.ts`（规则检测、事实键稳定性、锁定回写、合并去重），`npm test` 18/18 通过。
+
 ## v0.0.3 — 2026-11-21
 
 ### 新功能：一键全书自动修复

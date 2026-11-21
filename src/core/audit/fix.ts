@@ -8,6 +8,7 @@ import { callJson } from "../llm/callJson.ts";
 import { now, ulid } from "../util/id.ts";
 import { countCjk } from "../quality/metrics.ts";
 import { renderStateBlock } from "../state/state.ts";
+import { listFacts } from "../continuity/facts.ts";
 import {
   auditIssueOrder,
   auditIssueSchema,
@@ -66,14 +67,29 @@ const verifySchema = z.object({
   newIssues: z.array(auditIssueSchema).max(3).optional(),
 });
 
-/** 能自动修的类型：模型审校发现、能落到原文、且已定位章节的矛盾；结构性问题保留给人工 */
+/** 能自动修的类型：模型审校 / 规则层发现、能落到原文、且已定位章节的矛盾；结构性问题保留给人工 */
 export function isFixable(issue: AuditIssue): boolean {
   return (
-    issue.source === "llm" &&
+    (issue.source === "llm" || issue.source === "rule") &&
     issue.chapters.length > 0 &&
     Array.isArray(issue.evidence) &&
     issue.evidence.length > 0
   );
+}
+
+/** 复核模型：设置里可选一个与写作模型不同的模型，做独立验证（L3） */
+function verifyCfg(db: Db, cfg: ReturnType<typeof requireLlm>): { cfg: ReturnType<typeof requireLlm>; model?: string } {
+  try {
+    const row = db.prepare(`SELECT value_json FROM app_config WHERE key = 'verify_model'`).get() as
+      | { value_json?: string }
+      | undefined;
+    const raw = row?.value_json ? JSON.parse(row.value_json) : "";
+    const model = typeof raw === "string" ? raw.trim() : String((raw as { model?: string })?.model ?? "").trim();
+    if (!model || model === cfg.model) return { cfg };
+    return { cfg: { ...cfg, model, stageModels: {} }, model };
+  } catch {
+    return { cfg };
+  }
 }
 
 /**
@@ -185,12 +201,29 @@ function buildInstruction(issues: AuditIssue[], target: number, projectId: strin
       })()
     : "";
 
+  // 作者已锁定的事实（L2 一次选边）：数值/物品状态以它为准，修复不得再猜
+  let factText = "";
+  try {
+    const facts = listFacts(projectId, db).slice(0, 16);
+    if (facts.length) {
+      factText = facts
+        .map((f) => {
+          const v = typeof f.value === "string" ? f.value : JSON.stringify(f.value);
+          return `- ${f.kind === "number" ? "数值" : f.kind === "countdown" ? "倒计时" : f.kind === "item" ? "物品" : f.kind === "rank" ? "阶位" : "地点"}「${f.key}」= ${v}（以第 ${f.chapterIdx} 章为准）`;
+        })
+        .join("\n");
+    }
+  } catch {
+    /* 事实读取失败不影响修复 */
+  }
+
   return [
     "以下是全文检测发现的具体矛盾，必须在本章内修掉：",
     ...lines,
     relatedText ? `\n【相关章节原文（问题直接涉及）】\n${relatedText}` : "",
     historyText ? `\n【同类指标历史（自动检索，用于定基准）】\n${historyText}` : "",
     stateText ? `\n【当前状态基线（状态卡抽取，数值/物品以这里为准）】\n${stateText}` : "",
+    factText ? `\n【作者已锁定的事实（最高优先级，必须遵守）】\n${factText}` : "",
     "",
     "【修复需求（通用，适用于任何小说）】",
     "1. 先判断矛盾类型，再定基准：",
@@ -233,12 +266,14 @@ async function verifySingleIssue(
     .map((r) => `【第${r.chapter_idx}章正文节选】\n${chapterExcerpt(r.content, 900, 700)}`)
     .join("\n\n");
 
-  const cfg = requireLlm(db);
+  const baseCfg = requireLlm(db);
+  const { cfg, model: verifyModel } = verifyCfg(db, baseCfg);
+  const stage = verifyModel ? `audit.verify2.${target}` : `audit.verify.${target}`;
   try {
     const { value } = await callJson({
       cfg,
       schema: verifySchema,
-      stage: `audit.verify.${target}`,
+      stage,
       maxTokens: 1200,
       temperature: 0.1,
       timeoutMs: 120_000,
@@ -276,7 +311,7 @@ async function verifySingleIssue(
         db.prepare(
           `INSERT INTO llm_call_log (id, project_id, stage, model, kind, prompt_tokens, completion_tokens, latency_ms, ok, created_at)
            VALUES (?, ?, ?, ?, 'json', ?, ?, ?, 1, ?)`,
-        ).run(ulid(), projectId, `audit.verify.${target}`, u.model, u.promptTokens, u.completionTokens, u.latencyMs, now());
+        ).run(ulid(), projectId, stage, u.model, u.promptTokens, u.completionTokens, u.latencyMs, now());
       },
     });
 
@@ -305,6 +340,12 @@ interface QueueItem {
   label: string;
   status: FixStatus | "pending" | "running";
   note?: string;
+}
+
+/** 规则层兜底：数值类补丁不得把余额/积分写成负数 */
+function introducedHardConflict(res: ApplyPatchesResult): boolean {
+  const re = /(?:积分|余额|寿命|融合度|清醒度|意识稳定|完整度|污染率|修正值)[^。\n]{0,12}?-\d/;
+  return res.applied.some((p) => re.test(p.replace));
 }
 
 function replaceIssue(issues: AuditIssue[], target: AuditIssue, next: AuditIssue[]): AuditIssue[] {
@@ -510,6 +551,17 @@ export async function fixAuditIssues(
         needsRewrite += 1;
         doneCount += 1;
         publish(`定位失败，转人工：${label}`);
+        continue;
+      }
+
+      // L3 规则兜底：补丁把积分/余额改成了负数这类硬冲突，直接回滚，不等复检模型
+      if (introducedHardConflict(res)) {
+        restoreChapters(projectId, res, db);
+        queue[qp].status = "failed";
+        queue[qp].note = "补丁把数值改成了负数，已回滚";
+        failed += 1;
+        doneCount += 1;
+        publish(`已回滚：${label}`);
         continue;
       }
 

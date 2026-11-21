@@ -13,9 +13,10 @@ interface AuditIssue {
   chapters: number[];
   description: string;
   suggestion?: string;
-  source: "local" | "llm";
+  source: "local" | "llm" | "rule";
   evidence?: { chapter: number; quote: string }[];
   fingerprint?: string;
+  id?: string;
 }
 
 interface AuditDiff {
@@ -97,9 +98,30 @@ function fpOf(issue: { fingerprint?: string; id?: string }): string {
   return issue.fingerprint ?? issue.id ?? "";
 }
 
+/** 这条问题能不能「以某章为准」锁成事实：只有带数值证据的数值/倒计时类可以 */
+type AdjInfo =
+  | { kind: "number" | "countdown"; chapter: number; metric: string; pre: string }
+  | { kind: "item"; chapter: number; key: string; pre: string };
+
+function adjudicateInfo(issue: AuditIssue): AdjInfo | null {
+  const ev = issue.evidence?.[0];
+  if (!ev) return null;
+  const m = issue.description.match(/(积分|余额|寿命|融合度|倒计时|清醒度|意识稳定|完整度|污染率)/);
+  if (m) {
+    const metric = m[1] === "意识稳定" ? "意识稳定性" : m[1];
+    const pre = ev.quote.match(/\d{1,3}:\d{2}(?::\d{2})?|-?\d[\d,]*/)?.[0] ?? "";
+    return { kind: metric === "倒计时" ? "countdown" : "number", chapter: ev.chapter, metric, pre };
+  }
+  if (issue.type === "物品") {
+    const name = issue.description.match(/「([^」]{1,20})」/)?.[1];
+    if (name) return { kind: "item", chapter: ev.chapter, key: name, pre: "" };
+  }
+  return null;
+}
+
 function isFixable(issue: AuditIssue): boolean {
   return (
-    issue.source === "llm" &&
+    (issue.source === "llm" || issue.source === "rule") &&
     issue.chapters.length > 0 &&
     Array.isArray(issue.evidence) &&
     issue.evidence.length > 0
@@ -118,6 +140,7 @@ export default function AuditPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [fixQueue, setFixQueue] = useState<FixQueueItem[]>([]);
   const [ignored, setIgnored] = useState<string[]>([]);
+  const [adjudicated, setAdjudicated] = useState<string[]>([]);
   const [localBusy, setLocalBusy] = useState(false);
   const following = useRef(false);
 
@@ -132,6 +155,13 @@ export default function AuditPage() {
       if (ij.ok && ij.data) setIgnored(ij.data.fingerprints);
     } catch {
       /* 忽略名单读取失败不影响报告 */
+    }
+    try {
+      const fr = await fetch(`/api/projects/${id}/continuity/facts`, { cache: "no-store" });
+      const fj = (await fr.json()) as { ok: boolean; data?: { adjudicated: string[] } };
+      if (fj.ok && fj.data) setAdjudicated(fj.data.adjudicated ?? []);
+    } catch {
+      /* 裁决名单读取失败不影响报告 */
     }
     return report;
   }, [id]);
@@ -293,7 +323,10 @@ export default function AuditPage() {
         ? issues
         : report.issues
             .map((issue, i) => ({ issue, i }))
-            .filter(({ issue }) => isFixable(issue) && !ignored.includes(fpOf(issue)))
+            .filter(
+              ({ issue }) =>
+                isFixable(issue) && !ignored.includes(fpOf(issue)) && !adjudicated.includes(issue.id ?? ""),
+            )
             .map(({ i }) => i);
       setFixQueue(
         picked.map((i) => {
@@ -539,7 +572,7 @@ export default function AuditPage() {
             <div className="space-y-2">
               {report.issues
                 .map((issue, i) => ({ issue, i }))
-                .filter(({ issue }) => !ignored.includes(fpOf(issue)))
+                .filter(({ issue }) => !ignored.includes(fpOf(issue)) && !adjudicated.includes(issue.id ?? ""))
                 .map(({ issue, i }) => {
                 const meta = SEVERITY[issue.severity];
                 const fixable = isFixable(issue);
@@ -616,6 +649,87 @@ export default function AuditPage() {
                             已人工处理
                           </button>
                         )}
+                        {(() => {
+                          const info = adjudicateInfo(issue);
+                          if (!info) return null;
+                          return (
+                            <button
+                              className="rounded border border-primary/40 bg-transparent px-1.5 py-0.5 text-2xs text-primary hover:bg-primary/10"
+                              onClick={async () => {
+                                let kind: string;
+                                let keyName: string;
+                                let value: unknown;
+                                if (info.kind === "item") {
+                                  const raw = window.prompt(
+                                    `以第 ${info.chapter} 章为准，「${info.key}」的状态是？（held 持有 / lost 已失去 / used 已用掉 / destroyed 已毁）`,
+                                    "held",
+                                  );
+                                  if (raw == null) return;
+                                  const t = raw.trim();
+                                  if (!["held", "lost", "used", "destroyed"].includes(t)) {
+                                    window.alert("状态只能是 held / lost / used / destroyed");
+                                    return;
+                                  }
+                                  kind = "item";
+                                  keyName = info.key;
+                                  value = t;
+                                } else {
+                                  const raw = window.prompt(
+                                    `以第 ${info.chapter} 章为准，把「${info.metric}」锁定为多少？（倒计时用 mm:ss）`,
+                                    info.pre,
+                                  );
+                                  if (raw == null) return;
+                                  const t = raw.trim();
+                                  let num: number;
+                                  if (/^\d{1,3}:\d{2}(?::\d{2})?$/.test(t)) {
+                                    const p = t.split(":").map(Number);
+                                    num = p.length === 2 ? p[0] * 60 + p[1] : p[0] * 3600 + p[1] * 60 + p[2];
+                                  } else {
+                                    num = Number(t.replace(/[,，\s]/g, ""));
+                                  }
+                                  if (!Number.isFinite(num)) {
+                                    window.alert("数值不合法");
+                                    return;
+                                  }
+                                  kind = info.kind;
+                                  keyName = info.metric;
+                                  value = num;
+                                }
+                                const res = await fetch(`/api/projects/${id}/continuity/facts`, {
+                                  method: "POST",
+                                  headers: { "content-type": "application/json" },
+                                  body: JSON.stringify({
+                                    kind,
+                                    key: keyName,
+                                    chapterIdx: info.chapter,
+                                    value,
+                                    issueId: issue.id,
+                                    note: "审计页人工裁决",
+                                  }),
+                                });
+                                const json = (await res.json()) as {
+                                  ok?: boolean;
+                                  data?: { applied?: { applied: number; rejected: number } | null };
+                                  error?: { message?: string };
+                                };
+                                if (!res.ok || !json.ok) {
+                                  window.alert(json.error?.message ?? "锁定失败");
+                                  return;
+                                }
+                                if (issue.id) setAdjudicated((v) => (v.includes(issue.id!) ? v : [...v, issue.id!]));
+                                setNotice(
+                                  `已锁定：${keyName} 以第 ${info.chapter} 章为准` +
+                                    (json.data?.applied ? `（回写 ${json.data.applied.applied} 处）` : ""),
+                                );
+                                await loadReport();
+                              }}
+                              disabled={running}
+                              title="一次选边：把这一章的数值/物品状态定为全书事实，之后修复与终检都以它为准"
+                            >
+                              以本章为准
+                            </button>
+                          );
+                        })()}
                       </span>
                     </div>
                     <div className="mt-1.5 text-xs leading-relaxed text-ink/90">{issue.description}</div>

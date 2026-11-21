@@ -1052,6 +1052,7 @@ export default function SettingsPage() {
         </section>
 
         <BackupCard />
+        <VerifyModelCard />
       </div>
 
       <div className="mt-5">
@@ -1060,6 +1061,70 @@ export default function SettingsPage() {
         </Link>
       </div>
     </main>
+  );
+}
+
+function VerifyModelCard() {
+  const [model, setModel] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const res = await fetch("/api/config/verify", { cache: "no-store" });
+        const json = (await res.json()) as { ok: boolean; data?: { model: string } };
+        if (json.ok && json.data) setModel(json.data.model ?? "");
+      } catch {
+        /* 读取失败按未配置处理 */
+      }
+    })();
+  }, []);
+
+  async function save() {
+    setBusy(true);
+    setMsg(null);
+    setErr(null);
+    try {
+      const res = await fetch("/api/config/verify", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: model.trim() }),
+      });
+      const json = (await res.json()) as { ok: boolean; data?: { model: string }; error?: { message: string } };
+      if (!json.ok) throw new Error(json.error?.message ?? "保存失败");
+      setModel(json.data?.model ?? "");
+      setMsg(json.data?.model ? `已启用复核模型：${json.data.model}` : "已关闭复核模型（用同一模型复核）");
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="card mt-4 p-5">
+      <h2 className="text-xs font-medium text-muted">复核模型（可选）</h2>
+      <p className="mt-1 text-2xs leading-relaxed text-muted/70">
+        独立验证层：自动修复后用另一个模型判断矛盾是否真的解决，避免「同一个模型自己改、自己说好了」。
+        留空则沿用主线模型。模型名必须与当前平台可用；这里只改模型名，不换平台。
+      </p>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <input
+          className="input max-w-xs font-mono text-xs"
+          value={model}
+          onChange={(e) => setModel(e.target.value)}
+          placeholder="例如 deepseek-reasoner / kimi-k2"
+          spellCheck={false}
+        />
+        <button className="btn-ghost" onClick={() => void save()} disabled={busy}>
+          {busy ? "保存中…" : "保存"}
+        </button>
+        {msg && <span className="text-2xs text-ok">{msg}</span>}
+        {err && <span className="text-2xs text-danger">{err}</span>}
+      </div>
+    </section>
   );
 }
 
