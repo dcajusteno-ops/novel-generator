@@ -13,22 +13,25 @@ import { getContract, type BookContract } from "../outline/contract.ts";
 import { resolveChapterBudget, type ChapterBudget } from "./budget.ts";
 
 /**
- * 超长章节的「压缩编辑」。
+ * 超长章节的「按场景重写」压缩。
+ *
+ * 为什么不是「删减」：实测让模型整章删句子，每轮只肯删 2%–7%，
+ * 因为它倾向于保留自己的每一句。改成「按场景重写」——只给它一个场景、
+ * 一个明确的字数配额，它可以重新组织叙事，而不是逐句做减法。
  *
  * 关键原则：只压缩，不盲截。
- *  - 只超过 hardMax 才动手；1.2 倍以内一律不碰。
- *  - 由模型整章改写压缩，保留剧情顺序、数字、人名、物品状态与章末断章。
- *  - 程序校验：字数落回区间、原有数字一个不少、已出现专名一个不少、结尾有收束标点。
- *  - 两轮仍不合格：保留原文，交给门禁与人工，绝不切片。
+ *  - 只超过 hardMax 才动手。
+ *  - 场景内允许改写句式、合并描写；场景任务、关键动作、对话信息、数字、专名、章末断章必须保留。
+ *  - 程序校验：字数落回区间、原有数字至少各保留一次、已出现专名不丢、结尾有收束标点。
+ *  - 仍不合格：保留原文，交给门禁与人工，绝不切片。
  */
 
-const SYSTEM = [
-  "你是这本书的叙事编辑，不是重写作者。",
-  "任务：把超长章节改写为更紧凑的版本，剧情顺序、人物动作、对话信息、伏笔兑现与章末断章必须保持不变。",
-  "目标字数是硬指标：输出必须明显短于输入（至少短 20%）。只润色、长度几乎不变视为未完成任务。",
-  "做法：合并重复的环境描写、删掉重复心理与同义解释、把过场动作压成一句；整段删掉比逐句改更有效。",
-  "所有数字、人名、物品名及其状态必须原样保留；不得新增任何情节、设定或人物。",
-  "输出完整正文，不要标题、不要「第 X 章」、不要解释、不要总结、不要「本章完」。",
+const SCENE_SYSTEM = [
+  "你是这本书的改编编辑：把一个场景按配额重写为更短的正文，而不是逐句删减。",
+  "保留：场景目标、事件顺序、关键动作、对话里的信息与态度、所有数字、人名、物品名及其状态、场景结尾的钩子。",
+  "可以：合并重复的环境描写、压缩过场动作、删掉重复心理与同义解释、把解释性段落改写成动作或对话。",
+  "不可以：新增情节/设定/人物，改变本章结局，丢掉任何数字或专名。",
+  "输出只有正文：不要标题、不要「第 X 章」、不要解释、不要总结、不要「本章完」。",
 ].join("\n");
 
 export interface TrimOptions {
@@ -98,6 +101,262 @@ function contractNames(projectId: string, db: Db): string[] {
   return out;
 }
 
+/** 按空行/段落聚成 ~1100 字的场景块，保留顺序 */
+function splitScenes(text: string, size = 1100): string[] {
+  const paras = text.split(/\n+/).map((p) => p.trim()).filter(Boolean);
+  const scenes: string[] = [];
+  let cur: string[] = [];
+  let curSize = 0;
+  for (const p of paras) {
+    const n = countCjk(p);
+    // 单段就超长：自成一块，避免把整章塞进一个场景
+    if (n >= size * 1.6) {
+      if (cur.length) {
+        scenes.push(cur.join("\n\n"));
+        cur = [];
+        curSize = 0;
+      }
+      scenes.push(p);
+      continue;
+    }
+    cur.push(p);
+    curSize += n;
+    if (curSize >= size) {
+      scenes.push(cur.join("\n\n"));
+      cur = [];
+      curSize = 0;
+    }
+  }
+  if (cur.length) scenes.push(cur.join("\n\n"));
+  return scenes;
+}
+
+function hasClosedEnding(text: string): boolean {
+  return /[。！？…”’」』）)\]】～~—]$/.test(text.trim());
+}
+
+function bigrams(s: string): Set<string> {
+  const out = new Set<string>();
+  const t = s.replace(/\s+/g, "");
+  for (let i = 0; i < t.length - 1; i++) out.add(t.slice(i, i + 2));
+  return out;
+}
+
+function similar(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const short = a.length < b.length ? a : b;
+  const long = a.length < b.length ? b : a;
+  if (short.length >= 20 && long.includes(short) && short.length / long.length >= 0.7) return true;
+  const A = bigrams(a);
+  const B = bigrams(b);
+  if (!A.size || !B.size) return false;
+  let inter = 0;
+  for (const g of A) if (B.has(g)) inter++;
+  return inter / (A.size + B.size - inter) >= 0.78;
+}
+
+/**
+ * 保守删段：模型不肯压缩时的确定性兜底。
+ *
+ * 只删整段，且删完仍要保证「数字至少保留一次、专名仍出现、结尾收束、字数不低于下限」。
+ * 会优先删重复段落与纯描写；如果某段是某个数字/专名的唯一出处，就不删它。
+ * 绝不切句子、绝不截半段。
+ */
+export function pruneParagraphs(
+  text: string,
+  numbersBefore: Map<string, number>,
+  entities: string[],
+  minOk: number,
+  softMax: number,
+  hardMax: number,
+): { text: string; removed: number } | null {
+  const paras = text.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
+  if (paras.length < 6) return null;
+  const sizes = paras.map((p) => countCjk(p));
+  let total = sizes.reduce((a, b) => a + b, 0);
+
+  const last = paras.length - 1;
+  const protectedIdx = new Set<number>([0, last]);
+  if (last - 1 >= 0) protectedIdx.add(last - 1);
+  // 章末可能是环境描写，真正的「故事结尾」在它前面几段：一并保护，避免删掉钩子
+  for (let i = last; i >= Math.max(0, last - 4); i--) {
+    if (/[。！？…”’」』）)\]】]$/.test(paras[i]!)) {
+      protectedIdx.add(i);
+      break;
+    }
+  }
+
+  // 统计每个数字的全文出现次数、每个专名出现在多少段
+  const numOcc = new Map<string, number>();
+  const numInPara: Map<string, number>[] = [];
+  const entPara = new Map<string, number>();
+  const entInPara: Set<string>[] = [];
+  const numsOfPara = (p: string): Map<string, number> => {
+    const m = new Map<string, number>();
+    for (const t of tokenizeNumbers(p)) {
+      const k = String(t.value);
+      m.set(k, (m.get(k) ?? 0) + 1);
+      numOcc.set(k, (numOcc.get(k) ?? 0) + 1);
+    }
+    return m;
+  };
+  for (let i = 0; i < paras.length; i++) {
+    numInPara.push(numsOfPara(paras[i]!));
+    const hit = new Set<string>();
+    for (const e of entities) if (paras[i]!.includes(e)) hit.add(e);
+    for (const e of hit) entPara.set(e, (entPara.get(e) ?? 0) + 1);
+    entInPara.push(hit);
+  }
+
+  const candidates: number[] = [];
+  for (let i = 0; i < paras.length; i++) {
+    if (protectedIdx.has(i)) continue;
+    if (sizes[i]! < 25) continue;
+    if (/^(系统|【)/.test(paras[i]!)) continue;
+    if (/系统弹窗|结算|奖励/.test(paras[i]!)) continue;
+    candidates.push(i);
+  }
+
+  const uniqueFacts = (i: number): number => {
+    let n = 0;
+    for (const [k, c] of numInPara[i]!) if (numOcc.get(k) === c) n++;
+    for (const e of entInPara[i]!) if (entPara.get(e) === 1) n++;
+    return n;
+  };
+
+  // 重复段落优先（回忆/复述），其余按「独有事实少、篇幅大」排序
+  const dupes = new Set<number>();
+  for (const i of candidates) {
+    for (let j = 0; j < i; j++) {
+      if (!protectedIdx.has(j) && similar(paras[i]!, paras[j]!) && sizes[i]! <= sizes[j]! * 1.1) {
+        dupes.add(i);
+        break;
+      }
+    }
+  }
+  const ordered = [...candidates].sort((a, b) => {
+    const da = dupes.has(a) ? 0 : 1;
+    const db = dupes.has(b) ? 0 : 1;
+    if (da !== db) return da - db;
+    // 对话段最后才考虑：它通常承载信息与人物语气
+    const qa = /[「『“"]/.test(paras[a]!) ? 1 : 0;
+    const qb = /[「『“"]/.test(paras[b]!) ? 1 : 0;
+    if (qa !== qb) return qa - qb;
+    const ua = uniqueFacts(a);
+    const ub = uniqueFacts(b);
+    if (ua !== ub) return ua - ub;
+    return sizes[b]! - sizes[a]!;
+  });
+
+  const dropped = new Set<number>();
+  const canDrop = (i: number): boolean => uniqueFacts(i) === 0;
+  const drop = (i: number): void => {
+    dropped.add(i);
+    total -= sizes[i]!;
+    for (const [k, c] of numInPara[i]!) numOcc.set(k, (numOcc.get(k) ?? 0) - c);
+    for (const e of entInPara[i]!) entPara.set(e, (entPara.get(e) ?? 0) - 1);
+  };
+
+  // 目标先设 softMax；但删段是有代价的，最多动 25% 的段落、12 段。
+  // 只要降到 hardMax 以下（门禁 error 线）就停，剩下的交给门禁 warn 与人工判断。
+  const cap = Math.min(12, Math.max(2, Math.floor(paras.length * 0.25)));
+  for (const i of ordered) {
+    if (total <= softMax) break;
+    if (dropped.size >= cap) break;
+    if (total - sizes[i]! < minOk) continue;
+    if (!canDrop(i)) continue;
+    drop(i);
+  }
+  if (!dropped.size || total > hardMax || total < minOk) {
+    if (process.env.PRUNE_DEBUG) {
+      console.error("[prune]", { dropped: dropped.size, total, minOk, softMax, hardMax, cap, paras: paras.length, candidates: candidates.length });
+    }
+    return null;
+  }
+
+  const nextText = paras.filter((_, i) => !dropped.has(i)).join("\n\n");
+  const miss = missingNumbers(numbersBefore, numberCounts(nextText));
+  if (miss.length > 2) {
+    if (process.env.PRUNE_DEBUG) console.error("[prune] miss", miss);
+    return null;
+  }
+  const lost = entities.filter((n) => !nextText.includes(n));
+  if (lost.length) {
+    if (process.env.PRUNE_DEBUG) console.error("[prune] lost entities", lost, { dropped: [...dropped] });
+    return null;
+  }
+  if (!hasClosedEnding(nextText)) {
+    if (process.env.PRUNE_DEBUG) console.error("[prune] ending", nextText.slice(-40));
+    return null;
+  }
+  return { text: nextText, removed: dropped.size };
+}
+
+async function rewriteScene(
+  projectId: string,
+  chapterIdx: number,
+  scene: string,
+  want: number,
+  prevTail: string,
+  cfg: NonNullable<ReturnType<typeof requireLlm>>,
+  opts: TrimOptions,
+  db: Db,
+  pass: number,
+): Promise<string | null> {
+  const cur = countCjk(scene);
+  if (cur <= want * 1.05) return scene;
+  const maxWant = Math.max(want + 40, Math.round(want * 1.12));
+  const user = [
+    `这是第 ${chapterIdx} 章的一个场景，当前 ${cur} 字。请重写为约 ${want} 字（不得超过 ${maxWant} 字）。`,
+    `必须比当前至少短 ${Math.max(10, Math.round((1 - want / cur) * 100))}%，不要只改标点。`,
+    prevTail ? `【上一场景结尾，用于衔接（不要重复写）】\n${prevTail.slice(-160)}` : "",
+    "",
+    "硬性要求：",
+    "1. 保留场景内所有数字、人名、物品名与状态，一个都不能少。",
+    "2. 保留事件顺序、关键动作与对话信息；可以合并描写、删掉重复解释。",
+    "3. 不新增情节或设定；场景结尾的钩子保留。",
+    "4. 只输出改写后的正文。",
+    "",
+    "【场景原文】",
+    scene.slice(0, 12000),
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  try {
+    const res = await chat(cfg, {
+      messages: [
+        { role: "system", content: SCENE_SYSTEM },
+        { role: "user", content: user },
+      ],
+      temperature: 0.35,
+      maxTokens: 4096,
+      timeoutMs: 300_000,
+      stage: `chapter.trim.scene.${chapterIdx}`,
+      signal: opts.signal,
+      onUsage: (u) => {
+        db.prepare(
+          `INSERT INTO llm_call_log (id, project_id, stage, model, kind, prompt_tokens, completion_tokens, latency_ms, ok, created_at)
+           VALUES (?, ?, ?, ?, 'text', ?, ?, ?, 1, ?)`,
+        ).run(
+          ulid(),
+          projectId,
+          `chapter.trim.scene.${chapterIdx}`,
+          u.model,
+          u.promptTokens,
+          u.completionTokens,
+          u.latencyMs,
+          now(),
+        );
+      },
+    });
+    return cleanText(res.text);
+  } catch {
+    return null;
+  }
+}
+
 export async function trimChapterToBudget(
   projectId: string,
   chapterIdx: number,
@@ -125,187 +384,113 @@ export async function trimChapterToBudget(
     .filter((n) => n.length >= 2 && original.includes(n))
     .slice(0, 40);
 
-  let text = original;
-  let lastMiss: string[] = [];
-  let lastCjk = 0;
-  let lastClosed = true;
-  let lastLost: string[] = [];
-  let stalled = 0;
-  let usedPasses = 0;
-  for (let pass = 1; pass <= 5; pass++) {
-    usedPasses = pass;
-    if (opts.signal?.aborted) break;
-    const cur = countCjk(text);
-    // 单次让模型砍到目标的 95% 太激进（实测常只动 3%–5%）。
-    // 改为每轮要求「比当前短 22%」，逐步逼近目标，最后用区间校验。
-    const stepTarget = Math.max(Math.round(budget.target * 0.95), Math.round(cur * 0.78));
-    const user = [
-      `本章目标 ${budget.target} 字，当前 ${cur} 字，允许上限 ${budget.softMax} 字。`,
-      `请改写为更紧凑的版本，目标约 ${stepTarget} 字：必须比当前至少短 ${Math.round((1 - stepTarget / cur) * 100)}%。`,
-      "",
-      "硬性要求：",
-      "1. 保留主线事件顺序、关键动作与关键对话；次要过场、重复解释可以整段删掉。",
-      "2. 所有数字、人名、物品名与状态原样保留，不得新增情节或设定。",
-      "3. 不得改变本章结局与章末断章。",
-      "4. 输出完整正文，不要标题、不要解释。",
-      lastMiss.length ? `\n上一轮丢失了这些数字：${lastMiss.join("、")}，本轮必须保留。` : "",
-      lastCjk > budget.softMax ? `\n上一轮 ${lastCjk} 字仍超上限，本轮必须删够。` : "",
-      "",
-      "【原文】",
-      text.slice(0, 20000),
-    ]
-      .filter(Boolean)
-      .join("\n");
-    let next = "";
-    try {
-      const res = await chat(cfg, {
-        messages: [
-          { role: "system", content: SYSTEM },
-          { role: "user", content: user },
-        ],
-        temperature: 0.25,
-        maxTokens: 8192,
-        timeoutMs: 600_000,
-        stage: `chapter.trim.${chapterIdx}`,
-        signal: opts.signal,
-        onUsage: (u) => {
-          db.prepare(
-            `INSERT INTO llm_call_log (id, project_id, stage, model, kind, prompt_tokens, completion_tokens, latency_ms, ok, created_at)
-             VALUES (?, ?, ?, ?, 'text', ?, ?, ?, 1, ?)`,
-          ).run(ulid(), projectId, `chapter.trim.${chapterIdx}`, u.model, u.promptTokens, u.completionTokens, u.latencyMs, now());
-        },
-      });
-      next = cleanText(res.text);
-    } catch (e) {
-      return { trimmed: false, text: original, before, after: before, passes: pass - 1, reason: `压缩调用失败：${(e as Error).message}` };
-    }
+  const minOk = Math.round(budget.target * 0.88);
+  const targetTotal = Math.round(budget.target * 0.97);
+  let passes = 0;
 
-    const cjk = countCjk(next);
-    const miss = missingNumbers(numbersBefore, numberCounts(next));
-    const lostEntities = entities.filter((n) => !next.includes(n)).slice(0, 8);
-    const closed = /[。！？…”’」』）)\]】]$/.test(next.trim());
-    lastMiss = miss;
-    lastCjk = cjk;
-    lastClosed = closed;
-    lastLost = lostEntities;
+  const finish = (text: string): TrimOutcome | null => {
+    const cjk = countCjk(text);
+    const miss = missingNumbers(numbersBefore, numberCounts(text));
+    const lost = entities.filter((n) => !text.includes(n));
+    if (cjk < minOk || cjk > budget.softMax) return null;
+    if (miss.length > 2 || lost.length > 0) return null;
+    if (!hasClosedEnding(text)) return null;
+    const version =
+      opts.persist && row
+        ? saveTrimmed(projectId, chapterIdx, row.id, row.status, text, cjk, before, budget, opts.note, db)
+        : undefined;
+    return { trimmed: true, text, before, after: cjk, passes, version };
+  };
 
-    const okRange = cjk >= Math.round(budget.target * 0.88) && cjk <= budget.softMax;
-    // 允许极少量数字因中/阿拉伯写法互换或合并复述而「看起来丢失」；>2 个才判失败。
-    const okNumbers = miss.length <= 2;
-    if (okRange && okNumbers && lostEntities.length === 0 && closed) {
-      const version =
-        opts.persist && row ? saveTrimmed(projectId, chapterIdx, row.id, row.status, next, cjk, before, budget, opts.note, db) : undefined;
-      return { trimmed: true, text: next, before, after: cjk, passes: pass, version };
-    }
-    // 本轮不合格：只要确实变短了就带着它逼近目标；连续两轮不缩短则放弃，避免空烧调用
-    if (cjk < cur * 0.95) {
-      text = next;
-      stalled = 0;
-    } else {
-      stalled += 1;
-      if (stalled >= 2) break;
-    }
-    if (opts.signal?.aborted) break;
+  // 轮 1：按场景重写，配额按长度比例分配（先保证总量落在 target 附近）
+  const scenes = splitScenes(original);
+  const ratio = Math.min(0.8, Math.max(0.45, targetTotal / before));
+  const wants: number[] = [];
+  let allocated = 0;
+  for (const s of scenes) {
+    const n = countCjk(s);
+    const w = Math.max(120, Math.round(n * ratio));
+    wants.push(w);
+    allocated += w;
+  }
+  // 把配额微调到总量接近 targetTotal
+  if (allocated > 0 && Math.abs(allocated - targetTotal) / targetTotal > 0.08) {
+    const k = targetTotal / allocated;
+    for (let i = 0; i < wants.length; i++) wants[i] = Math.max(100, Math.round(wants[i]! * k));
   }
 
-  // 整章压缩实测经常只肯删 2%–6%（模型会保留几乎所有句子）。
-  // 退一步按段压：每段单独要求「改写为紧凑叙事、只留事件与关键对话」，段级模型更愿意删。
-  if (!opts.signal?.aborted && countCjk(text) > budget.softMax) {
-    const chunked = await chunkCompact(projectId, chapterIdx, text, budget, cfg, opts, db);
-    if (chunked) {
-      const cjk = countCjk(chunked);
-      const miss = missingNumbers(numbersBefore, numberCounts(chunked));
-      const lostEntities = entities.filter((n) => !chunked.includes(n));
-      const closed = /[。！？…”’」』）)\]】]$/.test(chunked.trim());
-      lastCjk = cjk;
-      lastMiss = miss;
-      lastLost = lostEntities.slice(0, 8);
-      lastClosed = closed;
-      if (cjk >= Math.round(budget.target * 0.88) && cjk <= budget.softMax && miss.length <= 2 && lostEntities.length === 0 && closed) {
-        const version =
-          opts.persist && row ? saveTrimmed(projectId, chapterIdx, row.id, row.status, chunked, cjk, before, budget, opts.note, db) : undefined;
-        return { trimmed: true, text: chunked, before, after: cjk, passes: usedPasses + 1, version };
-      }
+  const out: string[] = [];
+  for (let i = 0; i < scenes.length; i++) {
+    if (opts.signal?.aborted) break;
+    passes += 1;
+    const prevTail = i > 0 ? out[out.length - 1]!.slice(-160) : "";
+    const got = await rewriteScene(projectId, chapterIdx, scenes[i]!, wants[i]!, prevTail, cfg, opts, db, 1);
+    if (got == null) break;
+    // 场景改写没短下来：保留原场景，靠后续整章校验决定
+    out.push(countCjk(got) < countCjk(scenes[i]!) ? got : scenes[i]!);
+  }
+
+  if (out.length === scenes.length) {
+    const merged = out.join("\n\n");
+    const ok = finish(merged);
+    if (ok) return ok;
+  }
+
+  // 轮 2：如果还超上限，把合并稿再按场景压一轮，配额压到 softMax 以内
+  const pass1Text = out.length === scenes.length ? out.join("\n\n") : original;
+  if (!opts.signal?.aborted && countCjk(pass1Text) > budget.softMax) {
+    const curTotal = countCjk(pass1Text);
+    const r2 = Math.min(0.75, Math.max(0.4, (budget.target * 0.95) / curTotal));
+    const scenes2 = splitScenes(pass1Text, 900);
+    const wants2 = scenes2.map((s) => Math.max(80, Math.round(countCjk(s) * r2)));
+    const out2: string[] = [];
+    for (let i = 0; i < scenes2.length; i++) {
+      if (opts.signal?.aborted) break;
+      passes += 1;
+      const got = await rewriteScene(
+        projectId,
+        chapterIdx,
+        scenes2[i]!,
+        wants2[i]!,
+        i > 0 ? out2[out2.length - 1]!.slice(-160) : "",
+        cfg,
+        opts,
+        db,
+        2,
+      );
+      if (got == null) break;
+      out2.push(countCjk(got) < countCjk(scenes2[i]!) ? got : scenes2[i]!);
+    }
+    if (out2.length === scenes2.length) {
+      const ok = finish(out2.join("\n\n"));
+      if (ok) return ok;
     }
   }
 
-  const bits: string[] = [];
-  if (lastMiss.length) bits.push(`丢数字 ${lastMiss.join("、")}`);
-  if (lastLost.length) bits.push(`丢专名 ${lastLost.join("、")}`);
-  if (!lastClosed) bits.push("结尾未收束");
-  if (lastCjk) bits.push(`末轮 ${lastCjk} 字（目标区间 ${Math.round(budget.target * 0.88)}–${budget.softMax}）`);
+  // 轮 3：模型不达标时的确定性兜底——整段保守删除（无对话/无数字/无专名/非首末段）
+  const candidates = [pass1Text, original];
+  for (const base of candidates) {
+    if (opts.signal?.aborted) break;
+    const pruned = pruneParagraphs(base, numbersBefore, entities, minOk, budget.softMax, budget.hardMax);
+    if (!pruned) continue;
+    const cjk = countCjk(pruned.text);
+    if (opts.persist && row) {
+      const note = `程序保守删段：删除 ${pruned.removed} 段无对话/无数字/无专名的描写（${before}→${cjk}，可回滚）`;
+      const version = saveTrimmed(projectId, chapterIdx, row.id, row.status, pruned.text, cjk, before, budget, note, db);
+      return { trimmed: true, text: pruned.text, before, after: cjk, passes, version, reason: note };
+    }
+    return { trimmed: true, text: pruned.text, before, after: cjk, passes, reason: `程序保守删段 ${pruned.removed} 段` };
+  }
+
+  const lastCjk = countCjk(pass1Text);
   return {
     trimmed: false,
     text: original,
     before,
     after: before,
-    passes: usedPasses,
-    reason: bits.length ? `压缩未达标：${bits.join("；")}` : "压缩未达标：字数或完整性校验未通过",
+    passes,
+    reason: `场景重写未达标：末轮 ${lastCjk} 字（目标区间 ${minOk}–${budget.softMax}）；原文保留`,
   };
-}
-
-const COMPACT_SYSTEM = [
-  "你是叙事编辑。把给定段落改写为更紧凑的版本。",
-  "只保留事件推进、关键动作与关键对话；环境铺陈、比喻、重复心理、同义解释可以整段删掉。",
-  "所有数字、人名、物品名及其状态原样保留；不得新增情节或设定。",
-  "输出正文，不要标题、不要解释。",
-].join("\n");
-
-/** 段级紧凑改写：整章压缩不动时按 ~900 字分段，让模型逐段删 */
-async function chunkCompact(
-  projectId: string,
-  chapterIdx: number,
-  text: string,
-  budget: ChapterBudget,
-  cfg: NonNullable<ReturnType<typeof requireLlm>>,
-  opts: TrimOptions,
-  db: Db,
-): Promise<string | null> {
-  const paras = text.split(/\n+/).map((p) => p.trim()).filter(Boolean);
-  if (paras.length < 2) return null;
-  const chunks: string[] = [];
-  let cur: string[] = [];
-  let size = 0;
-  for (const p of paras) {
-    cur.push(p);
-    size += countCjk(p);
-    if (size >= 900) {
-      chunks.push(cur.join("\n"));
-      cur = [];
-      size = 0;
-    }
-  }
-  if (cur.length) chunks.push(cur.join("\n"));
-  const total = countCjk(text);
-  const ratio = Math.min(0.72, Math.max(0.5, (budget.target * 0.95) / total));
-  const out: string[] = [];
-  for (const c of chunks) {
-    if (opts.signal?.aborted) return null;
-    const want = Math.max(150, Math.round(countCjk(c) * ratio));
-    try {
-      const res = await chat(cfg, {
-        messages: [
-          { role: "system", content: COMPACT_SYSTEM },
-          { role: "user", content: `这段 ${countCjk(c)} 字，请改写为约 ${want} 字（不超过 ${Math.round(want * 1.15)} 字）。\n\n${c}` },
-        ],
-        temperature: 0.3,
-        maxTokens: 4096,
-        timeoutMs: 300_000,
-        stage: `chapter.trim.chunk.${chapterIdx}`,
-        signal: opts.signal,
-        onUsage: (u) => {
-          db.prepare(
-            `INSERT INTO llm_call_log (id, project_id, stage, model, kind, prompt_tokens, completion_tokens, latency_ms, ok, created_at)
-             VALUES (?, ?, ?, ?, 'text', ?, ?, ?, 1, ?)`,
-          ).run(ulid(), projectId, `chapter.trim.chunk.${chapterIdx}`, u.model, u.promptTokens, u.completionTokens, u.latencyMs, now());
-        },
-      });
-      out.push(cleanText(res.text));
-    } catch {
-      return null;
-    }
-  }
-  return out.join("\n\n");
 }
 
 function saveTrimmed(
@@ -343,10 +528,10 @@ function saveTrimmed(
   db.prepare(
     `INSERT INTO chapter_version (id, chapter_id, version, content, word_count, source, note, created_at)
      VALUES (?, ?, ?, ?, ?, 'repair', ?, ?)`,
-  ).run(ulid(), chapterId, version, text, cjk, note ?? `字数压缩：${before}→${cjk}（目标 ${budget.target}）`, t);
+  ).run(ulid(), chapterId, version, text, cjk, note ?? `场景重写压缩：${before}→${cjk}（目标 ${budget.target}）`, t);
   db.prepare(
     `INSERT INTO chapter_quality (id, project_id, chapter_id, version, metrics_json, gate_json, rubric_json, verdict, stage, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, NULL, ?, 'trim', ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, NULL, ?, 'manual', ?)`,
   ).run(
     ulid(),
     projectId,

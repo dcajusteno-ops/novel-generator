@@ -9,7 +9,8 @@ process.env.NOVEL_DB = dbFile;
 
 const { openDb } = await import("../src/core/db/driver.ts");
 const { migrate } = await import("../src/core/db/migrate.ts");
-const { groundAuditIssues, issueId, diffAuditIssues } = await import("../src/core/audit/audit.ts");
+const { groundAuditIssues, issueId, diffAuditIssues, dedupeAuditIssues, saveAuditReport, getAuditReport, comparableReport } =
+  await import("../src/core/audit/audit.ts");
 
 const db = openDb();
 migrate(db);
@@ -79,6 +80,36 @@ test("diff 优先按 id 配对：描述变了仍算 retained", () => {
   assert.equal(d.retained, 1);
   assert.equal(d.resolvedCount, 0);
   assert.equal(d.addedCount, 0);
+});
+
+test("dedupe 合并同一组数字的不同措辞（同类型、章节相交）", () => {
+  const a = issue({ description: "第一张积分 100，第二章变成 80，中间没有收支。", id: undefined });
+  const b = issue({ description: "数值对不上：100 到 80 的差额没有交代。", id: undefined });
+  const out = dedupeAuditIssues([a, b] as never);
+  assert.equal(out.length, 1);
+});
+
+test("saveAuditReport 写入 counts（沿续/新检出/已消失）", () => {
+  const report = {
+    createdAt: Date.now(),
+    range: { from: 1, to: 2 },
+    stats: { chapters: 2, words: 80, outlines: 2, summaries: 2 },
+    summary: { errors: 1, warnings: 0, infos: 0 },
+    issues: [issue({ id: "x1" })] as never,
+    diff: { resolvedCount: 2, addedCount: 1, retained: 1, resolved: [], added: [] },
+  } as never;
+  saveAuditReport(P, report as never, db);
+  const back = getAuditReport(P, db) as { counts?: { total: number; carried: number; newFound: number; resolved: number } };
+  assert.deepEqual(back.counts, { total: 1, carried: 1, newFound: 1, resolved: 2 });
+});
+
+test("跨模式不可比：完整报告与规则报告不做 diff", () => {
+  const full = { mode: undefined, issues: [] } as never;
+  const facts = { mode: "facts", issues: [] } as never;
+  assert.equal(comparableReport(full, "facts"), null);
+  assert.equal(comparableReport(facts, "full"), null);
+  assert.equal(comparableReport(facts, "facts"), facts);
+  assert.equal(comparableReport(full, "full"), full);
 });
 
 test.after(() => {

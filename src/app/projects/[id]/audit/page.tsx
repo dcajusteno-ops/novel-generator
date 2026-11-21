@@ -43,6 +43,7 @@ interface AuditReport {
   summary: { errors: number; warnings: number; infos: number };
   issues: AuditIssue[];
   diff?: AuditDiff | null;
+  counts?: { total: number; carried: number; newFound: number; resolved: number };
 }
 
 interface FixQueueItem {
@@ -567,6 +568,12 @@ export default function AuditPage() {
             <span className={`chip border ${SEVERITY.error.cls}`}>错误 {report.summary.errors}</span>
             <span className={`chip border ${SEVERITY.warn.cls}`}>警告 {report.summary.warnings}</span>
             <span className={`chip border ${SEVERITY.info.cls}`}>提示 {report.summary.infos}</span>
+            {report.counts && (
+              <span className="text-2xs text-muted/70">
+                本轮 {report.counts.total} 条：沿续 {report.counts.carried} · 新检出 {report.counts.newFound}
+                {report.counts.resolved > 0 ? ` · 上轮已消失 ${report.counts.resolved}` : ""}
+              </span>
+            )}
             {report.diff && (report.diff.resolvedCount > 0 || report.diff.addedCount > 0) && (
               <>
                 <span className="text-2xs text-ok">不再出现 {report.diff.resolvedCount}</span>

@@ -86,6 +86,8 @@ export interface AuditReport {
   issues: AuditIssue[];
   /** 与上一次报告相比的变化，用于解释「为什么这次问题变多了」 */
   diff?: AuditDiff | null;
+  /** 本轮计数口径：total=当前问题数，carried=上一轮沿续，newFound=本轮新检出，resolved=上一轮已消失 */
+  counts?: { total: number; carried: number; newFound: number; resolved: number };
   /** 最近 5 轮修复/检测的净变化，用于判断是否还在改善 */
   history?: AuditRound[];
 }
@@ -155,9 +157,20 @@ export function getAuditReport(projectId: string, db: Db = ensureMigrated()): Au
   }
 }
 
-export function saveAuditReport(projectId: string, report: AuditReport, db: Db): void {
-  report.issues = report.issues.map((i) => (i.id ? i : { ...i, id: issueId(i) }));
+/** 只有同一模式的报告才可比：完整检测与规则检测的清单口径不同，跨模式比较会产生假的「已消失」。 */
+export function comparableReport(prev: AuditReport | null, mode: "full" | "facts"): AuditReport | null {
+  if (!prev) return null;
+  return (prev.mode ?? "full") === mode ? prev : null;
+}
+
+export function saveAuditReport(projectId: string, report: AuditReport, db: Db): void {  report.issues = report.issues.map((i) => (i.id ? i : { ...i, id: issueId(i) }));
   if (report.diff) {
+    report.counts = {
+      total: report.issues.length,
+      carried: report.diff.retained,
+      newFound: report.diff.addedCount,
+      resolved: report.diff.resolvedCount,
+    };
     const last = report.history?.[report.history.length - 1];
     if (!last || last.at !== report.createdAt) {
       report.history = [
@@ -334,14 +347,23 @@ function factSignature(issue: AuditIssue): string | null {
 
 /** 合并重复问题：同一事实签名、同一条指纹、同一句原文证据，或描述高度相似 */
 export function dedupeAuditIssues(issues: AuditIssue[]): AuditIssue[] {
+  const numbersOf = (s: AuditIssue): string => {
+    const text = `${s.description} ${s.suggestion ?? ""}`.replace(/第\s*\d+\s*[章卷]/g, " ");
+    return [...new Set((text.match(/\d[\d,]*(?:\.\d+)?/g) ?? []).map((n) => n.replace(/[,，]/g, "")))]
+      .sort()
+      .join(",");
+  };
   const out: AuditIssue[] = [];
   for (const issue of issues) {
     const sig = factSignature(issue);
+    const nums = numbersOf(issue);
     const hit = out.find((o) => {
       const osig = factSignature(o);
       if (sig && osig && sig === osig) return true;
       if (o.type !== issue.type) return false;
       if (!o.chapters.some((n) => issue.chapters.includes(n))) return false;
+      // 同一组数字 + 同类型 + 章节相交：几乎一定是同一处矛盾换了说法
+      if (nums && nums === numbersOf(o)) return true;
       const fa = o.fingerprint ?? "";
       const fb = issue.fingerprint ?? "";
       if (fa && fb && fa === fb && strongFingerprint(fa)) return true;
@@ -800,7 +822,7 @@ export async function runAudit(
     const issues = dedupeAuditIssues(grounded.issues)
       .filter((i) => i.chapters.length > 0 || i.source === "local")
       .sort(auditIssueOrder);
-    const previous = opts.persist === false ? null : getAuditReport(projectId, db);
+    const previous = opts.persist === false ? null : comparableReport(getAuditReport(projectId, db), "facts");
     const report: AuditReport = {
       createdAt: now(),
       mode: "facts",
@@ -1023,7 +1045,7 @@ export async function runAudit(
     .filter((i) => i.chapters.length > 0 || i.source === "local")
     .sort(auditIssueOrder);
 
-  const previous = opts.persist === false ? null : getAuditReport(projectId, db);
+  const previous = opts.persist === false ? null : comparableReport(getAuditReport(projectId, db), "full");
 
   const report: AuditReport = {
     createdAt: now(),
