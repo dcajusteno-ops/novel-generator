@@ -119,6 +119,31 @@ export function verifyContinuity(projectId: string, db: Db = ensureMigrated(), o
   const chapters = rows.map((r) => r.chapter_idx);
   const out: AuditIssue[] = [];
 
+  // 负数是否已被「欠债机制」解释过：同章或此前 12 章里出现过透支/负债说明，
+  // 且中途没有结清；一旦建立，后续章节沿用负债状态不算硬伤。
+  const SETTLE_RE = /结清|还清|债务已清|债务解除|补足欠款/;
+  const debtCache = new Map<number, boolean>();
+  const explainedDebt = (ch: number): boolean => {
+    const cached = debtCache.get(ch);
+    if (cached != null) return cached;
+    let result = false;
+    for (let k = ch; k >= Math.max(1, ch - 12); k--) {
+      const body =
+        text.get(k) ??
+        ((db.prepare("SELECT content FROM chapter WHERE project_id = ? AND chapter_idx = ?").get(projectId, k) as
+          | { content?: string }
+          | undefined)?.content ?? "");
+      if (!body) continue;
+      if (DEBT_RE.test(body)) {
+        result = true;
+        break;
+      }
+      if (k < ch && SETTLE_RE.test(body)) break;
+    }
+    debtCache.set(ch, result);
+    return result;
+  };
+
   // 1) 数值/倒计时
   for (const metric of METRICS) {
     const points = collectBalancePoints(projectId, metric, db).filter((p) => p.chapter >= from && p.chapter <= to);
@@ -130,7 +155,7 @@ export function verifyContinuity(projectId: string, db: Db = ensureMigrated(), o
         if (p.kind === "delta") continue;
         const bad = p.values.filter((v) => v < 0);
         if (!bad.length) continue;
-        if (hasDebtExplanation(text.get(p.chapter) ?? "", p.quote)) continue;
+        if (explainedDebt(p.chapter)) continue;
         out.push(
           issue({
             kind: "number",
@@ -158,9 +183,9 @@ export function verifyContinuity(projectId: string, db: Db = ensureMigrated(), o
       const hasTransition = list.some((p) => p.kind === "transition");
       const vals = [...new Set(list.map((p) => (p.kind === "transition" ? p.values[p.values.length - 1] : p.values[0])).filter((v): v is number => v != null))];
       if (hasTransition || vals.length < 2) continue;
-      // 百分比类指标在一章里单调爬升/下降（融合度 5→20→42→68）是正常的成长描写，不算矛盾。
-      const orderedVals = orderedValues(list);
-      if (PERCENT_METRICS.includes(metric) && isMonotonic(orderedVals)) continue;
+      // 倒计时在同一章内自然递减；百分比类会随场景起伏（被抽干、被灌注、短暂回升），
+      // 同章「不一致」多数是正常叙事，只有余额类（积分/寿命）才算硬伤。
+      if (metric === "倒计时" || PERCENT_METRICS.includes(metric)) continue;
       const body = text.get(ch) ?? "";
       const ordered = [...list]
         .map((p) => ({ p, i: body.indexOf(p.quote) }))
