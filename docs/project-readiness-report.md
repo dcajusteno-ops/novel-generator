@@ -620,3 +620,33 @@ v0.0.6 的 8 章样书完整检测约 9 次调用、17–22 条问题；其中�
 - 新增 `tests/audit.test.ts` 3 例（同数字不同措辞合并；counts 落库；完整/规则模式之间不做 diff）。
 - `tsc` 0 错；`node --test tests/` 60/60。
 
+## 二十八、v0.0.6.6：卷契约闸门
+
+### 问题
+
+卷纲生成时若 `resourcePlan` 收支不平、阶位倒退，只把契约标成 `error`，章纲照常生成——错误基线会一路带到正文，检测阶段才发现"牛头不对马嘴"。
+
+### 方案
+
+- `contract.ts` 新增 `volumeContractBlockers(projectId, from, to, db)`：按章节区间查覆盖的卷，`outline_contract.status='error'` 时返回 `{volumeIdx, fromChapter, toChapter, errors}`。
+- `POST /api/projects/[id]/outline/chapters`：生成前检查；有 blocker 返回 409 `CONTRACT_UNBALANCED`，消息带每卷原因；body `{force:true}` 可跳过。
+- 章纲页 `generate()` 捕获该错误 → `window.confirm` 展示原因并建议回大纲页重生成该卷；确认后带 `force:true` 重试，取消则不启动任务。
+- 自动巡航 `runAutopilot`：`next.needsOutline` 时先查 blocker，命中则 `setProgress` 写明卷号并返回 `reason:"blocked"`。
+
+### 实测
+
+- 样书项目 `01M7Z3GMAGBESYNFKN03QK2YBF` 第 1 卷两处收支不平：`「积分」卷内收支不平：0 + 110 - 55 ≠ 95`、`「记忆碎片标价」卷内收支不平：10 + 0 - 20 ≠ 20`。
+- `POST /outline/chapters {from:4,to:8}` → 409，body 含 `blockers[0].errors` 两条。
+- 无头浏览器真实点击「生成这一段章纲」→ native confirm 弹出，消息带同样两条原因；选择取消后无任务启动、页面无"生成中"状态。
+
+### 测试
+
+- 新增 `tests/contract.test.ts` 3 例。
+- `tsc` 0 错；`node --test tests/` 63/63。
+
+### 边界
+
+- 作者仍可 `force` 继续；闸门只保证"不再静默"，不替作者判断剧情。
+- 若卷纲反复生成仍不平衡，需要作者在大纲页改卷纲或接受偏差——工具不自动篡改设定。
+
+

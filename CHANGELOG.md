@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.0.6.6 - 2026-11-21
+
+### 卷契约闸门（不再静默带着错误基线写章纲）
+
+- 新增 `volumeContractBlockers(projectId, from, to, db)`：按区间取覆盖的卷，若 `outline_contract.status = 'error'` 则返回卷号与具体错误（收支不平、阶位倒退等）。
+- `POST /outline/chapters` 在真正生成前检查：有错误时返回 409 `CONTRACT_UNBALANCED`，消息带每一卷的原因；body 传 `force: true` 可跳过（页面会先弹确认框，说明「建议先重新生成该卷」）。
+- 自动巡航 `runAutopilot` 遇到同样情况返回 `reason: "blocked"` 并写明卷号，不继续生成。
+- 实测：8 章样书第 1 卷两处收支不平 → 接口 409（含 `「积分」卷内收支不平…`）；无头浏览器真实点击「生成这一段章纲」弹出确认框，取消后任务未启动。
+- 新增 `tests/contract.test.ts` 3 例（覆盖区间拦截、区间外放行、契约恢复 ok 后放行）。
+- `tsc` 0 错；`node --test tests/` 63/63。
+
 ## v0.0.6.5 - 2026-11-21
 
 ### 压缩：按场景重写 + 确定性删段兜底

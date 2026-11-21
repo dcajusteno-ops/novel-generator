@@ -6,6 +6,7 @@ import { extractChapterState } from "../state/state.ts";
 import { settleChapter } from "./settle.ts";
 import { digestChapter } from "./digest.ts";
 import { generateChapterOutlines } from "../outline/chapters.ts";
+import { volumeContractBlockers } from "../outline/contract.ts";
 import { findNextChapter, ensureVolumeOutlines } from "./pipeline.ts";
 import { saveWritingGoal } from "../goals/store.ts";
 import type { JobProgress } from "../jobs/runner.ts";
@@ -93,6 +94,16 @@ export async function runAutopilot(
 
     if (next.needsOutline) {
       const to = Math.min(target, next.idx + 9);
+      const blockers = volumeContractBlockers(projectId, next.idx, to, db);
+      if (blockers.length) {
+        const n = blockers.reduce((acc, b) => acc + b.errors.length, 0);
+        const first = blockers[0];
+        ctx.setProgress({
+          message: `第 ${first.fromChapter}–${first.toChapter} 章所在卷的设定契约有 ${n} 处收支/阶位问题，自动巡航已暂停；请先在大纲页重新生成该卷卷纲，或手动生成章纲并确认继续。`,
+          ...base(),
+        });
+        return { written, outlines, words: totalWords(), reason: "blocked" };
+      }
       await ensureVolumeOutlines(
         db,
         projectId,

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { Db } from "../db/driver.ts";
 import { tx } from "../db/tx.ts";
+import { ensureMigrated } from "../db/migrate.ts";
 import { now, ulid } from "../util/id.ts";
 
 /**
@@ -452,6 +453,50 @@ export function persistContract(
   const run = () => saveContract(projectId, scope, refIdx, contract, errors, db);
   if (opts.tx) tx(db, run);
   else run();
+}
+
+export interface VolumeContractBlocker {
+  volumeIdx: number;
+  fromChapter: number;
+  toChapter: number;
+  errors: string[];
+}
+
+/**
+ * 生成章纲前的硬闸：本区间覆盖到的卷，如果契约校验没过（收支不平、阶位倒退等），
+ * 就让作者先回大纲页处理，避免带着错误基线一路写下去。
+ */
+export function volumeContractBlockers(
+  projectId: string,
+  from: number,
+  to: number,
+  db: Db = ensureMigrated(),
+): VolumeContractBlocker[] {
+  const vols = db
+    .prepare(
+      `SELECT idx, from_chapter, to_chapter FROM outline_volume
+       WHERE project_id = ? AND to_chapter >= ? AND from_chapter <= ? ORDER BY idx`,
+    )
+    .all(projectId, from, to) as { idx: number; from_chapter: number; to_chapter: number }[];
+  const out: VolumeContractBlocker[] = [];
+  for (const v of vols) {
+    const c = db
+      .prepare(
+        `SELECT status, errors_json FROM outline_contract WHERE project_id = ? AND scope = 'volume' AND ref_idx = ?`,
+      )
+      .get(projectId, v.idx) as { status: string; errors_json: string | null } | undefined;
+    if (!c || c.status !== "error") continue;
+    let errors: string[] = [];
+    try {
+      const parsed = c.errors_json ? (JSON.parse(c.errors_json) as unknown) : [];
+      if (Array.isArray(parsed)) errors = parsed.filter((e): e is string => typeof e === "string");
+    } catch {
+      errors = [];
+    }
+    if (!errors.length) errors = ["卷契约校验未通过"];
+    out.push({ volumeIdx: v.idx, fromChapter: v.from_chapter, toChapter: v.to_chapter, errors: errors.slice(0, 6) });
+  }
+  return out;
 }
 
 /**

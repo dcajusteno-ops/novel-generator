@@ -342,16 +342,30 @@ export default function ChaptersPage() {
     setError(null);
     setNotice("已提交章纲生成任务…");
     try {
-      const res = await fetch(`/api/projects/${id}/outline/chapters`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ from, to }),
-      });
-      const json = (await res.json()) as {
+      const post = async (force: boolean) =>
+        fetch(`/api/projects/${id}/outline/chapters`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ from, to, force }),
+        });
+      let res = await post(false);
+      let json = (await res.json()) as {
         ok: boolean;
         data?: { taskId?: string; generated?: number; state?: State };
-        error?: { message: string };
+        error?: { code: string; message: string };
       };
+      if (!json.ok && json.error?.code === "CONTRACT_UNBALANCED") {
+        const go = window.confirm(
+          `${json.error.message}\n\n仍要按当前契约生成章纲吗？（建议先去「大纲」页重新生成该卷卷纲，或确认后继续）`,
+        );
+        if (!go) {
+          setNotice(null);
+          setBusy(false);
+          return;
+        }
+        res = await post(true);
+        json = (await res.json()) as typeof json;
+      }
       if (!json.ok) throw new Error(json.error?.message ?? "生成失败");
       if (json.data?.taskId) {
         await followOutlineTask(json.data.taskId);
