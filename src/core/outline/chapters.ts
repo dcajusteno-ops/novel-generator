@@ -138,6 +138,7 @@ export interface ChapterOutlinesState {
     wordBudget: number;
     payoffType: string | null;
     wordCount: number;
+    settleStatus: string | null;
   }[];
 }
 
@@ -151,6 +152,7 @@ export function getChapterOutlines(projectId: string, db: Db = ensureMigrated())
               oc.hook_type, oc.hook_text, oc.must_hit_json, oc.scenes_json, oc.cast_json,
               oc.conflict, oc.info_gain, oc.continuity_anchor, oc.word_budget,
               COALESCE(c.word_count, 0) AS word_count,
+              cs.status AS settle_status,
               (SELECT cv.created_at
                  FROM chapter_version cv
                  JOIN chapter ch ON ch.id = cv.chapter_id
@@ -160,6 +162,7 @@ export function getChapterOutlines(projectId: string, db: Db = ensureMigrated())
                 ORDER BY cv.version DESC LIMIT 1) AS generated_at
          FROM outline_chapter oc
          LEFT JOIN chapter c ON c.project_id = oc.project_id AND c.chapter_idx = oc.chapter_idx
+         LEFT JOIN chapter_settle cs ON cs.project_id = oc.project_id AND cs.chapter_idx = oc.chapter_idx
         WHERE oc.project_id = ?
         ORDER BY oc.chapter_idx`,
     )
@@ -179,6 +182,7 @@ export function getChapterOutlines(projectId: string, db: Db = ensureMigrated())
     continuity_anchor: string | null;
     word_budget: number;
     word_count: number;
+    settle_status: string | null;
     generated_at: number | null;
   }[];
 
@@ -239,6 +243,7 @@ export function getChapterOutlines(projectId: string, db: Db = ensureMigrated())
         wordBudget: r.word_budget,
         payoffType,
         wordCount: r.word_count,
+        settleStatus: r.settle_status,
       };
     }),
   };

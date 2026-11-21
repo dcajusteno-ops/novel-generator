@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.0.5.5 - 2026-11-21
+
+### 结算状态在列表与详情里可见
+
+- `src/core/outline/chapters.ts`：`getChapterOutlines` 左连 `chapter_settle`，每个 item 新增 `settleStatus`；章纲列表页对 `unresolved` 显示「结算待处理」徽标。
+- 章节页结算卡片：偏差超过 4 条时提供「展开全部 N 处 / 收起」，替代原来的「还有 N 处…」。
+- 验证：tsc 0 错、测试 34/34；截图确认列表徽标与展开链接渲染（临时种子数据已清理）。
+
 ## v0.0.5.4 - 2026-11-21
 
 ### 章末结算可见 + 手动结算

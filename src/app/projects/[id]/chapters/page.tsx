@@ -23,6 +23,7 @@ interface Item {
   wordBudget: number;
   payoffType: string | null;
   wordCount: number;
+  settleStatus: string | null;
 }
 interface State {
   total: number;
@@ -873,6 +874,11 @@ export default function ChaptersPage() {
                             {c.goal || "（空）"}
                           </button>
                           {c.hasPayoff && <span className="chip shrink-0 border-ok/30 text-ok">爽</span>}
+                          {c.settleStatus === "unresolved" && (
+                            <span className="chip shrink-0 border-warn/40 text-warn" title="章末结算未对平，打开章节可查看与重试">
+                              结算待处理
+                            </span>
+                          )}
                           {c.hookType && <span className="chip shrink-0 text-2xs">{c.hookType}</span>}
                           <span
                             className={`w-14 shrink-0 text-2xs ${

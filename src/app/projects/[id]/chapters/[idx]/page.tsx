@@ -139,6 +139,7 @@ export default function ChapterEditor() {
   const [ctxError, setCtxError] = useState<string | null>(null);
   const [rechecking, setRechecking] = useState(false);
   const [settling, setSettling] = useState(false);
+  const [settleOpenAll, setSettleOpenAll] = useState(false);
   const [notes, setNotes] = useState<ReviewNoteView[]>([]);
   const [notesBusy, setNotesBusy] = useState(false);
   const [noteInput, setNoteInput] = useState("");
@@ -615,13 +616,18 @@ export default function ChapterEditor() {
                 {data?.settle ? (
                   <div className="mt-2 space-y-1">
                     {data.settle.note && <div className="text-2xs text-muted/70">{data.settle.note}</div>}
-                    {data.settle.drift.slice(0, 4).map((d, i) => (
+                    {(settleOpenAll ? data.settle.drift : data.settle.drift.slice(0, 4)).map((d, i) => (
                       <div key={i} className="text-2xs leading-5 text-warn/80">
                         · {d}
                       </div>
                     ))}
                     {data.settle.drift.length > 4 && (
-                      <div className="text-2xs text-muted/50">还有 {data.settle.drift.length - 4} 处…</div>
+                      <button
+                        className="text-2xs text-primary hover:underline"
+                        onClick={() => setSettleOpenAll((v) => !v)}
+                      >
+                        {settleOpenAll ? "收起" : `展开全部 ${data.settle.drift.length} 处`}
+                      </button>
                     )}
                     <div className="text-2xs text-muted/40">上次结算 {formatTime(data.settle.updatedAt)}</div>
                   </div>

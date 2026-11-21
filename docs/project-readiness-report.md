@@ -430,3 +430,16 @@ v0.0.5.3 的结算只在批量/自动任务的后台进度里出现，作者打�
 - 结算卡是「最近一次」结果，不是实时断言；要看当前实时偏差用 GET settle。
 - 单章手动结算最多 3 次模型调用（抽状态 + 补写 + 复抽），失败即回滚并置待处理。
 - 状态为 skipped 表示状态卡不可用（未配置模型/正文太短），不代表正文有问题。
+
+## 二十一、v0.0.5.5：结算欠账在列表可见
+
+### 实现
+
+- `getChapterOutlines` 左连 `chapter_settle`，章纲 item 新增 `settleStatus`。
+- 章纲列表对 `unresolved` 章显示「结算待处理」徽标（warn 色，title 提示进章节页查看/重试）。
+- 章节页结算卡片的偏差列表支持「展开全部 N 处 / 收起」。
+
+### 验证
+
+- `npx tsc --noEmit` 0 错；`node --test tests/` 34/34。
+- 临时给 demo 第 5 章种一条 unresolved 记录：`GET /outline/chapters` 返回 `settleStatus:"unresolved"`，列表徽标与章节页「待处理 + 展开全部 6 处」均渲染正确（截图）；随后删除种子记录，`chapter_settle` 回到 0 行。
