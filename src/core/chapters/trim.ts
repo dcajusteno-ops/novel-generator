@@ -67,7 +67,11 @@ function cleanText(raw: string): string {
     }
     break;
   }
-  return lines.join("\n").replace(/[（(]\s*本章完\s*[）)]\s*$/g, "").trim();
+  return lines
+    .join("\n")
+    .replace(/[（(]\s*本章完\s*[）)]\s*$/g, "")
+    .replace(/[*_`~]+\s*$/g, "")
+    .trim();
 }
 
 function numberCounts(text: string): Map<string, number> {
@@ -133,7 +137,8 @@ function splitScenes(text: string, size = 1100): string[] {
 }
 
 function hasClosedEnding(text: string): boolean {
-  return /[。！？…”’」』）)\]】～~—]$/.test(text.trim());
+  const t = text.trim().replace(/[*_`~]+\s*$/g, "");
+  return /[。！？…”’」』）)\]】～~—]$/.test(t);
 }
 
 function bigrams(s: string): Set<string> {
@@ -181,8 +186,9 @@ export function pruneParagraphs(
   const protectedIdx = new Set<number>([0, last]);
   if (last - 1 >= 0) protectedIdx.add(last - 1);
   // 章末可能是环境描写，真正的「故事结尾」在它前面几段：一并保护，避免删掉钩子
+  const closedPara = (p: string): boolean => /[。！？…”’」』）)\]】]$/.test(p.trim().replace(/[*_`~]+\s*$/g, ""));
   for (let i = last; i >= Math.max(0, last - 4); i--) {
-    if (/[。！？…”’」』）)\]】]$/.test(paras[i]!)) {
+    if (closedPara(paras[i]!)) {
       protectedIdx.add(i);
       break;
     }
@@ -261,7 +267,7 @@ export function pruneParagraphs(
 
   // 目标先设 softMax；但删段是有代价的，最多动 25% 的段落、12 段。
   // 只要降到 hardMax 以下（门禁 error 线）就停，剩下的交给门禁 warn 与人工判断。
-  const cap = Math.min(12, Math.max(2, Math.floor(paras.length * 0.25)));
+  const cap = Math.min(20, Math.max(3, Math.floor(paras.length * 0.35)));
   for (const i of ordered) {
     if (total <= softMax) break;
     if (dropped.size >= cap) break;
@@ -271,7 +277,7 @@ export function pruneParagraphs(
   }
   if (!dropped.size || total > hardMax || total < minOk) {
     if (process.env.PRUNE_DEBUG) {
-      console.error("[prune]", { dropped: dropped.size, total, minOk, softMax, hardMax, cap, paras: paras.length, candidates: candidates.length });
+      console.error("[prune]", JSON.stringify({ dropped: dropped.size, total, minOk, softMax, hardMax, cap, paras: paras.length, candidates: candidates.length }));
     }
     return null;
   }
@@ -308,6 +314,7 @@ async function rewriteScene(
   const cur = countCjk(scene);
   if (cur <= want * 1.05) return scene;
   const maxWant = Math.max(want + 40, Math.round(want * 1.12));
+  const keepNumbers = [...numberCounts(scene).keys()].slice(0, 30);
   const user = [
     `这是第 ${chapterIdx} 章的一个场景，当前 ${cur} 字。请重写为约 ${want} 字（不得超过 ${maxWant} 字）。`,
     `必须比当前至少短 ${Math.max(10, Math.round((1 - want / cur) * 100))}%，不要只改标点。`,
@@ -315,8 +322,11 @@ async function rewriteScene(
     "",
     "硬性要求：",
     "1. 保留场景内所有数字、人名、物品名与状态，一个都不能少。",
+    keepNumbers.length
+      ? `   这些数字必须原样出现（金额/时间/比例/数量都不能改）：${keepNumbers.join("、")}`
+      : "",
     "2. 保留事件顺序、关键动作与对话信息；可以合并描写、删掉重复解释。",
-    "3. 不新增情节或设定；场景结尾的钩子保留。",
+    "3. 不新增情节或设定；场景结尾的钩子保留，最后一句必须是完整收束句（以。！？…）」』结尾）。",
     "4. 只输出改写后的正文。",
     "",
     "【场景原文】",
@@ -389,83 +399,71 @@ export async function trimChapterToBudget(
   const targetTotal = Math.round(budget.target * 0.97);
   let passes = 0;
 
-  const finish = (text: string): TrimOutcome | null => {
+  const finish = (text: string, maxCjk = budget.softMax, note?: string): TrimOutcome | null => {
     const cjk = countCjk(text);
     const miss = missingNumbers(numbersBefore, numberCounts(text));
     const lost = entities.filter((n) => !text.includes(n));
-    if (cjk < minOk || cjk > budget.softMax) return null;
+    if (cjk < minOk || cjk > maxCjk) return null;
     if (miss.length > 2 || lost.length > 0) return null;
     if (!hasClosedEnding(text)) return null;
     const version =
       opts.persist && row
-        ? saveTrimmed(projectId, chapterIdx, row.id, row.status, text, cjk, before, budget, opts.note, db)
+        ? saveTrimmed(projectId, chapterIdx, row.id, row.status, text, cjk, before, budget, note ?? opts.note, db)
         : undefined;
     return { trimmed: true, text, before, after: cjk, passes, version };
   };
 
-  // 轮 1：按场景重写，配额按长度比例分配（先保证总量落在 target 附近）
+  // 现场重写：只挑「明显超配额」的场景，按超出量从大到小，最多 3 次调用。
+  // 不再逐场景全量重写，也不做第二轮整章压缩——剩余量交给确定性删段兜底。
   const scenes = splitScenes(original);
-  const ratio = Math.min(0.8, Math.max(0.45, targetTotal / before));
-  const wants: number[] = [];
-  let allocated = 0;
-  for (const s of scenes) {
-    const n = countCjk(s);
-    const w = Math.max(120, Math.round(n * ratio));
-    wants.push(w);
-    allocated += w;
-  }
-  // 把配额微调到总量接近 targetTotal
-  if (allocated > 0 && Math.abs(allocated - targetTotal) / targetTotal > 0.08) {
-    const k = targetTotal / allocated;
-    for (let i = 0; i < wants.length; i++) wants[i] = Math.max(100, Math.round(wants[i]! * k));
-  }
-
-  const out: string[] = [];
-  for (let i = 0; i < scenes.length; i++) {
-    if (opts.signal?.aborted) break;
+  const quota = Math.max(150, Math.round(targetTotal / Math.max(1, scenes.length)));
+  const parts = scenes.slice();
+  const applied: { i: number; orig: string; got: string }[] = [];
+  let total = before;
+  let calls = 0;
+  const maxCalls = 3;
+  const ranked = scenes
+    .map((text, i) => ({ i, n: countCjk(text) }))
+    .filter((x) => x.n > quota * 1.25)
+    .sort((a, b) => b.n - a.n);
+  for (const item of ranked) {
+    if (calls >= maxCalls || opts.signal?.aborted) break;
+    if (total <= budget.softMax) break;
+    calls += 1;
     passes += 1;
-    const prevTail = i > 0 ? out[out.length - 1]!.slice(-160) : "";
-    const got = await rewriteScene(projectId, chapterIdx, scenes[i]!, wants[i]!, prevTail, cfg, opts, db, 1);
-    if (got == null) break;
-    // 场景改写没短下来：保留原场景，靠后续整章校验决定
-    out.push(countCjk(got) < countCjk(scenes[i]!) ? got : scenes[i]!);
+    const prevTail = item.i > 0 ? parts[item.i - 1]!.slice(-160) : "";
+    const got = await rewriteScene(projectId, chapterIdx, parts[item.i]!, quota, prevTail, cfg, opts, db, 1);
+    if (got == null) continue;
+    const n = countCjk(got);
+    // 改写不能丢掉「只在这个场景里出现过」的数字或契约专名，否则这一场景回退。
+    const others = parts.filter((_, j) => j !== item.i).join("\n");
+    const sceneNums = numberCounts(parts[item.i]!);
+    const othersNums = numberCounts(others);
+    const lostOnlyHere = missingNumbers(sceneNums, numberCounts(got)).some((num) => !othersNums.has(num));
+    const lostNames = entities.some(
+      (name) => parts[item.i]!.includes(name) && !got.includes(name) && !others.includes(name),
+    );
+    if (lostOnlyHere || lostNames) continue;
+    if (n < item.n) {
+      total -= item.n - n;
+      parts[item.i] = got;
+      applied.push({ i: item.i, orig: scenes[item.i]!, got });
+    }
   }
-
-  if (out.length === scenes.length) {
-    const merged = out.join("\n\n");
-    const ok = finish(merged);
+  // 多场景同时改写可能各自以为「别处保留了数字」，合起来却丢了：从最后一次改写开始回退，
+  // 直到全文数字/契约专名的损失在允许范围内。
+  let pass1Text = parts.join("\n\n");
+  for (let k = applied.length - 1; k >= 0; k--) {
+    const miss = missingNumbers(numbersBefore, numberCounts(pass1Text));
+    const lost = entities.filter((name) => !pass1Text.includes(name));
+    if (miss.length <= 2 && lost.length === 0 && hasClosedEnding(pass1Text)) break;
+    const rec = applied[k]!;
+    parts[rec.i] = rec.orig;
+    pass1Text = parts.join("\n\n");
+  }
+  if (countCjk(pass1Text) <= budget.softMax) {
+    const ok = finish(pass1Text);
     if (ok) return ok;
-  }
-
-  // 轮 2：如果还超上限，把合并稿再按场景压一轮，配额压到 softMax 以内
-  const pass1Text = out.length === scenes.length ? out.join("\n\n") : original;
-  if (!opts.signal?.aborted && countCjk(pass1Text) > budget.softMax) {
-    const curTotal = countCjk(pass1Text);
-    const r2 = Math.min(0.75, Math.max(0.4, (budget.target * 0.95) / curTotal));
-    const scenes2 = splitScenes(pass1Text, 900);
-    const wants2 = scenes2.map((s) => Math.max(80, Math.round(countCjk(s) * r2)));
-    const out2: string[] = [];
-    for (let i = 0; i < scenes2.length; i++) {
-      if (opts.signal?.aborted) break;
-      passes += 1;
-      const got = await rewriteScene(
-        projectId,
-        chapterIdx,
-        scenes2[i]!,
-        wants2[i]!,
-        i > 0 ? out2[out2.length - 1]!.slice(-160) : "",
-        cfg,
-        opts,
-        db,
-        2,
-      );
-      if (got == null) break;
-      out2.push(countCjk(got) < countCjk(scenes2[i]!) ? got : scenes2[i]!);
-    }
-    if (out2.length === scenes2.length) {
-      const ok = finish(out2.join("\n\n"));
-      if (ok) return ok;
-    }
   }
 
   // 轮 3：模型不达标时的确定性兜底——整段保守删除（无对话/无数字/无专名/非首末段）
@@ -483,7 +481,15 @@ export async function trimChapterToBudget(
     return { trimmed: true, text: pruned.text, before, after: cjk, passes, reason: `程序保守删段 ${pruned.removed} 段` };
   }
 
+  // 模型已经把稿子压到 hardMax 以内、只是略高于建议上限：保留这次成果，交给门禁提示，
+  // 而不是把明显更短的稿子丢掉、原样退回。前提是数字/专名/结尾校验通过。
   const lastCjk = countCjk(pass1Text);
+  if (lastCjk < before && lastCjk <= budget.hardMax) {
+    const note = `场景重写压缩：${before}→${lastCjk}（仍高于建议上限 ${budget.softMax}；门禁会提示，可回滚）`;
+    const ok = finish(pass1Text, budget.hardMax, note);
+    if (ok) return ok;
+  }
+
   return {
     trimmed: false,
     text: original,

@@ -357,6 +357,21 @@ export function buildChapterContext(projectId: string, chapterIdx: number, db: D
     })
     .join("\n");
 
+  let sceneNames: string[] = [];
+  try {
+    const parsed = oc?.scenes_json ? (JSON.parse(oc.scenes_json) as unknown) : null;
+    if (Array.isArray(parsed)) sceneNames = parsed.filter((s): s is string => typeof s === "string").slice(0, 8);
+  } catch {
+    sceneNames = [];
+  }
+  const sceneQuota = sceneNames.length ? Math.max(150, Math.round(budget.target / sceneNames.length)) : 0;
+  const scenePlanLine =
+    sceneNames.length && sceneQuota
+      ? `场景配额（按顺序写，每个场景约 ${sceneQuota} 字，合计约 ${budget.target} 字）：\n${sceneNames
+          .map((s, i) => `  ${i + 1}. ${s}（约 ${sceneQuota} 字）`)
+          .join("\n")}`
+      : "";
+
   const outlineText = oc
     ? [
         `本章目标：${oc.goal}`,
@@ -365,6 +380,7 @@ export function buildChapterContext(projectId: string, chapterIdx: number, db: D
         castNames.length ? `出场人物：${castNames.join("、")}` : "",
         mustHit.length ? `必须兑现：\n${mustHit.map((m) => `  · ${m}`).join("\n")}` : "",
         hookLine,
+        scenePlanLine,
         `目标字数：${budget.target} 字（允许 ${budget.softMin}–${budget.softMax} 字；超过 ${budget.hardMax} 字会被压缩）`,
         `长度纪律：成稿必须落在 ${budget.softMin}–${budget.softMax} 字。写完后自己数一遍；超过 ${budget.softMax} 字就删减次要过场与重复心理描写后再输出，不要交付超长稿。`,
       ]

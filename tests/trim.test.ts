@@ -51,3 +51,15 @@ test("删段兜底：删不够就不动（返回 null，绝不切句子）", () 
   const out = pruneParagraphs(text, nums(text), ["沈昭"], 2000, 2100, 2200);
   assert.equal(out, null);
 });
+
+test("删段兜底：结尾带 markdown 强调符号也算收束，不会因此拒绝压缩", () => {
+  const text = chapter().replace(
+    "“沈昭。”顾衍之在背后叫住她，“你会后悔的。”",
+    "**“沈昭。”顾衍之在背后叫住她，“你会后悔的。”**",
+  );
+  const before = countCjk(text);
+  const minOk = Math.round(before * 0.7);
+  const out = pruneParagraphs(text, nums(text), ["沈昭", "顾衍之"], minOk, Math.round(before * 0.85), Math.round(before * 0.9));
+  assert.ok(out, "结尾的 ** 不应被当成未收束（若为 null，检查删后数字/专名是否丢失）");
+  assert.ok(countCjk(out!.text) <= Math.round(before * 0.9));
+});
