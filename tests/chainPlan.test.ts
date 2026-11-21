@@ -51,12 +51,14 @@ test("buildChain 汇总每章终值并在缺章处断开", () => {
   assert.ok(plan.warnings.some((w) => w.message.includes("断开")));
 });
 
-test("planChain 只在连续段内对齐，并保留章内相对差", () => {
+test("planChain 只在连续段内对齐，且只改章末余额不动历史数字", () => {
   const plan = planChain(buildChain(P, "积分", db));
-  // 段 [1,2] 以第 2 章 950 为准：第 1 章整体 +50（1000→1050，900→950）
+  // 段 [1,2] 以第 2 章 950 为准：第 1 章章末 900 → 950，更早的 1000 保持原样
   const tos = plan.edits.map((e) => e.to.join(","));
-  assert.ok(tos.includes("1050"));
   assert.ok(tos.includes("950"));
+  assert.ok(plan.edits.every((e) => e.quote.includes("900")));
+  assert.ok(plan.edits.every((e) => !e.to.includes(1050)));
+  assert.ok(plan.warnings.some((w) => w.message.includes("历史余额未改动")));
   // 第 4 章在缺口另一端，不应被改成 950
   assert.ok(plan.edits.every((e) => e.chapter !== 4));
 });
@@ -65,12 +67,12 @@ test("applyChainPlan 改完所有同句重复出现，并写可回滚的修订�
   const plan = planChain(buildChain(P, "积分", db));
   const res = applyChainPlan(P, plan, db);
   assert.equal(res.rejected, 0);
-  assert.ok(res.applied >= 3);
+  assert.ok(res.applied >= 2);
   const row = db.prepare("SELECT content, current_version FROM chapter WHERE id = 'C1'").get() as {
     content: string;
     current_version: number;
   };
-  assert.ok(!row.content.includes("当前积分：1000"));
+  assert.ok(row.content.includes("当前积分：1000"));
   assert.ok(!row.content.includes("当前积分：900"));
   assert.equal(row.content.split("当前积分：950").length - 1, 2);
   assert.equal(row.current_version, 2);

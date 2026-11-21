@@ -331,40 +331,47 @@ export function planChain(view: ChainView, anchorChapter?: number): ChainPlan {
     if (want < 0) {
       warnings.push({ chapter: ch.chapter, message: `对齐后第 ${ch.chapter} 章余额为负（${want}）；若设定允许欠债可忽略` });
     }
-    // 同一章内的多个点保持相对关系：统一平移，而不是全部抹平成同一个数
+    // 只改「章末余额」，不平移章内更早的历史数值：
+    // 更早的面板数字通常有它自己的收支过程，整体平移会编造剧情里不存在的金额。
     const offset = ch.canonical !== null ? want - ch.canonical : 0;
+    if (Math.abs(offset) < 0.5) continue;
+    const transitions = ch.points.filter((p) => p.kind === "transition");
+    const balances = ch.points.filter((p) => p.kind === "balance");
+    const target = transitions.at(-1) ?? balances.at(-1);
+    if (!target) continue;
+    const to = target.values.map((v) => v + offset);
     const changedValues: number[] = [];
-    const seenPoints = new Set<string>();
-    for (const p of ch.points) {
-      const to = p.values.map((v) => v + offset);
-      if (to.every((v, i) => Math.abs(v - p.values[i]) < 0.5)) continue;
-      const key = `${p.quote}|${p.values.join(",")}`;
-      if (seenPoints.has(key)) continue;
-      seenPoints.add(key);
-      // 同一句余额可能在本章被复述多次（系统面板重复播报），每一处都要改，否则对账仍会打架
-      const hits = Math.max(1, countHits(ch.content, p.quote, 20));
-      for (let nth = 0; nth < hits; nth++) {
-        const located = locateUnique(ch.content, p.quote, nth);
-        if (!located) {
-          warnings.push({ chapter: ch.chapter, message: `第 ${ch.chapter} 章「${p.quote.slice(0, 24)}…」第 ${nth + 1} 处在正文里不唯一，未生成修改` });
-          continue;
-        }
-        const replace = replaceInWindow(located.find, located.offset, p.quote, p.values, to);
-        if (!replace) {
-          warnings.push({ chapter: ch.chapter, message: `第 ${ch.chapter} 章「${p.quote.slice(0, 24)}…」找不到对应数字，未生成修改` });
-          continue;
-        }
-        edits.push({
-          chapter: ch.chapter,
-          quote: p.quote,
-          find: located.find,
-          replace,
-          from: p.values,
-          to,
-          reason: p.kind === "transition" ? "数值链对齐（同步收支两端）" : "数值链对齐",
-        });
-        changedValues.push(...p.values);
+    let changed = false;
+    // 同一句余额可能在本章被复述多次（系统面板重复播报），每一处都要改，否则对账仍会打架
+    const hits = Math.max(1, countHits(ch.content, target.quote, 20));
+    for (let nth = 0; nth < hits; nth++) {
+      const located = locateUnique(ch.content, target.quote, nth);
+      if (!located) {
+        warnings.push({ chapter: ch.chapter, message: `第 ${ch.chapter} 章「${target.quote.slice(0, 24)}…」第 ${nth + 1} 处在正文里不唯一，未生成修改` });
+        continue;
       }
+      const replace = replaceInWindow(located.find, located.offset, target.quote, target.values, to);
+      if (!replace) {
+        warnings.push({ chapter: ch.chapter, message: `第 ${ch.chapter} 章「${target.quote.slice(0, 24)}…」找不到对应数字，未生成修改` });
+        continue;
+      }
+      edits.push({
+        chapter: ch.chapter,
+        quote: target.quote,
+        find: located.find,
+        replace,
+        from: target.values,
+        to,
+        reason: target.kind === "transition" ? "数值链对齐（章末收支两端一起改）" : "数值链对齐（章末余额）",
+      });
+      changedValues.push(...target.values);
+      changed = true;
+    }
+    if (changed && ch.points.length > 1) {
+      warnings.push({
+        chapter: ch.chapter,
+        message: `第 ${ch.chapter} 章另有 ${ch.points.length - 1} 处历史余额未改动；若按收支推算仍对不上，请用台账修正或人工确认`,
+      });
     }
     if (changedValues.length > 0) {
       const cnHits = chineseMentions(ch.content, changedValues);
