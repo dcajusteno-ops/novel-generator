@@ -2,6 +2,7 @@ import { writeChapter } from "@/core/chapters/write";
 import { summarizeChapter } from "@/core/chapters/summary";
 import { extractChapterState } from "@/core/state/state";
 import { settleChapter } from "@/core/chapters/settle";
+import { digestChapter } from "@/core/chapters/digest";
 import { extractLedger } from "@/core/ledger/ledger";
 import { generateChapterOutlines } from "@/core/outline/chapters";
 import { findNextChapter, ensureVolumeOutlines } from "@/core/chapters/pipeline";
@@ -103,6 +104,36 @@ export async function POST(req: Request, ctx: Ctx) {
             });
           };
 
+          /** 摘要 + 状态卡合并成一次调用（P2）；失败再回退到两次调用 */
+          const digest = async (idx: number): Promise<boolean> => {
+            try {
+              const dg = await digestChapter(id, idx, db, { signal });
+              return dg !== null;
+            } catch {
+              return false;
+            }
+          };
+
+          const settleNow = async (idx: number): Promise<void> => {
+            const settled = await settleChapter(
+              id,
+              idx,
+              {
+                signal,
+                onProgress: (message) => setProgress({ message, done: written.length, total: count }),
+              },
+              db,
+            );
+            if (settled.status === "unresolved") {
+              settleFailed += 1;
+              setProgress({
+                message: `第 ${idx} 章结算未通过：${settled.note ?? "偏差未消"}`,
+                done: written.length,
+                total: count,
+              });
+            }
+          };
+
           /** 状态卡 + 章末结算：状态卡抽完先与契约/规则对账，有偏差就定点补写一次再复核 */
           const captureState = async (idx: number): Promise<void> => {
             let st: Awaited<ReturnType<typeof extractChapterState>> = null;
@@ -122,23 +153,7 @@ export async function POST(req: Request, ctx: Ctx) {
               });
               return;
             }
-            const settled = await settleChapter(
-              id,
-              idx,
-              {
-                signal,
-                onProgress: (message) => setProgress({ message, done: written.length, total: count }),
-              },
-              db,
-            );
-            if (settled.status === "unresolved") {
-              settleFailed += 1;
-              setProgress({
-                message: `第 ${idx} 章结算未通过：${settled.note ?? "偏差未消"}`,
-                done: written.length,
-                total: count,
-              });
-            }
+            await settleNow(idx);
           };
 
           let consecutiveFail = 0;
@@ -196,15 +211,22 @@ export async function POST(req: Request, ctx: Ctx) {
                   setLiveText(full);
                   setProgress({ current: next.idx, chars: full.length });
                 },
+                onNotice: (message) => setProgress({ message, current: next.idx, done: written.length, total: count }),
               },
               db,
             );
-            await summarize(next.idx);
-            await captureState(next.idx);
+            if (await digest(next.idx)) await settleNow(next.idx);
+            else {
+              await summarize(next.idx);
+              await captureState(next.idx);
+            }
             written.push({ idx: next.idx, wordCount: r.wordCount });
 
             // 连续两章门禁失败就停：继续写只会把错误事实带进后文，修复成本更高
-            consecutiveFail = r.verdict === "fail" ? consecutiveFail + 1 : 0;
+            // 连续两章门禁失败就停：继续写只会把错误事实带进后文，修复成本更高。
+            // 字数超限不算「写错」——它已经被压缩流程处理过，不能因此卡住整本进度。
+            const hardFail = r.verdict === "fail" && r.gates.some((g) => g.status === "fail" && g.key !== "wordCeiling");
+            consecutiveFail = hardFail ? consecutiveFail + 1 : 0;
             if (consecutiveFail >= 2) {
               setProgress({
                 message: `连续 2 章未通过质量门禁，已暂停：先修这两章再继续（避免错误滚大）`,

@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.0.6 - 2026-11-21
+
+### 字数权威、开篇结算、事实登记、数值算术与成本合并
+
+- 新增 `src/core/chapters/budget.ts`：`resolveChapterBudget` 统一字数来源（章纲 `word_budget` > 项目 `chapter_words` > 题材策略中值），`softMin=0.9t`、`softMax=1.15t`、`hardMax=max(1.35t, t+300)`；门禁与上下文、修订全部改用同一口径。
+- 新增 `src/core/chapters/trim.ts`：超过 hardMax 时让模型整章压缩（stage `chapter.trim.<idx>`），程序校验字数区间、原有数字多重集、已出现专名、结尾收束；不达标保留原文并给出原因。新增 `POST /chapters/:idx/trim` 与章节页「字数预算」卡片；写作流程内置自动压缩。
+- 门禁：字数下限改为目标 60%；上限 softMax=115%（fail/warn）、hardMax=135%（fail/error）；`revise.ts` 改为 85%–110%、上限 `min(max(before*1.2, 1.35t), hardMax)`。
+- 开篇闭环：`opening/run` 要求开篇计划 confirmed 且黄金三章章纲齐全，写完 1–3 章执行状态卡 + 章末结算；批量待结算把「从未结算」的章计入。
+- schema v10：新增 `story_fact`（person/item/task）；book 契约新增 `people`、`tasks`，chapter 契约新增 `taskProgress`；`syncStoryFacts` 从总纲与章纲同步，写作注入【全书事实】并新增铁律 19；结算核对物品状态与任务完成。
+- 新增 `src/core/continuity/arithmetic.ts`：按「上章余额 + 本章带符号收支 = 本章余额」核对，差异 >1 报 error；transition 起值接不上也报；verify 合并该规则。倒计时倒走由 warn 升为 error（RESET 豁免）。
+- P1：伏笔 payoff 要求本章正文实际写到该伏笔（2 字片段宽松匹配），只排章纲不提前回收；`writeChapter` 写完即回放伏笔动作。检测去重按「类型+章节+数字+引号实体」事实签名合并并 union 证据。
+- P2：新增 `src/core/chapters/digest.ts`，摘要与状态卡合并为一次调用（失败回退原来的两次）；跨段核对每 3 条线索合并一次，prompt 改为逐条核对。
+- 测试：新增 `tests/budget.test.ts`、`tests/arithmetic.test.ts`，扩展 gates 字数上下限；全套 48/48；tsc 0 错。
+
+### 实测（8 章样书，2026-11-21）
+
+- 开篇 1–3：5,711 字（1.27×，上一版 2.98×），结算 2 clean / 1 unresolved。
+- 正文 1–8：17,394 字，单章 1,652–3,249；6 章触发压缩，5 章压回区间，第 7 章模型拒绝继续删减、保留原文并标记。
+- 检测 22 error / 0 warn（同架构两跑 9–22 波动）；调用 78 次。
+- 结论：字数与开篇结算明显改善；压缩与调用成本仍受模型配合度限制。
+
 ## v0.0.5.7 - 2026-11-21
 
 ### 连续性健康汇总 + 结算历史 + 单章生成结算

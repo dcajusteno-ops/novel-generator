@@ -4,6 +4,7 @@ import { writeChapter } from "./write.ts";
 import { summarizeChapter } from "./summary.ts";
 import { extractChapterState } from "../state/state.ts";
 import { settleChapter } from "./settle.ts";
+import { digestChapter } from "./digest.ts";
 import { generateChapterOutlines } from "../outline/chapters.ts";
 import { findNextChapter, ensureVolumeOutlines } from "./pipeline.ts";
 import { saveWritingGoal } from "../goals/store.ts";
@@ -139,19 +140,27 @@ export async function runAutopilot(
           ctx.setLiveText(full);
           ctx.setProgress({ current: next.idx, chars: full.length });
         },
+        onNotice: (message) => ctx.setProgress({ message, current: next.idx }),
       },
       db,
     );
-    await summarizeChapter(projectId, next.idx, db)
-      .then((ok) => {
-        if (!ok) summaryFailed += 1;
-      })
-      .catch(() => {
-        summaryFailed += 1;
-      });
-    // 状态卡：写下一章前的硬事实基线，失败只计数不阻断
-    let stateOk = false;
-    for (let attempt = 0; attempt < 2 && !stateOk; attempt++) {
+    // 摘要 + 状态卡：优先合并成一次调用；失败再回退到两次
+    let digested = false;
+    try {
+      digested = (await digestChapter(projectId, next.idx, db, { signal: ctx.signal })) !== null;
+    } catch {
+      digested = false;
+    }
+    let stateOk = digested;
+    if (!digested) {
+      await summarizeChapter(projectId, next.idx, db)
+        .then((ok) => {
+          if (!ok) summaryFailed += 1;
+        })
+        .catch(() => {
+          summaryFailed += 1;
+        });
+      // 状态卡：写下一章前的硬事实基线，失败只计数不阻断
       try {
         stateOk = (await extractChapterState(projectId, next.idx, db, { signal: ctx.signal })) !== null;
       } catch {
@@ -160,7 +169,9 @@ export async function runAutopilot(
     }
     if (!stateOk) stateFailed += 1;
     // 连续两章门禁失败就停：继续写只会把错误事实带进后文
-    consecutiveFail = r.verdict === "fail" ? consecutiveFail + 1 : 0;
+    // 字数超限已被压缩流程处理过，不算「写错」，不应阻断巡航
+    const hardFail = r.verdict === "fail" && r.gates.some((g) => g.status === "fail" && g.key !== "wordCeiling");
+    consecutiveFail = hardFail ? consecutiveFail + 1 : 0;
     if (consecutiveFail >= 2) {
       return { written, outlines, words: totalWords(), reason: "blocked" };
     }

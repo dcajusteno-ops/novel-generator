@@ -191,6 +191,13 @@ export async function extractChapterState(
   });
 
   // 逐条回正文核对：模型编出来的数字/物品/原句一律丢弃
+  const state = groundState(content, value);
+  persistState(projectId, chapterIdx, state, content, db);
+  return state;
+}
+
+/** 把模型输出的状态字段逐条对照正文，只保留能落到原句上的 */
+export function groundState(content: string, value: z.infer<typeof extractSchema>): ChapterState {
   const numbers = (value.numbers ?? []).filter((n) => quoteOk(content, n.quote) && numberInQuote(n.value, n.quote)).slice(0, 6);
   const items = (value.items ?? []).filter((i) => quoteOk(content, i.quote)).slice(0, 8);
   const rank = value.rank && content.includes(value.rank.trim()) ? value.rank.trim().slice(0, 30) : undefined;
@@ -198,8 +205,16 @@ export async function extractChapterState(
   const timeLeft = (value.timeLeft ?? []).filter((t) => content.includes(t.at.trim())).slice(0, 3);
   const facts = (value.facts ?? []).filter((f) => quoteOk(content, f.quote)).slice(0, 5);
   const threads = (value.threads ?? []).map((t) => t.trim()).filter(Boolean).slice(0, 3);
-  const state: ChapterState = { numbers, items, rank, location, timeLeft, threads, facts };
+  return { numbers, items, rank, location, timeLeft, threads, facts };
+}
 
+/** 状态卡与事实落库（摘要合并场景复用） */
+export function persistState(projectId: string, chapterIdx: number, state: ChapterState, content: string, db: Db): boolean {
+  const chapterId = db
+    .prepare(`SELECT id FROM chapter WHERE project_id = ? AND chapter_idx = ?`)
+    .get(projectId, chapterIdx) as unknown as { id: string } | undefined;
+  if (!chapterId) return false;
+  const textHash = hashText(content);
   const t = now();
   tx(db, () => {
     db.prepare(
@@ -208,7 +223,7 @@ export async function extractChapterState(
        ON CONFLICT(chapter_id) DO UPDATE SET
          state_json = excluded.state_json, text_hash = excluded.text_hash, created_at = excluded.created_at`,
     ).run(chapterId.id, projectId, chapterIdx, JSON.stringify(state), textHash, t);
-    for (const f of facts) {
+    for (const f of state.facts) {
       db.prepare(
         `INSERT INTO chapter_fact (id, project_id, chapter_idx, kind, key, value_json, quote, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -218,8 +233,7 @@ export async function extractChapterState(
       ).run(ulid(), projectId, chapterIdx, f.kind, f.key, JSON.stringify({ value: f.value }), f.quote, t);
     }
   });
-
-  return state;
+  return true;
 }
 
 export interface MergedState {

@@ -3,6 +3,7 @@ import type { Db } from "../db/driver.ts";
 import { ensureMigrated } from "../db/migrate.ts";
 import type { AuditIssue } from "../audit/audit.ts";
 import { collectBalancePoints, type BalancePoint } from "../audit/ledgerChain.ts";
+import { verifyArithmetic } from "./arithmetic.ts";
 
 /**
  * L1：确定性事实层。
@@ -228,7 +229,7 @@ export function verifyContinuity(projectId: string, db: Db = ensureMigrated(), o
             kind: "countdown",
             key: "countdown:increase",
             chapters: [seq[i - 1]!, seq[i]!],
-            severity: "warn",
+            severity: "error",
             description: `倒计时从第 ${seq[i - 1]} 章的 ${formatClock(prev.value)} 增加到第 ${seq[i]} 章的 ${formatClock(cur.value)}，且没有重置说明。`,
             suggestion: "倒计时只能减少；如需重置，请在正文写明确原因。",
             evidence: [
@@ -358,6 +359,13 @@ export function verifyContinuity(projectId: string, db: Db = ensureMigrated(), o
         evidence: [{ chapter: locSeq[i]!.chapter, quote: (text.get(locSeq[i]!.chapter) ?? "").slice(0, 80) }],
       }),
     );
+  }
+
+  // 3) 数值算术：上章余额 + 本章收支 = 本章余额
+  try {
+    out.push(...verifyArithmetic(projectId, db, { from, to }));
+  } catch {
+    /* 算术核对失败不影响其他规则 */
   }
 
   // 去重（同 key 只留一条）

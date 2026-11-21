@@ -318,11 +318,23 @@ export function sameAuditIssue(a: AuditIssue, b: AuditIssue): boolean {
   return similarity(a.description, b.description) >= 0.3;
 }
 
-/** 合并重复问题：同一条指纹、同一句原文证据，或描述高度相似 */
+/** 事实签名：类型 + 章节 + 数字 + 引号实体。同一事实换说法仍会合并 */
+function factSignature(issue: AuditIssue): string | null {
+  const raw = `${issue.description} ${issue.suggestion ?? ""}`;
+  const nums = [...new Set((raw.match(/-?\d[\d,]*(?:\.\d+)?%?/g) ?? []).map((s) => s.replace(/,/g, "")))].sort();
+  const quotes = [...new Set((raw.match(/[「『“"]([^」』”"]{2,12})[」』”"]/g) ?? []).map((s) => s.slice(1, -1)))].sort();
+  if (!nums.length && !quotes.length) return null;
+  return `${issue.type}|${[...issue.chapters].sort((a, b) => a - b).join(",")}|${nums.join(",")}|${quotes.join(",")}`;
+}
+
+/** 合并重复问题：同一事实签名、同一条指纹、同一句原文证据，或描述高度相似 */
 export function dedupeAuditIssues(issues: AuditIssue[]): AuditIssue[] {
   const out: AuditIssue[] = [];
   for (const issue of issues) {
+    const sig = factSignature(issue);
     const hit = out.find((o) => {
+      const osig = factSignature(o);
+      if (sig && osig && sig === osig) return true;
       if (o.type !== issue.type) return false;
       if (!o.chapters.some((n) => issue.chapters.includes(n))) return false;
       const fa = o.fingerprint ?? "";
@@ -344,6 +356,11 @@ export function dedupeAuditIssues(issues: AuditIssue[]): AuditIssue[] {
         if (hit.chapters.length < 8 && !hit.chapters.includes(n)) hit.chapters.push(n);
       }
       if (!hit.evidence && issue.evidence) hit.evidence = issue.evidence;
+      else if (issue.evidence?.length) {
+        const have = new Set((hit.evidence ?? []).map((e) => `${e.chapter}:${normEvidence(e.quote)}`));
+        const add = issue.evidence.filter((e) => !have.has(`${e.chapter}:${normEvidence(e.quote)}`));
+        if (add.length) hit.evidence = [...(hit.evidence ?? []), ...add].slice(0, 8);
+      }
       continue;
     }
     out.push({ ...issue, chapters: [...issue.chapters] });
@@ -514,8 +531,8 @@ const SYSTEM_GLOBAL = [
 ].join("\n");
 
 const SYSTEM_VERIFY_GLOBAL = [
-  "你在核对一条跨章线索。下面给出相关章节的正文节选。",
-  "只有原文能直接证明两边互斥时，才把它写成问题；回忆、转述、推测、伏笔未到回收期都不算。",
+  "你在核对若干条跨章线索。下面按线索分组给出相关章节的正文节选。",
+  "逐条核对：某条线索在原文里能直接证明两边互斥，才为它写问题；回忆、转述、推测、伏笔未到回收期都不算。",
   "没有铺垫、没有介绍、节奏问题也不算硬伤；只有事实互斥才报。同一人物用身份称呼和姓名交替不算矛盾，除非原文明确写成两个人。物品碎裂后，后文使用残片/碎片/余韵不算「再次出现」，除非残片被写成完好物品。",
   "description 只能使用正文事实，不得引用摘要或章纲。",
   "suggestion 必须写成可执行的跨章修复方案：先写基准（取哪一章的哪个事实），再写需要改哪些章的哪句话、改成什么；不要写“建议统一/建议调整”这种空话。",
@@ -890,26 +907,33 @@ export async function runAudit(
     }
     if (!screened) failedChunks += 1;
 
-    for (let ci = 0; ci < candidates.length; ci++) {
+    // 多条线索合并成一次调用（每批最多 3 条），省掉重复的书籍上下文
+    const VERIFY_BATCH = 3;
+    for (let start = 0; start < candidates.length; start += VERIFY_BATCH) {
       if (ctx.signal.aborted) throw new Error("已停止");
-      const cand = candidates[ci];
+      const group = candidates.slice(start, start + VERIFY_BATCH);
       ctx.setProgress({
-        message: `正在回正文核对跨段线索（${ci + 1}/${candidates.length}）：第${cand.chapters.join("、")}章…`,
-        done: chunks.length + 1 + ci,
+        message: `正在回正文核对跨段线索（${start + 1}–${start + group.length}/${candidates.length}）…`,
+        done: chunks.length + 1 + start,
         total: totalSteps,
-        current: Math.max(...cand.chapters),
+        current: Math.max(...group.flatMap((c) => c.chapters)),
       });
 
-      const text = cand.chapters
-        .map((n) => {
-          const row = scope.find((c) => c.chapter_idx === n);
-          return row
-            ? `【第${n}章${row.title ? `《${row.title}》` : ""}】\n${auditText(row.content, 5000)}`
-            : "";
-        })
+      const text = group
+        .map((cand) =>
+          cand.chapters
+            .map((n) => {
+              const row = scope.find((c) => c.chapter_idx === n);
+              return row ? `【第${n}章${row.title ? `《${row.title}》` : ""}】\n${auditText(row.content, 5000)}` : "";
+            })
+            .filter(Boolean)
+            .join("\n\n"),
+        )
         .filter(Boolean)
-        .join("\n\n");
+        .join("\n\n---\n\n");
       if (!text) continue;
+      const list = group.map((c, i) => `线索${i + 1}：第${c.chapters.join("、")}章：${c.fact}`).join("\n");
+      const stage = `audit.verify.${group.map((c) => c.chapters.join("-")).join("_")}`;
 
       let done = false;
       for (let attempt = 0; attempt < 2 && !done; attempt++) {
@@ -917,8 +941,8 @@ export async function runAudit(
           const { value } = await callJson({
             cfg,
             schema: batchSchema,
-            stage: `audit.verify.${cand.chapters.join("-")}`,
-            maxTokens: 2200,
+            stage,
+            maxTokens: 2600,
             temperature: 0.1,
             timeoutMs: 240_000,
             repairs: attempt === 0 ? 1 : 0,
@@ -926,11 +950,11 @@ export async function runAudit(
             system: SYSTEM_VERIFY_GLOBAL,
             user: [
               bookContext,
-              `【待核对线索】第${cand.chapters.join("、")}章：${cand.fact}`,
-              "下面是相关章节的正文节选。请只在原文能直接证明两边互斥时才报问题。",
+              `【待核对线索】\n${list}`,
+              "下面是相关章节的正文节选。请逐条核对，只在原文能直接证明两边互斥时才报问题。",
               text,
             ].join("\n\n"),
-            onUsage: (u) => logUsage(db, projectId, `audit.verify.${cand.chapters.join("-")}`, u),
+            onUsage: (u) => logUsage(db, projectId, stage, u),
           });
           for (const it of value.issues) {
             llmIssues.push({
@@ -941,7 +965,7 @@ export async function runAudit(
             rawLlm++;
           }
           done = true;
-        } catch (e) {
+        } catch {
           if (ctx.signal.aborted) throw new Error("已停止");
         }
       }

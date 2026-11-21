@@ -78,9 +78,9 @@ export function evaluateGates(m: Metrics, ctx: GateContext): GateResult[] {
   const policy = policyOf(ctx.intensity);
   const results: GateResult[] = [];
 
-  // 1 字数：只卡下限（目标约 10%），上不封顶
+  // 1 字数：卡下限（目标 60%），上限交给门禁 13 与写作期压缩
   const targetWords = ctx.targetWords ?? Math.round((policy.words[0] + policy.words[1]) / 2);
-  const floor = Math.max(300, Math.round(targetWords * 0.1));
+  const floor = Math.max(300, Math.round(targetWords * 0.6));
   results.push({
     id: 1,
     key: "words",
@@ -88,12 +88,12 @@ export function evaluateGates(m: Metrics, ctx: GateContext): GateResult[] {
     level: "error",
     status: m.cjk >= floor ? "pass" : "fail",
     value: `${m.cjk} 字`,
-    expected: `不少于目标 ${targetWords} 字的 10%（约 ${floor} 字），上不封顶`,
+    expected: `不少于目标 ${targetWords} 字的 60%（约 ${floor} 字）`,
   });
 
-  // 13 字数上限：整章重写/续写最容易膨胀，超过目标 135% 提醒、160% 判错
-  const softMax = Math.round(targetWords * 1.35);
-  const hardMax = Math.round(targetWords * 1.6);
+  // 13 字数上限：与 budget.ts 同一口径（115% 提醒、135% 判错）
+  const softMax = Math.round(targetWords * 1.15);
+  const hardMax = Math.round(targetWords * 1.35);
   results.push({
     id: 13,
     key: "wordCeiling",
@@ -101,7 +101,7 @@ export function evaluateGates(m: Metrics, ctx: GateContext): GateResult[] {
     level: m.cjk > hardMax ? "error" : "warn",
     status: m.cjk <= softMax ? "pass" : "fail",
     value: `${m.cjk} 字`,
-    expected: `不超过目标 ${targetWords} 字的 135%（约 ${softMax} 字）；超过 160%（约 ${hardMax} 字）视为异常膨胀`,
+    expected: `不超过目标 ${targetWords} 字的 115%（约 ${softMax} 字）；超过 135%（约 ${hardMax} 字）将触发压缩或退回`,
   });
 
   // 14 完整度：结尾没有收束标点，多半是流式截断/生成中断

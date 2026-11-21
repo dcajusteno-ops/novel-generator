@@ -6,10 +6,12 @@ import { chat, chatStream, type ChatMessage } from "../llm/client.ts";
 import { computeMetrics, countCjk } from "../quality/metrics.ts";
 import { evaluateGates, judge } from "../quality/gates.ts";
 import { verifyContinuity } from "../continuity/verify.ts";
+import { syncForeshadowStatus } from "../outline/foreshadowSync.ts";
 import { indexDoc } from "../db/fts.ts";
 import { buildGateContext } from "../quality/context.ts";
 import { buildChapterContext } from "../context/chapterContext.ts";
-import { policyOf, type CommercialIntensity } from "../skills/merge.ts";
+import { resolveChapterBudget } from "./budget.ts";
+import { trimChapterToBudget } from "./trim.ts";
 import type { GateResult } from "../quality/gates.ts";
 
 export interface WriteOptions {
@@ -19,6 +21,8 @@ export interface WriteOptions {
   signal?: AbortSignal;
   /** 用更便宜的正文模型 */
   useWriterModel?: boolean;
+  /** 生成过程中的轻提示（续写、压缩），供批量任务写进进度 */
+  onNotice?: (message: string) => void;
 }
 
 export interface WriteResult {
@@ -137,26 +141,17 @@ export async function writeChapter(opts: WriteOptions, db: Db = ensureMigrated()
     aborted = (err as Error).message?.includes("中断") || (opts.signal?.aborted ?? false);
   }
 
-  // 小模型常在 600–900 字就停；按章预算续写，最多两次，直到接近目标
-  const budgetRow = db
-    .prepare(`SELECT word_budget FROM outline_chapter WHERE project_id = ? AND chapter_idx = ?`)
-    .get(projectId, chapterIdx) as unknown as { word_budget: number } | undefined;
-  const projRow = db.prepare(`SELECT chapter_words FROM project WHERE id = ?`).get(projectId) as unknown as
-    | { chapter_words: number }
-    | undefined;
-  const styleRow = db.prepare(`SELECT commercial_intensity FROM style_profile WHERE project_id = ?`).get(projectId) as unknown as
-    | { commercial_intensity: string }
-    | undefined;
-  const [minWords, maxWords] = policyOf((styleRow?.commercial_intensity ?? "strong") as CommercialIntensity).words;
-  const target = budgetRow?.word_budget ?? projRow?.chapter_words ?? 2300;
-  // 不能停在 72% 就收工：目标 2300 时 72% = 1656，会直接掉到字数门禁下限以下。
-  // 至少写到「门禁下限」和「目标 92%」里更接近的那个，且不超过门禁上限。
-  const minAccept = Math.min(maxWords, Math.max(minWords, Math.round(target * 0.92)));
+  // 字数唯一权威：章纲预算 > 项目配置 > 档位中值（见 budget.ts）。
+  // 不再用 policy 区间抬高目标——之前 1500 字的书被抬到 2000+，实测长到 3 倍。
+  const budget = resolveChapterBudget(projectId, chapterIdx, db);
+  const target = budget.target;
+  const minAccept = Math.round(target * 0.92);
+  const maxAccept = budget.softMax;
 
   for (let n = 0; n < 2 && !aborted; n++) {
     const curText = cleanChapterText(full);
     const cur = countCjk(curText);
-    if (cur >= minAccept) break;
+    if (cur >= minAccept || cur >= maxAccept) break;
 
     const dialogLow = computeMetrics(curText).dialogRatio < 0.25;
     const tail = curText.slice(-1200);
@@ -165,7 +160,7 @@ export async function writeChapter(opts: WriteOptions, db: Db = ensureMigrated()
       { role: "assistant", content: tail },
       {
         role: "user",
-        content: `刚才只写了 ${cur} 字，目标约 ${target} 字。请从末尾继续写，至少再写 ${target - cur} 字。不要重复已写内容，不要总结，不要写章节标题，直接续写正文。${
+        content: `刚才只写了 ${cur} 字，目标约 ${target} 字（整章不要超过 ${budget.softMax} 字）。请从末尾继续写，至少再写 ${Math.max(200, target - cur)} 字。不要重复已写内容，不要总结，不要写章节标题，直接续写正文。${
           dialogLow ? "特别注意：目前对话太少，续写时每 500 字至少写 3 段带引号的人物对话，用对话推进冲突。" : ""
         }`,
       },
@@ -233,8 +228,27 @@ export async function writeChapter(opts: WriteOptions, db: Db = ensureMigrated()
     }
   }
 
-  const cleaned = cleanChapterText(full);
-  const cjk = countCjk(cleaned);
+  let cleaned = cleanChapterText(full);
+  let cjk = countCjk(cleaned);
+
+  // 超长才压缩：模型整章改写 + 程序校验（数字/专名/断章），失败保留原文，绝不盲截。
+  if (!aborted && cjk > budget.hardMax) {
+    opts.onNotice?.(`第 ${chapterIdx} 章 ${cjk} 字，超过上限 ${budget.hardMax}，正在压缩到约 ${budget.target} 字…`);
+    const trimmed = await trimChapterToBudget(
+      projectId,
+      chapterIdx,
+      { signal: opts.signal, budget, text: cleaned },
+      db,
+    );
+    if (trimmed.trimmed) {
+      cleaned = trimmed.text;
+      cjk = trimmed.after;
+      opts.onNotice?.(`第 ${chapterIdx} 章已压缩：${trimmed.before} → ${cjk} 字`);
+    } else {
+      opts.onNotice?.(`第 ${chapterIdx} 章压缩未达标，保留原文（${trimmed.reason ?? "未知原因"}）`);
+    }
+  }
+
   const t1 = now();
 
   if (cjk === 0) {
@@ -302,6 +316,14 @@ export async function writeChapter(opts: WriteOptions, db: Db = ensureMigrated()
     }
   } catch {
     /* 规则检查失败不影响正文落库 */
+  }
+
+  // P1：伏笔写时同步。只回放到本章为止，且 payoff 必须在本章正文里真的写到，
+  // 避免「章纲排了回收、正文还没写」就把伏笔标成已回收。
+  try {
+    syncForeshadowStatus(projectId, { throughChapter: chapterIdx, db });
+  } catch {
+    /* 伏笔同步失败不影响正文 */
   }
 
   db.prepare(

@@ -1,5 +1,6 @@
 import { writeChapter } from "@/core/chapters/write";
 import { summarizeChapter } from "@/core/chapters/summary";
+import { settleChapter } from "@/core/chapters/settle";
 import { extractChapterState } from "@/core/state/state";
 import { extractCanon } from "@/core/opening/extractCanon";
 import { getProject } from "@/core/db/repos/project";
@@ -34,6 +35,23 @@ export async function POST(req: Request, ctx: Ctx) {
     .sort((a, b) => a - b);
   if (list.length === 0) return fail("INVALID", "章节范围不合法", 422);
 
+  // 开篇三章也必须有预算与契约，否则会和全书其余章节用两套字数/设定标准
+  const db0 = ensureMigrated();
+  const plan = db0.prepare(`SELECT status FROM opening_plan WHERE project_id = ?`).get(id) as unknown as
+    | { status: string }
+    | undefined;
+  if (!plan || plan.status !== "confirmed") {
+    return fail("CONFLICT", "请先在「开篇方案」里确认黄金三章（确认后才会写入章纲预算与契约），再生成正文", 409);
+  }
+  const missing = db0
+    .prepare(
+      `SELECT COUNT(*) AS n FROM outline_chapter WHERE project_id = ? AND chapter_idx BETWEEN 1 AND 3`,
+    )
+    .get(id) as unknown as { n: number };
+  if ((missing?.n ?? 0) < list.length) {
+    return fail("CONFLICT", "第 1–3 章还没有章纲预算，请先重新确认开篇方案", 409);
+  }
+
   const wantStream = (req.headers.get("accept") ?? "").includes("text/event-stream");
   if (!wantStream) {
     const out = [];
@@ -41,8 +59,15 @@ export async function POST(req: Request, ctx: Ctx) {
       const r = await writeChapter({ projectId: id, chapterIdx: idx });
       await summarizeChapter(id, idx).catch(() => null);
       // 开篇三章也要有状态卡，否则第 4 章的【当前状态】是空的
-      await extractChapterState(id, idx, ensureMigrated()).catch(() => null);
-      out.push(r);
+      await extractChapterState(id, idx, db0).catch(() => null);
+      // 章末结算：开篇三章与后续章节同一标准（对平/回滚）
+      let settle: { status?: string; note?: string } = {};
+      try {
+        settle = await settleChapter(id, idx, {}, db0);
+      } catch (e) {
+        settle = { status: "skipped", note: (e as Error).message };
+      }
+      out.push({ ...r, settle });
     }
     let canon = null;
     if (body.extractCanon) canon = await extractCanon(id, list).catch(() => null);
@@ -69,7 +94,13 @@ export async function POST(req: Request, ctx: Ctx) {
         gates: r.gates,
       });
       const s = await summarizeChapter(id, idx).catch(() => null);
-      await extractChapterState(id, idx, ensureMigrated()).catch(() => null);
+      await extractChapterState(id, idx, db0).catch(() => null);
+      try {
+        const settle = await settleChapter(id, idx, { signal }, db0);
+        emit("settle", { idx, status: settle.status, note: settle.note ?? null });
+      } catch (e) {
+        emit("settle", { idx, status: "skipped", note: (e as Error).message });
+      }
       emit("chapter", { idx, phase: "done", chapterId: r.chapterId, summary: s?.l1 ?? null, wordCount: r.wordCount });
       done.push(idx);
     }

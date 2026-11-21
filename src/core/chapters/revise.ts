@@ -7,6 +7,7 @@ import { computeMetrics, countCjk } from "../quality/metrics.ts";
 import { evaluateGates, judge, type GateResult } from "../quality/gates.ts";
 import { buildGateContext } from "../quality/context.ts";
 import { cleanChapterText } from "./write.ts";
+import { resolveChapterBudget } from "./budget.ts";
 
 export interface ReviseOptions {
   /** 用户补充的修改要求 */
@@ -45,10 +46,8 @@ export async function reviseChapter(
     | undefined;
   if (!row?.content?.trim()) throw new Error("这一章还没有正文，先生成或粘贴正文再修");
 
-  const proj = db
-    .prepare(`SELECT chapter_words FROM project WHERE id = ?`)
-    .get(projectId) as unknown as { chapter_words: number } | undefined;
-  const targetWords = proj?.chapter_words ?? 2300;
+  const budget = resolveChapterBudget(projectId, chapterIdx, db);
+  const targetWords = budget.target;
 
   const metrics = computeMetrics(row.content);
   const gateCtx = buildGateContext(projectId, chapterIdx, db);
@@ -70,7 +69,7 @@ export async function reviseChapter(
   ].join("\n");
 
   const user = [
-    `本章目标字数约 ${targetWords} 字，原文 ${row.word_count || countCjk(row.content)} 字。修订后请保持原文篇幅（约为原文的 85%–115%），不要为了凑字数扩写，也不要删掉与问题无关的情节。`,
+    `本章目标 ${targetWords} 字（允许 ${budget.softMin}–${budget.softMax} 字），原文 ${row.word_count || countCjk(row.content)} 字。修订以修问题为主，篇幅保持原文的 85%–110%，整章不要超过 ${budget.softMax} 字；不要为了凑字数扩写，也不要删掉与问题无关的情节。`,
     "",
     "【必须修掉的问题】",
     problems.length ? problems.join("\n") : "（无门禁失败项，按用户要求修改）",
@@ -106,7 +105,7 @@ export async function reviseChapter(
   };
 
   const beforeCjk = row.word_count || countCjk(row.content);
-  const hardCap = Math.round(Math.max(beforeCjk * 1.2, targetWords * 1.5));
+  const hardCap = Math.round(Math.min(Math.max(beforeCjk * 1.2, targetWords * 1.35), budget.hardMax));
 
   let cleaned = await callRevise("");
   let cjk = countCjk(cleaned);
@@ -114,7 +113,7 @@ export async function reviseChapter(
     if (opts.signal?.aborted) throw new Error("已停止");
     // 修订膨胀一次：明确告诉模型压回去，仍超标则保留并交给字数上限门禁
     cleaned = await callRevise(
-      `上次修订后 ${cjk} 字，超过允许的 ${hardCap} 字。请在保留剧情的前提下删除重复表述与扩写，压到 ${Math.round(beforeCjk * 1.1)} 字以内。`,
+      `上次修订后 ${cjk} 字，超过允许的 ${hardCap} 字。请在保留剧情的前提下删除重复表述与扩写，压到 ${Math.min(Math.round(beforeCjk * 1.1), budget.softMax)} 字以内。`,
     );
     cjk = countCjk(cleaned);
   }

@@ -809,6 +809,21 @@ CREATE TABLE IF NOT EXISTS chapter_settle_run (
   created_at  INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS idx_settle_run ON chapter_settle_run(project_id, chapter_idx, created_at);
+-- 全书事实登记表：人物/物品/任务。大纲期写入，正文与结算按它核对，避免「名字/任务状态满天飞」。
+CREATE TABLE IF NOT EXISTS story_fact (
+  id          TEXT PRIMARY KEY,
+  project_id  TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+  kind        TEXT NOT NULL CHECK (kind IN ('person','item','task')),
+  key         TEXT NOT NULL,
+  value_json  TEXT NOT NULL DEFAULT '{}',
+  chapter_idx INTEGER NOT NULL DEFAULT 0,
+  locked      INTEGER NOT NULL DEFAULT 1,
+  source      TEXT NOT NULL DEFAULT 'outline',
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL,
+  UNIQUE(project_id, kind, key)
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_story_fact ON story_fact(project_id, kind);
 -- 作者/裁决锁定的「真相」：某一章某个指标/物品的权威值。修复时优先按它传播。
 CREATE TABLE IF NOT EXISTS continuity_fact (
   id          TEXT PRIMARY KEY,

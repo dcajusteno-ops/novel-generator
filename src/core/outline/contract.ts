@@ -38,6 +38,29 @@ export const bookContractSchema = z.object({
     protagonist: z.string().min(1).max(20),
     aliases: z.array(z.string().min(1).max(20)).max(4).optional(),
   }),
+  /** 全书登场人物：名字/角色/别名，正文只能使用登记过的名字 */
+  people: z
+    .array(
+      z.object({
+        name: z.string().min(1).max(20),
+        role: optStr(30),
+        aliases: z.array(z.string().min(1).max(20)).max(4).optional(),
+      }),
+    )
+    .max(16)
+    .optional(),
+  /** 贯穿全书的任务/悬赏：key 唯一，正文结算时对账 */
+  tasks: z
+    .array(
+      z.object({
+        key: z.string().min(2).max(30),
+        goal: z.string().min(2).max(120),
+        steps: optNum,
+        doneWhen: optStr(80),
+      }),
+    )
+    .max(8)
+    .optional(),
 });
 
 export type BookContract = z.infer<typeof bookContractSchema>;
@@ -79,6 +102,17 @@ export const chapterContractSchema = z.object({
   rankAfter: optStr(20),
   locationAfter: optStr(40),
   timeLeftAfter: z.array(z.object({ what: z.string().max(20), at: z.union([z.number(), z.string().max(20)]) })).max(3).optional(),
+  /** 本章推进/结算的任务：done 必须在正文里写出结算动作 */
+  taskProgress: z
+    .array(
+      z.object({
+        key: z.string().min(2).max(30),
+        status: z.enum(["open", "done", "failed"]),
+        note: optStr(60),
+      }),
+    )
+    .max(8)
+    .optional(),
   advances: optStr(120),
 });
 
@@ -398,6 +432,10 @@ export function renderChapterContract(c: ChapterContract | null): string {
   if (c.rankAfter) lines.push(`章末阶位：${c.rankAfter}`);
   if (c.locationAfter) lines.push(`章末位置：${c.locationAfter}`);
   if (c.timeLeftAfter?.length) lines.push(`章末倒计时：${c.timeLeftAfter.map((t) => `${t.what}=${t.at}`).join("；")}`);
+  if (c.taskProgress?.length) {
+    const label = { open: "进行中", done: "已完成", failed: "失败" } as const;
+    lines.push(`本章任务：${c.taskProgress.map((t) => `${t.key}=${label[t.status]}`).join("；")}`);
+  }
   return lines.join("\n");
 }
 
@@ -422,19 +460,25 @@ export function persistContract(
  */
 export function checkStateDrift(projectId: string, chapterIdx: number, db: Db): string[] {
   const cc = getContract<ChapterContract>(projectId, "chapter", chapterIdx, db)?.value;
-  if (!cc?.numbersAfter?.length) return [];
+  if (!cc) return [];
   const row = db
     .prepare("SELECT state_json FROM chapter_state WHERE project_id = ? AND chapter_idx = ?")
     .get(projectId, chapterIdx) as { state_json: string } | undefined;
   if (!row) return [];
   let numbers: { metric: string; value: number }[] = [];
+  let items: { name: string; status: string }[] = [];
   try {
-    numbers = (JSON.parse(row.state_json) as { numbers?: { metric: string; value: number }[] }).numbers ?? [];
+    const st = JSON.parse(row.state_json) as {
+      numbers?: { metric: string; value: number }[];
+      items?: { name: string; status: string }[];
+    };
+    numbers = st.numbers ?? [];
+    items = st.items ?? [];
   } catch {
     return [];
   }
   const drift: string[] = [];
-  for (const want of cc.numbersAfter) {
+  for (const want of cc.numbersAfter ?? []) {
     const got = numbers.find((n) => n.metric === want.metric);
     if (!got) {
       drift.push(`${want.metric}：章纲写 ${want.value}，正文未出现该数值`);
@@ -445,5 +489,35 @@ export function checkStateDrift(projectId: string, chapterIdx: number, db: Db): 
       drift.push(`${want.metric}：章纲写 ${want.value}，正文为 ${got.value}`);
     }
   }
+  for (const want of cc.itemsAfter ?? []) {
+    const got = items.find((i) => i.name === want.name || i.name.includes(want.name) || want.name.includes(i.name));
+    // 状态卡只登记「本章有明确状态变化」的物品（且上限 8 条）。没登记不等于正文写错，
+    // 拿缺席当矛盾会让每章结算都报假偏差；只有状态卡明确记了不同状态才算冲突。
+    if (!got) continue;
+    if (got.status !== want.status) {
+      drift.push(`物品「${want.name}」：章纲写 ${want.status}，正文为 ${got.status}`);
+    }
+  }
+  if (cc.taskProgress?.length) {
+    const text =
+      (db.prepare(`SELECT content FROM chapter WHERE project_id = ? AND chapter_idx = ?`).get(projectId, chapterIdx) as
+        | { content: string }
+        | undefined)?.content ?? "";
+    for (const t of cc.taskProgress) {
+      if (t.status !== "done") continue;
+      if (!mentionsText(text, t.key)) drift.push(`任务「${t.key}」：章纲标为已完成，但正文没有出现这个任务`);
+    }
+  }
   return drift;
+}
+
+/** 宽松提及：key 或其中任意 2 字片段出现在正文里 */
+function mentionsText(text: string, key: string): boolean {
+  if (!key) return true;
+  if (text.includes(key)) return true;
+  if (key.length < 2) return false;
+  for (let i = 0; i + 2 <= key.length; i++) {
+    if (text.includes(key.slice(i, i + 2))) return true;
+  }
+  return false;
 }

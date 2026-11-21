@@ -48,6 +48,15 @@ interface ForeshadowRow {
 
 const TERMINAL = new Set(["paid_off", "abandoned"]);
 
+/** 宽松提及：键名整体或任意 2 字片段出现在正文里 */
+function mentions(text: string, key: string): boolean {
+  if (!key) return true;
+  if (text.includes(key)) return true;
+  if (key.length < 2) return false;
+  for (let i = 0; i + 2 <= key.length; i++) if (text.includes(key.slice(i, i + 2))) return true;
+  return false;
+}
+
 function parseOps(raw: string | null): ForeshadowOp[] {
   if (!raw) return [];
   try {
@@ -104,6 +113,18 @@ export function syncForeshadowStatus(
     return result;
   }
 
+  // 已写正文：payoff 只有在该章正文确实写到这条伏笔时才成立；
+  // 只排了章纲、正文还没写的回收章不能提前标 paid_off。
+  const written = new Map<number, string>();
+  try {
+    const chs = db
+      .prepare(`SELECT chapter_idx, content FROM chapter WHERE project_id = ? AND chapter_idx <= ? AND word_count > 200`)
+      .all(projectId, through) as unknown as { chapter_idx: number; content: string }[];
+    for (const c of chs) written.set(c.chapter_idx, c.content);
+  } catch {
+    /* 读不到正文时退回旧的纯章纲回放 */
+  }
+
   // 回放后的目标状态先算在内存里，避免中途留下半套状态
   const desired = new Map<string, { status: string; payoff: number | null }>();
   for (const r of rows) desired.set(r.key, { status: r.status, payoff: r.payoff_chapter });
@@ -123,6 +144,12 @@ export function syncForeshadowStatus(
         continue;
       }
       if (op.action === "payoff") {
+        // 正文已写：必须在本章正文里写到这条伏笔才允许回收；否则降级为推进
+        const text = written.get(oc.chapter_idx);
+        if (text && text.length > 200 && !mentions(text, op.key)) {
+          if (cur.status !== "paid_off") cur.status = cur.status === "planned" ? "planted" : "developing";
+          continue;
+        }
         // 回收是最强的终态：即使之前是 planned 也直接 paid_off
         cur.status = "paid_off";
         cur.payoff = cur.payoff == null ? oc.chapter_idx : Math.min(cur.payoff, oc.chapter_idx);

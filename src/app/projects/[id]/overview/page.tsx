@@ -335,10 +335,16 @@ export default function OverviewPage() {
       const res = await fetch(`/api/projects/${id}/overview/commit`, { method: "POST" });
       const json = (await res.json()) as {
         ok: boolean;
-        data?: { result: { settings: number; characters: number; title: string } };
+        data?: { result: { settings: number; characters: number; title: string; warnings?: string[] } };
         error?: { message: string };
       };
       if (!json.ok) throw new Error(json.error?.message ?? "提交失败");
+      const warnings = json.data?.result.warnings ?? [];
+      if (warnings.length > 0) {
+        window.alert(
+          `提交成功，但有跨块一致性提示：\n${warnings.join("\n")}\n\n已写入设定提示，建议回到对应块补一句后再继续。`,
+        );
+      }
       router.push(`/projects/${id}/opening`);
     } catch (e) {
       setError((e as Error).message);

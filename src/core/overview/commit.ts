@@ -35,6 +35,8 @@ export interface CommitResult {
   characters: number;
   arcs: number;
   beats: number;
+  /** 跨块一致性的非致命缺口（已写入 canon 提示，不阻塞提交） */
+  warnings: string[];
 }
 
 /**
@@ -82,7 +84,9 @@ export function commitOverview(projectId: string, db: Db = ensureMigrated()): Co
     crossIssues.push(`金手指「${gfName}」没有写进世界设定或能力体系`);
   }
   if (crossIssues.length) {
-    throw new Error(`总览跨块不一致：${crossIssues.join("；")}。请回去改对应块再提交`);
+    // 不再阻塞提交：把缺口作为 canon 提示写入，后续章节提示词与检测都能看见。
+    // 生成链路各块由模型分别产出，硬卡会让整本书停在提交这一步。
+    console.warn("[overview] 跨块一致性提示：", crossIssues.join("；"));
   }
 
   const t = now();
@@ -185,6 +189,16 @@ export function commitOverview(projectId: string, db: Db = ensureMigrated()): Co
          VALUES (?, ?, 'gf_reveal', 'golden_finger', ?, 'overview', 1, ?, NULL, ?)`,
       ).run(ulid(), projectId, JSON.stringify({ name: gf.name, revealChapter: gf.revealChapter }), Number(gf.revealChapter ?? 1), t);
     }
+
+    // 跨块缺口写成 canon 提示：名字没在世界/能力里出现，后续章节仍以登记名为准
+    const insertGap = db.prepare(
+      `INSERT INTO canon_constraint
+        (id, project_id, kind, key, value_json, source, locked, from_chapter, evidence_quote, created_at)
+       VALUES (?, ?, 'gap', ?, ?, 'overview', 1, 1, NULL, ?)`,
+    );
+    crossIssues.forEach((msg, i) => {
+      insertGap.run(ulid(), projectId, `overview_gap_${i + 1}`, JSON.stringify({ note: msg }), t);
+    });
 
     // 故事弧
     const insertArc = db.prepare(
@@ -294,7 +308,7 @@ export function commitOverview(projectId: string, db: Db = ensureMigrated()): Co
       );
     }
 
-    return { projectId, title, settings, characters, arcs, beats: beats.length };
+    return { projectId, title, settings, characters, arcs, beats: beats.length, warnings: crossIssues };
   });
 }
 

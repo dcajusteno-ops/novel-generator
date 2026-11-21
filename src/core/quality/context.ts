@@ -2,6 +2,7 @@ import type { Db } from "../db/driver.ts";
 import { ensureMigrated } from "../db/migrate.ts";
 import type { CommercialIntensity } from "../skills/merge.ts";
 import type { GateContext } from "./gates.ts";
+import { resolveChapterBudget } from "../chapters/budget.ts";
 
 /**
  * 从库里拼出质检上下文。
@@ -19,16 +20,20 @@ export function buildGateContext(projectId: string, chapterIdx?: number, db: Db 
   const projWords = db
     .prepare(`SELECT chapter_words FROM project WHERE id = ?`)
     .get(projectId) as unknown as { chapter_words: number } | undefined;
-  ctx.targetWords = projWords?.chapter_words ?? 2300;
+  ctx.targetWords =
+    chapterIdx != null
+      ? resolveChapterBudget(projectId, chapterIdx, db).target
+      : Number(projWords?.chapter_words ?? 0) > 0
+        ? Number(projWords!.chapter_words)
+        : 2300;
 
   if (chapterIdx != null) {
     const oc = db
-      .prepare(`SELECT must_hit_json, hook_type, word_budget FROM outline_chapter WHERE project_id = ? AND chapter_idx = ?`)
+      .prepare(`SELECT must_hit_json, hook_type FROM outline_chapter WHERE project_id = ? AND chapter_idx = ?`)
       .get(projectId, chapterIdx) as unknown as
-      | { must_hit_json: string; hook_type: string | null; word_budget: number }
+      | { must_hit_json: string; hook_type: string | null }
       | undefined;
     if (oc) {
-      if (oc.word_budget > 0) ctx.targetWords = oc.word_budget;
       let mustHit: string[] = [];
       try {
         mustHit = JSON.parse(oc.must_hit_json ?? "[]") as string[];

@@ -12,30 +12,42 @@ type Ctx = { params: Promise<{ id: string }> };
 
 interface PendingRow {
   chapter_idx: number;
-  note: string;
-  updated_at: number;
+  note: string | null;
+  updated_at: number | null;
   word_count: number;
+  status: string | null;
 }
 
+/**
+ * 待结算 = 上次没对平（unresolved）+ 写完但从未结算过的章。
+ * 后者以前会被漏掉：开篇三章、旧版本生成的章都没有 chapter_settle 行。
+ */
 function pendingChapters(projectId: string) {
   const db = ensureMigrated();
   return db
     .prepare(
-      `SELECT cs.chapter_idx, cs.note, cs.updated_at, c.word_count
-         FROM chapter_settle cs
-         JOIN chapter c ON c.project_id = cs.project_id AND c.chapter_idx = cs.chapter_idx
-        WHERE cs.project_id = ? AND cs.status = 'unresolved' AND c.word_count > 300
-        ORDER BY cs.chapter_idx`,
+      `SELECT c.chapter_idx, cs.status, cs.note, cs.updated_at, c.word_count
+         FROM chapter c
+         LEFT JOIN chapter_settle cs
+           ON cs.project_id = c.project_id AND cs.chapter_idx = c.chapter_idx
+        WHERE c.project_id = ? AND c.word_count > 300
+          AND (cs.status = 'unresolved' OR cs.id IS NULL)
+        ORDER BY c.chapter_idx`,
     )
     .all(projectId) as unknown as PendingRow[];
 }
 
-/** 列出「结算未对平」的章，供页面批量重试 */
+/** 列出待结算章，供页面批量结算 */
 export async function GET(_req: Request, ctx: Ctx) {
   try {
     const { id } = await ctx.params;
     if (!getProject(id)) return fail("NOT_FOUND", "项目不存在", 404);
-    return ok({ pending: pendingChapters(id) });
+    const pending = pendingChapters(id);
+    return ok({
+      pending,
+      unsettled: pending.filter((r) => !r.status).length,
+      unresolved: pending.filter((r) => r.status === "unresolved").length,
+    });
   } catch (e) {
     return handleError(e);
   }

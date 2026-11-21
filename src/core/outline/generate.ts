@@ -20,6 +20,7 @@ import {
   volumeContractSchema,
   type BookContract,
 } from "./contract.ts";
+import { syncStoryFacts } from "../story/facts.ts";
 
 const actSchema = z.object({
   name: z.string().min(2).max(20),
@@ -539,9 +540,11 @@ export async function generateBookOutline(
     "    - keyItems：贯穿全书的关键物品及初始状态。",
     "    - timeFrame.countdown：如果有总倒计时，写清名称与初始值。",
     "    - names.protagonist：与主角名完全一致。",
+    "    - people：全书会反复登场的人物（name/role/aliases），名字一旦登记，正文不得再改称呼或新增别名。",
+    "    - tasks：贯穿全书的任务/悬赏（key/goal/doneWhen），key 要短而唯一，后续章纲用它推进状态。",
     "",
     "【输出格式 · 七个键：logline/theme/ending/acts/volumes/foreshadowPlan/detail】",
-    `{"logline":"...","theme":"...","ending":"...","acts":[{"name":"建置","goal":"...","turn":"..."}],"volumes":[{"idx":1,"title":"...","fromChapter":1,"toChapter":12,"goal":"..."}],"foreshadowPlan":[{"key":"...","plantAt":2,"dueAt":9}],"detail":{"readerPromise":"读者追这本书的具体承诺","coreConflict":"贯穿全书的对立：谁要什么、谁阻挡、为什么不能共存","protagonistArc":"主角从什么状态走到什么状态","worldStakes":"主角失败后世界/身边人会怎样","emotionalLine":"主要关系如何变化","openingPromise":"前三章给读者的承诺","midpoint":"全书中点发生什么、主角如何从被动转主动","climax":"全书高潮的对决与代价","darkNight":"主角最低谷失去什么","characterArcs":[{"name":"主角","role":"protagonist","want":"...","flaw":"...","arc":"...→..."}],"factions":[{"name":"...","goal":"...","resource":"...","conflict":"..."}],"subplots":[{"name":"...","setup":"...","payoff":"...","volumes":[1,3]}],"turningPoints":[{"volumeIdx":1,"event":"...","impact":"..."}],"powerProgression":[{"volumeIdx":1,"gain":"...","cost":"..."}],"pacingPlan":[{"volumeIdx":1,"pace":"fast","note":"..."}],"taboos":["全书不能出现的写法"],"contract":{"metrics":[{"name":"积分","start":1200,"min":0}],"powerLadder":["外门","内门","核心"],"keyItems":[{"name":"镇魂玺","initial":"遗失"}],"timeFrame":{"countdown":{"name":"寿元","start":30,"unit":"天"}},"names":{"protagonist":"主角名","aliases":[]}}}}`,
+    `{"logline":"...","theme":"...","ending":"...","acts":[{"name":"建置","goal":"...","turn":"..."}],"volumes":[{"idx":1,"title":"...","fromChapter":1,"toChapter":12,"goal":"..."}],"foreshadowPlan":[{"key":"...","plantAt":2,"dueAt":9}],"detail":{"readerPromise":"读者追这本书的具体承诺","coreConflict":"贯穿全书的对立：谁要什么、谁阻挡、为什么不能共存","protagonistArc":"主角从什么状态走到什么状态","worldStakes":"主角失败后世界/身边人会怎样","emotionalLine":"主要关系如何变化","openingPromise":"前三章给读者的承诺","midpoint":"全书中点发生什么、主角如何从被动转主动","climax":"全书高潮的对决与代价","darkNight":"主角最低谷失去什么","characterArcs":[{"name":"主角","role":"protagonist","want":"...","flaw":"...","arc":"...→..."}],"factions":[{"name":"...","goal":"...","resource":"...","conflict":"..."}],"subplots":[{"name":"...","setup":"...","payoff":"...","volumes":[1,3]}],"turningPoints":[{"volumeIdx":1,"event":"...","impact":"..."}],"powerProgression":[{"volumeIdx":1,"gain":"...","cost":"..."}],"pacingPlan":[{"volumeIdx":1,"pace":"fast","note":"..."}],"taboos":["全书不能出现的写法"],"contract":{"metrics":[{"name":"积分","start":1200,"min":0}],"powerLadder":["外门","内门","核心"],"keyItems":[{"name":"镇魂玺","initial":"遗失"}],"timeFrame":{"countdown":{"name":"寿元","start":30,"unit":"天"}},"names":{"protagonist":"主角名","aliases":[]},"people":[{"name":"沈昭","role":"主角","aliases":["阿昭"]},{"name":"周海","role":"反派","aliases":[]}],"tasks":[{"key":"清算周海","goal":"查清周海的罪证并让他付出代价","doneWhen":"周海认罪或被制服"}]}}}}`,
     "detail 是必填对象，不能省略；contract 也是 detail 的必填对象；数组里的每一项都必须是对象，不能只写字符串。",
     "volumes 的每一项必须是对象，不能只写数字；idx 从 1 开始递增。",
     "",
@@ -627,6 +630,8 @@ export async function generateBookOutline(
 
     if (value.detail.contract) {
       persistContract(projectId, "book", 0, value.detail.contract, [], db);
+      // 人物/物品/任务登记：后面写作与结算都按这份清单核对
+      syncStoryFacts(projectId, db);
     }
 
     // 卷骨架变了，旧卷纲与旧章纲都不再可信；卷纲要逐卷重生成

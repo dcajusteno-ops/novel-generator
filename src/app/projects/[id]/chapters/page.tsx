@@ -378,7 +378,7 @@ export default function ChaptersPage() {
   async function settleUnresolved() {
     if (settlePending <= 0) return;
     const go = window.confirm(
-      `对 ${settlePending} 章「结算待处理」的正文重结算？\n每章最多 3 次模型调用；对不平会自动回滚并保持待处理。`,
+      `对 ${settlePending} 章待结算正文执行章末结算？\n包含「上次未对平」和「从未结算」的章；每章最多 3 次模型调用，对不平会自动回滚并保持待处理。`,
     );
     if (!go) return;
     setSettleBusy(true);
@@ -737,7 +737,7 @@ export default function ChaptersPage() {
               disabled={settleBusy || bodyBusy || autoBusy || busy}
               title="对未对平的章逐章重结算：抽状态卡 → 对账 → 必要时补写 → 复抽确认"
             >
-              {settleBusy ? "结算中…" : `结算待处理（${settlePending}）`}
+              {settleBusy ? "结算中…" : `待结算（${settlePending}）`}
             </button>
           )}
         </div>

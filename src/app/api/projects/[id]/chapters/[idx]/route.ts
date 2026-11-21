@@ -3,6 +3,7 @@ import { now, ulid } from "@/core/util/id";
 import { countCjk } from "@/core/quality/metrics";
 import { refreshChapterDerived } from "@/core/chapters/derive";
 import { getSettleResult } from "@/core/chapters/settle";
+import { resolveChapterBudget } from "@/core/chapters/budget";
 import { handleError, fail, ok } from "@/server/http";
 
 export const runtime = "nodejs";
@@ -105,6 +106,10 @@ export async function GET(_req: Request, ctx: Ctx) {
         : null,
       summary: summary ?? null,
       settle: getSettleResult(id, chapterIdx, db),
+      budget: (() => {
+        const b = resolveChapterBudget(id, chapterIdx, db);
+        return { ...b, over: (ch?.word_count ?? 0) > b.softMax };
+      })(),
       quality: quality
         ? {
             metrics: JSON.parse(quality.metrics_json),

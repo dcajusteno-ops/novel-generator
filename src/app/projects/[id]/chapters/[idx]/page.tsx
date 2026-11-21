@@ -37,6 +37,7 @@ interface ChapterData {
   } | null;
   summary: { l1: string; l2: string; mood: string } | null;
   settle: { status: "clean" | "settled" | "unresolved" | "skipped"; drift: string[]; note: string; updatedAt: number } | null;
+  budget: { target: number; softMin: number; softMax: number; hardMax: number; over: boolean } | null;
   quality: { metrics: Record<string, unknown>; gates: Gate[]; verdict: string; stage: string } | null;
 }
 interface SettleRunView {
@@ -147,6 +148,7 @@ export default function ChapterEditor() {
   const [settling, setSettling] = useState(false);
   const [settleOpenAll, setSettleOpenAll] = useState(false);
   const [settleHistory, setSettleHistory] = useState<SettleRunView[]>([]);
+  const [trimming, setTrimming] = useState(false);
   const [notes, setNotes] = useState<ReviewNoteView[]>([]);
   const [notesBusy, setNotesBusy] = useState(false);
   const [noteInput, setNoteInput] = useState("");
@@ -449,6 +451,35 @@ export default function ChapterEditor() {
     }
   }
 
+  async function trimNow() {
+    if (dirty) {
+      setError("先保存当前修改，再压缩");
+      return;
+    }
+    if (!window.confirm("让模型整章压缩到字数预算：不删情节、不动数字和专名，结尾必须收住。失败会保留原文。继续？")) return;
+    setTrimming(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch(`/api/projects/${id}/chapters/${idx}/trim`, { method: "POST" });
+      const json = (await res.json()) as {
+        ok: boolean;
+        data?: { trimmed: boolean; before: number; after: number; reason?: string };
+        error?: { message: string };
+      };
+      if (!json.ok || !json.data) throw new Error(json.error?.message ?? "压缩失败");
+      const r = json.data;
+      setNotice(
+        r.trimmed ? `已压缩：${r.before} → ${r.after} 字` : `未压缩，原文保留${r.reason ? `（${r.reason}）` : ""}`,
+      );
+      await load();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setTrimming(false);
+    }
+  }
+
   async function settleNow() {
     if (dirty) {
       setError("先保存当前修改，再结算");
@@ -674,6 +705,36 @@ export default function ChapterEditor() {
                   {settling ? "结算中…" : "立即结算"}
                 </button>
               </section>
+            <section className="card p-4">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <h2 className="text-xs font-medium text-muted">字数预算</h2>
+                {data?.budget && (
+                  <span className={`text-2xs ${data.budget.over ? "text-warn" : "text-muted/60"}`}>
+                    {ch?.wordCount ?? 0} / {data.budget.softMax}
+                  </span>
+                )}
+              </div>
+              {data?.budget ? (
+                <>
+                  <p className="text-2xs leading-5 text-muted/60">
+                    目标 {data.budget.target} 字，允许 {data.budget.softMin}–{data.budget.softMax}；超过 {data.budget.hardMax}{" "}
+                    会由模型整章压缩（保留数字与专名，不删情节）。
+                  </p>
+                  {data.budget.over && (
+                    <button
+                      className="btn-ghost mt-2 w-full text-2xs"
+                      onClick={trimNow}
+                      disabled={trimming || busy !== "" || dirty}
+                      title={dirty ? "先保存当前修改再压缩" : "让模型压缩到预算内，失败保留原文"}
+                    >
+                      {trimming ? "压缩中…" : "压缩到预算"}
+                    </button>
+                  )}
+                </>
+              ) : (
+                <p className="text-2xs text-muted/50">还没有字数预算。</p>
+              )}
+            </section>
             <section className="card p-4">
               <div className="mb-2 flex items-center justify-between gap-2">
                 <h2 className="text-xs font-medium text-muted">质量门禁</h2>

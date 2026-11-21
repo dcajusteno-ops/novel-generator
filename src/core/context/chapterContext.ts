@@ -5,6 +5,8 @@ import { getProtagonistName } from "../db/repos/brief.ts";
 import { genreContract } from "../recipes/context.ts";
 import { renderStageSkills } from "../skills/loader.ts";
 import { policyOf } from "../skills/merge.ts";
+import { resolveChapterBudget } from "../chapters/budget.ts";
+import { renderStoryFacts } from "../story/facts.ts";
 import { estimateTokens } from "../llm/tokens.ts";
 import type { BookOutlineDetail } from "../outline/generate.ts";
 import { renderStateBlock } from "../state/state.ts";
@@ -65,6 +67,7 @@ export function buildChapterContext(projectId: string, chapterIdx: number, db: D
     .prepare(`SELECT commercial_intensity, tone FROM style_profile WHERE project_id = ?`)
     .get(projectId) as unknown as { commercial_intensity: string; tone: string } | undefined;
   const policy = policyOf(style?.commercial_intensity ?? "strong");
+  const budget = resolveChapterBudget(projectId, chapterIdx, db);
   const tone = TONE_LABEL[style?.tone ?? "terse"] ?? TONE_LABEL.terse;
 
   const oc = db
@@ -362,7 +365,8 @@ export function buildChapterContext(projectId: string, chapterIdx: number, db: D
         castNames.length ? `出场人物：${castNames.join("、")}` : "",
         mustHit.length ? `必须兑现：\n${mustHit.map((m) => `  · ${m}`).join("\n")}` : "",
         hookLine,
-        `目标字数：约 ${oc.word_budget} 字（${policy.words[0]}–${policy.words[1]} 之间）`,
+        `目标字数：${budget.target} 字（允许 ${budget.softMin}–${budget.softMax} 字；超过 ${budget.hardMax} 字会被压缩）`,
+        `长度纪律：成稿必须落在 ${budget.softMin}–${budget.softMax} 字。写完后自己数一遍；超过 ${budget.softMax} 字就删减次要过场与重复心理描写后再输出，不要交付超长稿。`,
       ]
         .filter(Boolean)
         .join("\n")
@@ -377,6 +381,8 @@ export function buildChapterContext(projectId: string, chapterIdx: number, db: D
     .filter(Boolean)
     .join("\n");
 
+  const storyFactsText = renderStoryFacts(projectId, db, 700);
+
   const S = [
     seg("genre", "题材契约", contract || "（无）"),
     seg("world", "世界硬约束", project.world_digest ?? "（未生成）", false, project.world_digest ? undefined : "缺 world_digest"),
@@ -386,6 +392,7 @@ export function buildChapterContext(projectId: string, chapterIdx: number, db: D
     seg("volume", "本卷卷纲", volText),
     seg("state", "当前状态（数值/物品/阶位以这里为准）", stateBlock || "（暂无状态卡：从本章起按正文自己记录的状态推进，不要与最近几章冲突）"),
     seg("contract", "设定契约（本章必须落到这些值）", contractText || "（本章还没有契约：仍以状态卡与章纲为准，不要自造新的数值/物品）"),
+    seg("facts", "全书事实（名字/物品/任务）", storyFactsText || "（还没有事实登记：人物名、物品与任务状态以状态卡与章纲为准）"),
     seg("recent", "近六章脉络", recentBlock || "（前情不足六章）"),
     seg("prevSummary", "上一章摘要", prevSummaryText || "（暂无摘要，使用上一章末尾）"),
     seg("prev", "上一章末尾", prevTail || "（第一章，无前文）"),
@@ -418,6 +425,8 @@ export function buildChapterContext(projectId: string, chapterIdx: number, db: D
     "16. 如果【本章章纲】与【本卷卷纲】冲突，以本章章纲为准，但必须保持本卷目标不变；不要新增未登记的核心设定。",
     "17. 【必须兑现】是硬指标：每一条都要在正文里发生，不能只用一句总结带过。",
     "18. 数值、物品归属/消耗、阶位、倒计时以【当前状态】为权威基线：变化必须在正文里写明原因（获得/消耗/转让/突破），不得无故改回旧值，也不得凭空多出或消失。",
+    "19. 人物名、别名、物品与任务状态以【全书事实】为准：同一人只能用登记名或登记别名，任务只能写到契约标明的状态，禁止临时改名、换称呼、跳过任务结算。",
+    "20. 严格遵守【目标字数】区间：超出上限就是不合格稿；宁可少写一个过场，也不要靠堆描写凑字数。",
     "",
     renderStageSkills("chapter"),
   ].join("\n");
