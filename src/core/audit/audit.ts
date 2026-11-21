@@ -7,7 +7,7 @@ import { callJson } from "../llm/callJson.ts";
 import { now, ulid } from "../util/id.ts";
 import { genreContract } from "../recipes/context.ts";
 import type { JobProgress } from "../jobs/runner.ts";
-import { reviewFactsByCandidates } from "../continuity/factReview.ts";
+import { verifyContinuity } from "../continuity/verify.ts";
 
 const evidenceSchema = z.object({
   chapter: z.number().int().min(1),
@@ -794,9 +794,9 @@ export async function runAudit(
   const local = collectLocalIssues(projectId, from, to, db, rows, scope, outlines, volumeRows);
 
   if (opts.mode === "facts") {
-    ctx.setProgress({ message: "本地结构检查完成，开始事实候选核对…", done: 0, total: 1 });
-    const r = await reviewFactsByCandidates(projectId, { from, to }, { signal: ctx.signal, setProgress: ctx.setProgress }, db);
-    const grounded = groundAuditIssues(projectId, [...local, ...r.issues], db);
+    ctx.setProgress({ message: "本地结构检查完成，开始规则扫描（不调用模型）…", done: 0, total: 1 });
+    const rules = verifyContinuity(projectId, db, { from, to });
+    const grounded = groundAuditIssues(projectId, [...local, ...rules], db);
     const issues = dedupeAuditIssues(grounded.issues)
       .filter((i) => i.chapters.length > 0 || i.source === "local")
       .sort(auditIssueOrder);
@@ -812,7 +812,7 @@ export async function runAudit(
         summaries: scope.filter((c) => summaries.has(c.chapter_idx)).length,
         failedChunks: 0,
         unverified: grounded.unverified,
-        rawLlm: r.calls,
+        rawLlm: 0,
       },
       summary: {
         errors: issues.filter((i) => i.severity === "error").length,
@@ -824,7 +824,7 @@ export async function runAudit(
     };
     if (opts.persist !== false) saveAuditReport(projectId, report, db);
     ctx.setProgress({
-      message: `事实候选检测完成：${report.summary.errors} 个错误 / ${report.summary.warnings} 个警告（调用 ${r.calls} 次）`,
+      message: `规则检测完成：${report.summary.errors} 个错误 / ${report.summary.warnings} 个警告（0 次模型调用）`,
       done: 1,
       total: 1,
     });

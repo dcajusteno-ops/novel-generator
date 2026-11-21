@@ -2,12 +2,13 @@
 
 ## v0.0.6.2 - 2026-11-21
 
-### 快速事实检测（可选模式）
+### 快速规则检测（可选模式，0 次模型调用）
 
-- 新增 src/core/continuity/factReview.ts：每 10 章一次「摘要 + 状态卡」候选筛选，再对相关章节正文做二次确认并逐字取证；无候选不发起第二次调用。
-- runAudit 新增 `mode: "full" | "facts"`；POST /api/projects/[id]/audit 接受 `{mode}`；检测页新增「完整检测 / 快速（事实候选）」下拉。
-- 实测（8 章样书）：快速 2 次调用 / 约 10 秒 / 6 条 error；完整约 9 次检测调用 / 22 条。候选阶段偶发空返回，默认仍为完整检测。
-- 新增 tests/factReview.test.ts（2 例）；tests/factAudit.test.ts 增至 5 例；全套 55/55。
+- runAudit 新增 `mode: "full" | "facts"`：facts 模式只跑确定性规则（verifyContinuity 的数值算术、物品复得、任务重复、别名冲突、倒计时、负数/同章双余额）加本地结构检查，不调用模型。
+- POST /api/projects/[id]/audit 接受 `{mode}`；检测页新增「完整检测 / 快速（规则检测）」下拉，报告标注 `mode:"facts"` 并显示提示条。
+- 实测（8 章样书）：快速 0 次调用 / 约 1 秒 / 5 条 error，连跑 3 次结果一致；完整约 9 次检测调用 / 17–22 条。
+- 过程记录：曾实现「模型看摘要找候选 + 读相关章确认」的 2 次调用方案（factReview.ts），可出 6 条真问题，但 3 次重跑 2 次候选为空，稳定性不达标，已回退删除。
+- tests/factAudit.test.ts 增至 5 例；全套 53/53。
 
 ## v0.0.6.1 - 2026-11-21
 

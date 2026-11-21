@@ -446,10 +446,10 @@ export default function AuditPage() {
                 value={auditMode}
                 onChange={(e) => setAuditMode(e.target.value === "facts" ? "facts" : "full")}
                 disabled={loading}
-                title="完整检测逐段读正文，准确但调用多；快速事实检测先看摘要/状态卡找候选，调用少但可能漏报"
+                title="完整检测让模型逐段读正文，能发现叙事性矛盾但调用多；快速规则检测不调用模型，只核对数值/物品/任务/别名等确定性事实，秒级返回"
               >
                 <option value="full">完整检测</option>
-                <option value="facts">快速（事实候选）</option>
+                <option value="facts">快速（规则检测）</option>
               </select>
               <button className="btn-ghost text-2xs" onClick={start} disabled={loading}>
                 {report ? "重新检测" : "开始检测"}
@@ -539,7 +539,7 @@ export default function AuditPage() {
 
           {report.mode === "facts" && (
             <div className="mb-3 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-2xs text-warn">
-              这份报告来自「快速（事实候选）」检测：调用少、速度快，但召回低于完整检测，且候选阶段可能偶发空返回。正式验收请用「完整检测」再跑一次。
+              这份报告来自「快速（规则检测）」：不调用模型，只核对数值算术、物品复得、任务重复、别名冲突等确定性事实，秒级返回。叙事性矛盾（人物动机、信息越界、时间线说法）仍需「完整检测」。
             </div>
           )}
 
