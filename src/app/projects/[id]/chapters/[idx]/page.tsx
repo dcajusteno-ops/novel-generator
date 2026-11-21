@@ -517,9 +517,24 @@ export default function ChapterEditor() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ content: draft }),
       });
-      const json = (await res.json()) as { ok: boolean; error?: { message: string } };
+      const json = (await res.json()) as {
+        ok: boolean;
+        error?: { message: string };
+        data?: { ruleIssues?: { type: string; description: string }[] };
+      };
       if (!json.ok) throw new Error(json.error?.message ?? "保存失败");
-      setNotice("已保存为新版本");
+      const issues = json.data?.ruleIssues ?? [];
+      if (issues.length > 0) {
+        const head = issues
+          .slice(0, 2)
+          .map((i) => `${i.type}：${i.description}`)
+          .join("；");
+        setNotice(
+          `已保存为新版本，但规则自检发现 ${issues.length} 处冲突：${head}${issues.length > 2 ? "…" : ""}。可到「质量」页签点「重新体检」或一键修。`,
+        );
+      } else {
+        setNotice("已保存为新版本，规则自检通过");
+      }
       await load();
     } catch (e) {
       setError((e as Error).message);

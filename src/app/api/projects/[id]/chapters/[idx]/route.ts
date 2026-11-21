@@ -1,6 +1,7 @@
 import { ensureMigrated } from "@/core/db/migrate";
 import { now, ulid } from "@/core/util/id";
 import { countCjk } from "@/core/quality/metrics";
+import { verifyContinuity } from "@/core/continuity/verify.ts";
 import { refreshChapterDerived } from "@/core/chapters/derive";
 import { getSettleResult } from "@/core/chapters/settle";
 import { resolveChapterBudget } from "@/core/chapters/budget";
@@ -199,7 +200,17 @@ export async function PATCH(req: Request, ctx: Ctx) {
     // 手改后必须重算派生数据：旧摘要/状态卡/台账缓存/FTS 都会继续误导下一章
     await refreshChapterDerived(id, chapterIdx, db, { summary: cjk > 200, state: cjk > 200 });
 
-    return ok({ version, wordCount: cjk });
+    // 保存后立刻跑确定性规则自检：只报告，不撤销保存；有硬冲突时保持 needs_review
+    let ruleIssues: { type: string; description: string }[] = [];
+    try {
+      ruleIssues = verifyContinuity(id, db, { from: chapterIdx, to: chapterIdx })
+        .filter((i) => i.severity === "error")
+        .map((i) => ({ type: i.type, description: i.description }));
+    } catch {
+      ruleIssues = [];
+    }
+
+    return ok({ version, wordCount: cjk, ruleIssues });
   } catch (e) {
     return handleError(e);
   }

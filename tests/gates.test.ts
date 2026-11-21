@@ -67,3 +67,28 @@ test("字数在 60% 到 115% 之间 → 字数区间都 pass", () => {
   assert.equal(g.find((x) => x.key === "words")?.status, "pass");
   assert.equal(g.find((x) => x.key === "wordCeiling")?.status, "pass");
 });
+﻿
+test("规则自检有冲突 → 设定一致性门禁 fail 并列出冲突", () => {
+  const g = evaluateGates(computeMetrics(sized(1200)), {
+    ...baseCtx,
+    text: "张三走进房间，他叫张三。",
+    knownNames: ["张三"],
+    ruleIssues: [{ type: "数值", description: "积分出现负数（-35）" }],
+  });
+  const c = g.find((x) => x.key === "consistency");
+  assert.equal(c?.status, "fail");
+  assert.equal(c?.level, "error");
+  assert.match(c?.detail ?? "", /积分出现负数/);
+});
+
+test("规则自检无冲突 → 设定一致性 pass 并注明已自检", () => {
+  const g = evaluateGates(computeMetrics(sized(1200)), {
+    ...baseCtx,
+    text: "张三走进房间，他叫张三。",
+    knownNames: ["张三"],
+    ruleIssues: [],
+  });
+  const c = g.find((x) => x.key === "consistency");
+  assert.equal(c?.status, "pass");
+  assert.match(c?.detail ?? "", /规则自检未发现/);
+});

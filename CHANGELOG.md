@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.0.6.3 - 2026-11-21
+
+### 保存时规则自检与「设定一致性」门禁
+
+- `PATCH /api/projects/[id]/chapters/[idx]` 保存后立即跑确定性规则（数值算术、负数/同章双余额、物品复得、任务重复、别名冲突、倒计时），返回 `ruleIssues`；章节页提示「规则自检发现 N 处冲突」并给首两条摘要。
+- 门禁 10「设定一致性」不再永远 skipped：`buildGateContext` 为本章计算规则冲突，有 error 级冲突即 fail（level=error）并在 detail 列前三条；无规则数据时退回专名核对，仍无数据才 skip。
+- 影响：`POST /chapters/[idx]/check` 与所有重新体检入口都会在确定性矛盾存在时判 fail，章节保持 needs_review；不调模型、毫秒级。
+- 单测：`tests/gates.test.ts` 增 2 例（有冲突 fail 并列冲突、无冲突 pass 且注明已自检）；全套 55/55。
+- 实测（8 章样书）：第 1 章 2 处、第 7 章 1 处，门禁 10 均正确 fail 并列出原文冲突。
+
 ## v0.0.6.2 - 2026-11-21
 
 ### 快速规则检测（可选模式，0 次模型调用）

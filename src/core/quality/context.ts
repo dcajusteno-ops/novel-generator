@@ -3,6 +3,7 @@ import { ensureMigrated } from "../db/migrate.ts";
 import type { CommercialIntensity } from "../skills/merge.ts";
 import type { GateContext } from "./gates.ts";
 import { resolveChapterBudget } from "../chapters/budget.ts";
+import { verifyContinuity } from "../continuity/verify.ts";
 
 /**
  * 从库里拼出质检上下文。
@@ -62,6 +63,16 @@ export function buildGateContext(projectId: string, chapterIdx?: number, db: Db 
       .prepare(`SELECT content FROM chapter WHERE project_id = ? AND chapter_idx = ?`)
       .get(projectId, chapterIdx) as unknown as { content: string } | undefined;
     if (ch?.content) ctx.text = ch.content;
+
+    // 确定性规则自检：数值算术/物品复得/任务重复/别名/倒计时/负数。
+    // 规则不可用时保持 undefined，门禁 10 会明确 skip，而不是假装通过。
+    try {
+      ctx.ruleIssues = verifyContinuity(projectId, db, { from: chapterIdx, to: chapterIdx })
+        .filter((i) => i.severity === "error")
+        .map((i) => ({ type: i.type, description: i.description }));
+    } catch {
+      ctx.ruleIssues = undefined;
+    }
   }
 
   // 伏笔并发数：只算「这一章前后真的会收」的，而不是全书所有未回收线索。

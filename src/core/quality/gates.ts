@@ -33,6 +33,8 @@ export interface GateContext {
   targetWords?: number;
   /** 本章正文；规则层核对专名/视角用，不传则对应门禁明确 skip */
   text?: string;
+  /** 本章确定性规则冲突（数值算术/物品复得/任务重复/别名/倒计时）；undefined = 未跑规则 */
+  ruleIssues?: { type: string; description: string }[];
 }
 
 /** 前 100 字里出现这些，视为"进冲突了" */
@@ -267,10 +269,25 @@ export function evaluateGates(m: Metrics, ctx: GateContext): GateResult[] {
     });
   }
 
-  // 10 一致性：规则层只能核对「已登记专名是否还在用」；语义比对交给检测页
+  // 10 一致性：优先用确定性规则（数值算术/物品/任务/别名/倒计时），没有规则数据时退回专名核对
   {
     const names = (ctx.knownNames ?? []).filter((n) => n.length >= 2);
-    if (!ctx.text || names.length === 0) {
+    const rules = ctx.ruleIssues;
+    if (rules && rules.length > 0) {
+      results.push({
+        id: 10,
+        key: "consistency",
+        name: "设定一致性",
+        level: "error",
+        status: "fail",
+        value: `${rules.length} 处规则冲突`,
+        expected: "数值 / 物品 / 任务 / 时间线与已写正文一致",
+        detail: rules
+          .slice(0, 3)
+          .map((r) => `${r.type}：${r.description}`)
+          .join("；"),
+      });
+    } else if (!ctx.text || names.length === 0) {
       results.push({
         id: 10,
         key: "consistency",
@@ -289,10 +306,14 @@ export function evaluateGates(m: Metrics, ctx: GateContext): GateResult[] {
         name: "设定一致性",
         level: "warn",
         status: pass ? "pass" : "fail",
-        value: pass ? `出现 ${seen.length}/${names.length} 个已登记专名` : "正文没有出现任何已登记专名",
+        value: pass
+          ? `出现 ${seen.length}/${names.length} 个已登记专名`
+          : "正文没有出现任何已登记专名",
         expected: "人名/地名/组织名沿用登记表",
         detail: pass
-          ? undefined
+          ? rules
+            ? "规则自检未发现数值/物品/任务冲突"
+            : undefined
           : "可能是新名字顶替了旧名字，或整章跑题；语义级一致性仍由检测页核对",
       });
     }
