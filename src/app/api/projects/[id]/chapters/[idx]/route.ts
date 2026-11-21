@@ -79,7 +79,19 @@ export async function GET(_req: Request, ctx: Ctx) {
           | undefined)
       : undefined;
 
+    let ruleIssues: { type: string; description: string }[] = [];
+    if (ch) {
+      try {
+        ruleIssues = verifyContinuity(id, db, { from: chapterIdx, to: chapterIdx })
+          .filter((i) => i.severity === "error")
+          .map((i) => ({ type: i.type, description: i.description }));
+      } catch {
+        ruleIssues = [];
+      }
+    }
+
     return ok({
+      ruleIssues,
       chapter: ch
         ? {
             id: ch.id,

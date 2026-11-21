@@ -11,6 +11,7 @@ import { countCjk } from "../quality/metrics.ts";
 import { cleanChapterText } from "../chapters/write.ts";
 import { renderStateBlock } from "../state/state.ts";
 import { listFacts } from "../continuity/facts.ts";
+import { verifyContinuity } from "../continuity/verify.ts";
 import {
   auditIssueOrder,
   auditIssueSchema,
@@ -464,6 +465,118 @@ function snapshotsToFixed(projectId: string, res: ApplyPatchesResult, issueCount
  * 一键修复：逐条走「模型出最小补丁 → 程序校验替换 → 单条验证」。
  * 不再整章重写、不再自动全书复检：每条问题独立收敛，失败只影响自己。
  */
+
+export interface RuleFixResult {
+  done: number;
+  failed: number;
+  skipped: number;
+  notes: { type: string; note: string }[];
+  remaining: { type: string; description: string }[];
+}
+
+/**
+ * 章节页「规则自检 → 一键修复」：只处理本章的确定性规则冲突，
+ * 走与批量修复相同的 定位→打补丁→复检→失败回滚 流程，不整章重写。
+ */
+export async function fixChapterRuleIssues(
+  projectId: string,
+  chapterIdx: number,
+  ctx: FixContext,
+  db: Db = ensureMigrated(),
+): Promise<RuleFixResult> {
+  const collect = () =>
+    verifyContinuity(projectId, db, { from: chapterIdx, to: chapterIdx }).filter(
+      (i) => i.severity === "error" && i.chapters.includes(chapterIdx),
+    );
+
+  const rules = collect();
+  let done = 0;
+  let failed = 0;
+  let skipped = 0;
+  const notes: { type: string; note: string }[] = [];
+
+  for (const issue of rules) {
+    if (ctx.signal.aborted) throw new Error("已停止");
+    if (!isFixable(issue)) {
+      skipped += 1;
+      notes.push({ type: issue.type, note: "没有原文证据，转人工" });
+      continue;
+    }
+    const authority = /能力|物品|设定|时间线/.test(issue.type)
+      ? renderStateBlock(projectId, chapterIdx, db)
+      : "";
+    const numeric = /积分|余额|寿命|融合度|倒计时|清醒度|意识稳定|完整度|污染率|修正值|阶位|等级/.test(
+      `${issue.type} ${issue.description}`,
+    );
+
+    let res: ApplyPatchesResult | null = null;
+    try {
+      if (numeric) {
+        const r = await editNumbers(projectId, issue, db, { signal: ctx.signal, authorityBlock: authority });
+        res = r.result;
+        if (!res || res.applied.length === 0) {
+          const s2 = await fixIssueBySentence(projectId, issue, db, {
+            signal: ctx.signal,
+            authorityBlock: authority,
+            feedback: r.note,
+          });
+          if (s2.result?.applied.length) res = s2.result;
+        }
+      } else {
+        const p2 = await proposePatches(projectId, issue, db, { signal: ctx.signal, authorityBlock: authority });
+        if (p2.patches.length) {
+          res = await applyPatches(projectId, p2.patches, db, { note: "规则冲突修复" });
+        }
+        if (!res || res.applied.length === 0) {
+          const s2 = await fixIssueBySentence(projectId, issue, db, {
+            signal: ctx.signal,
+            authorityBlock: authority,
+            feedback: p2.note,
+          });
+          if (s2.result?.applied.length) res = s2.result;
+        }
+      }
+    } catch (e) {
+      failed += 1;
+      notes.push({ type: issue.type, note: (e as Error).message });
+      continue;
+    }
+
+    if (!res || res.applied.length === 0) {
+      failed += 1;
+      notes.push({ type: issue.type, note: "定位失败，转人工" });
+      continue;
+    }
+
+    // 规则问题用「重跑规则」判定是否解决：确定性、0 调用，也不会因为补丁新增的句子被模型误判
+    if (introducedHardConflict(res)) {
+      restoreChapters(projectId, res, db);
+      failed += 1;
+      notes.push({ type: issue.type, note: "补丁把数值改成了负数，已回滚" });
+      continue;
+    }
+    const still = collect().some(
+      (r) => r.type === issue.type && r.chapters.some((c) => issue.chapters.includes(c)),
+    );
+    if (still) {
+      restoreChapters(projectId, res, db);
+      failed += 1;
+      notes.push({ type: issue.type, note: "规则复检仍有同类冲突，已回滚" });
+      continue;
+    }
+    done += 1;
+    notes.push({ type: issue.type, note: "规则复检通过" });
+    try {
+      await summarizeChapter(projectId, chapterIdx, db);
+    } catch {
+      /* 摘要失败不影响修复结果 */
+    }
+  }
+
+  const remaining = collect().map((i) => ({ type: i.type, description: i.description }));
+  return { done, failed, skipped, notes, remaining };
+}
+
 export async function fixAuditIssues(
   projectId: string,
   issueIndexes: number[] | undefined,

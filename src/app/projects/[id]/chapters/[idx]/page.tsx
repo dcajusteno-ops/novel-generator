@@ -38,6 +38,7 @@ interface ChapterData {
   summary: { l1: string; l2: string; mood: string } | null;
   settle: { status: "clean" | "settled" | "unresolved" | "skipped"; drift: string[]; note: string; updatedAt: number } | null;
   budget: { target: number; softMin: number; softMax: number; hardMax: number; over: boolean } | null;
+  ruleIssues?: { type: string; description: string }[];
   quality: { metrics: Record<string, unknown>; gates: Gate[]; verdict: string; stage: string } | null;
 }
 interface SettleRunView {
@@ -146,6 +147,7 @@ export default function ChapterEditor() {
   const [ctxError, setCtxError] = useState<string | null>(null);
   const [rechecking, setRechecking] = useState(false);
   const [settling, setSettling] = useState(false);
+  const [ruleBusy, setRuleBusy] = useState(false);
   const [settleOpenAll, setSettleOpenAll] = useState(false);
   const [settleHistory, setSettleHistory] = useState<SettleRunView[]>([]);
   const [trimming, setTrimming] = useState(false);
@@ -508,6 +510,40 @@ export default function ChapterEditor() {
     }
   }
 
+  async function fixRules() {
+    setRuleBusy(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/projects/${id}/chapters/${idx}/rules/fix`, { method: "POST" });
+      const json = (await res.json()) as {
+        ok: boolean;
+        error?: { message: string };
+        data?: {
+          done: number;
+          failed: number;
+          skipped: number;
+          notes: { type: string; note: string }[];
+          remaining: { type: string; description: string }[];
+        };
+      };
+      if (!json.ok) throw new Error(json.error?.message ?? "修复失败");
+      const d = json.data!;
+      const tail = d.notes
+        .filter((n) => n.note)
+        .slice(0, 2)
+        .map((n) => `${n.type}：${n.note}`)
+        .join("；");
+      setNotice(
+        `规则修复：解决 ${d.done}，失败 ${d.failed}，跳过 ${d.skipped}，剩余 ${d.remaining.length}${tail ? `（${tail}）` : ""}`,
+      );
+      await load();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setRuleBusy(false);
+    }
+  }
+
   async function save() {
     setBusy("save");
     setError(null);
@@ -652,6 +688,31 @@ export default function ChapterEditor() {
 
           {tab === "quality" ? (
             <>
+              {data?.ruleIssues && data.ruleIssues.length > 0 && (
+                <section className="card border-warn/30 p-4">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <h2 className="text-xs font-medium text-muted">规则自检</h2>
+                    <span className="text-2xs text-warn">{data.ruleIssues.length} 处冲突</span>
+                  </div>
+                  <p className="text-2xs leading-5 text-muted/60">
+                    不调模型，只核对数值算术、物品复得、任务重复、别名与倒计时。修复走定点补丁，改不动会回滚。
+                  </p>
+                  <div className="mt-2 space-y-1">
+                    {data.ruleIssues.slice(0, 6).map((r, i) => (
+                      <div key={i} className="text-2xs leading-5 text-warn/80">
+                        · {r.type}：{r.description}
+                      </div>
+                    ))}
+                  </div>
+                  <button
+                    className="btn-primary mt-3 w-full text-2xs"
+                    disabled={ruleBusy}
+                    onClick={() => void fixRules()}
+                  >
+                    {ruleBusy ? "修复中…" : "一键修复本章规则冲突"}
+                  </button>
+                </section>
+              )}
               <section className="card p-4">
                 <div className="mb-2 flex items-center justify-between gap-2">
                   <h2 className="text-xs font-medium text-muted">章末结算</h2>
