@@ -29,10 +29,37 @@ interface StateRow {
 
 const NON_NEGATIVE = ["积分", "寿命", "融合度", "清醒度", "意识稳定性", "完整度", "污染率"];
 const METRICS = ["积分", "寿命", "融合度", "清醒度", "意识稳定性", "完整度", "污染率", "倒计时"];
+const PERCENT_METRICS = ["融合度", "清醒度", "意识稳定性", "完整度", "污染率"];
+
+function orderedValues(list: BalancePoint[]): number[] {
+  return list
+    .map((p) => (p.kind === "transition" ? p.values[p.values.length - 1] : p.values[0]))
+    .filter((v): v is number => v != null);
+}
+
+function isMonotonic(values: number[]): boolean {
+  let up = true;
+  let down = true;
+  for (let i = 1; i < values.length; i++) {
+    if (values[i]! < values[i - 1]!) up = false;
+    if (values[i]! > values[i - 1]!) down = false;
+  }
+  return up || down;
+}
 const RESET_RE = /重置|重新计时|刷新|新的倒计时|重新开始计时|恢复计时/;
 const RANK_RE = /突破|晋升|进阶|升至|升为|跌落|降级|掉到|掉回|封为|成为|晋级/;
 const MOVE_RE = /传送|抵达|来到|赶到|进入|前往|回到|走出|离开|飞去|瞬移|赶到|动身/;
 const REACQUIRE_RE = /拿回|找回|捡回|修复|重铸|归还|还回|再造|另一[把枚件]|重新获得|失而复得/;
+// “负数/透支”在本书里可能是作者明写的欠债机制（如“积分为负值，进入休眠模式”“记账”），
+// 有这类说明时不算硬伤；否则才报负数错误。
+const DEBT_RE = /负值|负数|透支|欠债|欠款|负债|赊账|记账|记在.{0,6}账|信用分|休眠模式|饥饿模式|倒欠/;
+// 两个余额之间只要写了收支/涨跌过程，就不算“没有变化说明”。
+const CHANGE_RE = /扣除|扣掉|划扣|消耗|支付|花费|用掉|烧掉|兑换|透支|奖励|获得|到账|返还|结算|补发|赚取|提升|恢复|上调|回调|上涨|增加|降至|下降|跌至|掉到|变为|改成/;
+
+/** 该章是否明写了欠债/透支机制（一旦建立，章内负数都算作者设定） */
+export function hasDebtExplanation(text: string, _quote: string): boolean {
+  return DEBT_RE.test(text);
+}
 
 function issue(params: {
   kind: string;
@@ -103,6 +130,7 @@ export function verifyContinuity(projectId: string, db: Db = ensureMigrated(), o
         if (p.kind === "delta") continue;
         const bad = p.values.filter((v) => v < 0);
         if (!bad.length) continue;
+        if (hasDebtExplanation(text.get(p.chapter) ?? "", p.quote)) continue;
         out.push(
           issue({
             kind: "number",
@@ -130,6 +158,24 @@ export function verifyContinuity(projectId: string, db: Db = ensureMigrated(), o
       const hasTransition = list.some((p) => p.kind === "transition");
       const vals = [...new Set(list.map((p) => (p.kind === "transition" ? p.values[p.values.length - 1] : p.values[0])).filter((v): v is number => v != null))];
       if (hasTransition || vals.length < 2) continue;
+      // 百分比类指标在一章里单调爬升/下降（融合度 5→20→42→68）是正常的成长描写，不算矛盾。
+      const orderedVals = orderedValues(list);
+      if (PERCENT_METRICS.includes(metric) && isMonotonic(orderedVals)) continue;
+      const body = text.get(ch) ?? "";
+      const ordered = [...list]
+        .map((p) => ({ p, i: body.indexOf(p.quote) }))
+        .sort((a, b) => a.i - b.i);
+      let unexplained = false;
+      for (let k = 1; k < ordered.length; k++) {
+        const a = ordered[k - 1]!;
+        const b = ordered[k]!;
+        const between = body.slice(a.i + a.p.quote.length, b.i);
+        if (!CHANGE_RE.test(between)) {
+          unexplained = true;
+          break;
+        }
+      }
+      if (!unexplained) continue;
       out.push(
         issue({
           kind: metric === "倒计时" ? "countdown" : "number",
