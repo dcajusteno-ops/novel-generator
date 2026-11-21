@@ -3,7 +3,7 @@ import { getProject } from "../db/repos/project.ts";
 import { writeChapter } from "./write.ts";
 import { summarizeChapter } from "./summary.ts";
 import { extractChapterState } from "../state/state.ts";
-import { checkStateDrift } from "../outline/contract.ts";
+import { settleChapter } from "./settle.ts";
 import { generateChapterOutlines } from "../outline/chapters.ts";
 import { findNextChapter, ensureVolumeOutlines } from "./pipeline.ts";
 import { saveWritingGoal } from "../goals/store.ts";
@@ -62,6 +62,7 @@ export async function runAutopilot(
   let chunkDone = 0;
   let summaryFailed = 0;
   let stateFailed = 0;
+  let settleFailed = 0;
   let consecutiveFail = 0;
 
   const base = () => ({
@@ -164,14 +165,20 @@ export async function runAutopilot(
       return { written, outlines, words: totalWords(), reason: "blocked" };
     }
     if (stateOk) {
-      // 章纲契约对齐：偏差只提示并置 needs_review，不自动改正文
-      const drift = checkStateDrift(projectId, next.idx, db);
-      if (drift.length) {
-        db.prepare(
-          "UPDATE chapter SET status = 'needs_review', updated_at = ? WHERE project_id = ? AND chapter_idx = ?",
-        ).run(Date.now(), projectId, next.idx);
+      // 章末结算：对契约/规则做一次定点对平，补不平会回滚并保留 needs_review
+      const settled = await settleChapter(
+        projectId,
+        next.idx,
+        {
+          signal: ctx.signal,
+          onProgress: (message) => ctx.setProgress({ message, current: next.idx }),
+        },
+        db,
+      );
+      if (settled.status === "unresolved") {
+        settleFailed += 1;
         ctx.setProgress({
-          message: `第 ${next.idx} 章与章纲契约有偏差：${drift.slice(0, 2).join("；")}`,
+          message: `第 ${next.idx} 章结算未通过：${settled.note ?? "偏差未消"}`,
           current: next.idx,
         });
       }
@@ -182,7 +189,7 @@ export async function runAutopilot(
     ctx.setProgress({
       message: `第 ${next.idx} 章完成：${r.wordCount} 字（全书约 ${totalWords()} 字${
         targetWords > 0 ? ` / 目标 ${targetWords} 字` : ""
-      }）${summaryFailed ? ` · 摘要失败 ${summaryFailed} 章` : ""}${stateFailed ? ` · 状态卡失败 ${stateFailed} 章` : ""}`,
+      }）${summaryFailed ? ` · 摘要失败 ${summaryFailed} 章` : ""}${stateFailed ? ` · 状态卡失败 ${stateFailed} 章` : ""}${settleFailed ? ` · 结算未通过 ${settleFailed} 章` : ""}`,
       current: next.idx,
       chars: r.wordCount,
       ...base(),

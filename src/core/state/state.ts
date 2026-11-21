@@ -273,12 +273,12 @@ export function getStateBefore(projectId: string, chapterIdx: number, db: Db = e
   let timeLeft: { what: string; at: string }[] = [];
   let threads: string[] = [];
   for (const { chapter, state } of valid) {
-    for (const n of state.numbers) numbers.set(n.metric, { value: n.value, chapter });
-    for (const it of state.items) items.set(it.name, { name: it.name, status: it.status, holder: it.holder, chapter });
+    for (const n of state.numbers ?? []) numbers.set(n.metric, { value: n.value, chapter });
+    for (const it of state.items ?? []) items.set(it.name, { name: it.name, status: it.status, holder: it.holder, chapter });
     if (state.rank) rank = state.rank;
     if (state.location) location = state.location;
-    if (state.timeLeft.length) timeLeft = state.timeLeft;
-    if (state.threads.length) threads = state.threads;
+    if ((state.timeLeft ?? []).length) timeLeft = state.timeLeft;
+    if ((state.threads ?? []).length) threads = state.threads;
   }
 
   return {

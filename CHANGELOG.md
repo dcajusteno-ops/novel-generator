@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.0.5.3 - 2026-11-21
+
+### 章末结算（写时对账）
+
+- 新增 `src/core/chapters/settle.ts`：`collectSettleDrift` 只读对账（章纲 `numbersAfter` 差值 + 单章规则 error），`settleChapter` 抽状态 → 对账 → 一次句子级定点补写 → 强制重抽状态复核。
+- 对不平自动回滚：`restoreChapters` 还原正文/状态/版本号，删除过期 `chapter_state`，章节置 `needs_review`，note 写明残余偏差；对平后若原状态为 `needs_review` 且质量门禁不是 fail，恢复 `generated`。
+- 接入 `chapters/batch` 与 `autopilot`：替换原来「只标 needs_review」的提示，完成消息新增「结算未通过 N 章」。
+- 假偏差过滤：`正文未出现该数值` 视为状态卡抽取缺口（计数类/叙述性指标），不当正文矛盾处理，避免模型为补数字而编造。
+- `getStateBefore` 对缺字段的旧状态卡做了容错（numbers/items/timeLeft/threads 缺失按空处理）。
+
+### 验证
+
+- `npx tsc --noEmit` 0 错；`node --test tests/` 33/33（新增 settle 4 例 + 假 LLM 回滚/成功 2 例）。
+- 副本实测第 1 章同章余额 1250/1180/1280：结算补写 1180→1250，重抽后偏差 0，版本 +1。
+- 假 LLM 集成测试：补丁没对平 → 正文/版本/状态卡全部还原并标 `needs_review`；补丁改对 → 保留补丁、版本 +1、偏差清零。
+
 ## v0.0.5.2 - 2026-11-21
 
 ### 数值链对齐（台账页）

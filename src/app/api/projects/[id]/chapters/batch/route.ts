@@ -1,7 +1,7 @@
 import { writeChapter } from "@/core/chapters/write";
 import { summarizeChapter } from "@/core/chapters/summary";
 import { extractChapterState } from "@/core/state/state";
-import { checkStateDrift } from "@/core/outline/contract";
+import { settleChapter } from "@/core/chapters/settle";
 import { extractLedger } from "@/core/ledger/ledger";
 import { generateChapterOutlines } from "@/core/outline/chapters";
 import { findNextChapter, ensureVolumeOutlines } from "@/core/chapters/pipeline";
@@ -83,6 +83,7 @@ export async function POST(req: Request, ctx: Ctx) {
           const written: { idx: number; wordCount: number }[] = [];
           let summaryFailed = 0;
           let stateFailed = 0;
+          let settleFailed = 0;
 
           /** 摘要失败会让下一轮检测读到旧事实，重试一次并把失败数暴露到进度里 */
           const summarize = async (idx: number): Promise<void> => {
@@ -102,36 +103,42 @@ export async function POST(req: Request, ctx: Ctx) {
             });
           };
 
-          /** 状态卡是下一章的硬事实基线：失败不阻断，但要重试一次并计数 */
+          /** 状态卡 + 章末结算：状态卡抽完先与契约/规则对账，有偏差就定点补写一次再复核 */
           const captureState = async (idx: number): Promise<void> => {
-            for (let attempt = 0; attempt < 2; attempt++) {
+            let st: Awaited<ReturnType<typeof extractChapterState>> = null;
+            for (let attempt = 0; attempt < 2 && !st; attempt++) {
               try {
-                const st = await extractChapterState(id, idx, db, { signal });
-                if (st) {
-                  // 章纲契约对齐：偏差只提示并置 needs_review，不自动改正文
-                  const drift = checkStateDrift(id, idx, db);
-                  if (drift.length) {
-                    db.prepare(
-                      "UPDATE chapter SET status = 'needs_review', updated_at = ? WHERE project_id = ? AND chapter_idx = ?",
-                    ).run(Date.now(), id, idx);
-                    setProgress({
-                      message: `第 ${idx} 章与章纲契约有偏差：${drift.slice(0, 2).join("；")}`,
-                      done: written.length,
-                      total: count,
-                    });
-                  }
-                  return;
-                }
+                st = await extractChapterState(id, idx, db, { signal });
               } catch {
-                // 重试一次
+                st = null;
               }
             }
-            stateFailed += 1;
-            setProgress({
-              message: `第 ${idx} 章状态卡抽取失败（已重试），已累计 ${stateFailed} 章；可在工作台点「重建全书状态卡」`,
-              done: written.length,
-              total: count,
-            });
+            if (!st) {
+              stateFailed += 1;
+              setProgress({
+                message: `第 ${idx} 章状态卡抽取失败（已重试），已累计 ${stateFailed} 章；可在工作台点「重建全书状态卡」`,
+                done: written.length,
+                total: count,
+              });
+              return;
+            }
+            const settled = await settleChapter(
+              id,
+              idx,
+              {
+                signal,
+                onProgress: (message) => setProgress({ message, done: written.length, total: count }),
+              },
+              db,
+            );
+            if (settled.status === "unresolved") {
+              settleFailed += 1;
+              setProgress({
+                message: `第 ${idx} 章结算未通过：${settled.note ?? "偏差未消"}`,
+                done: written.length,
+                total: count,
+              });
+            }
           };
 
           let consecutiveFail = 0;
@@ -209,7 +216,7 @@ export async function POST(req: Request, ctx: Ctx) {
             }
 
             setProgress({
-              message: `第 ${next.idx} 章完成：${r.wordCount} 字${summaryFailed ? ` · 摘要失败 ${summaryFailed} 章` : ""}${stateFailed ? ` · 状态卡失败 ${stateFailed} 章` : ""}`,
+              message: `第 ${next.idx} 章完成：${r.wordCount} 字${summaryFailed ? ` · 摘要失败 ${summaryFailed} 章` : ""}${stateFailed ? ` · 状态卡失败 ${stateFailed} 章` : ""}${settleFailed ? ` · 结算未通过 ${settleFailed} 章` : ""}`,
               current: next.idx,
               chars: r.wordCount,
               done: written.length,
@@ -238,7 +245,7 @@ export async function POST(req: Request, ctx: Ctx) {
             }
           }
 
-          return { written, summaryFailed, stateFailed };
+          return { written, summaryFailed, stateFailed, settleFailed };
         },
       },
       db,

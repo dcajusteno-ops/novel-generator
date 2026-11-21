@@ -1,0 +1,182 @@
+import type { Db } from "../db/driver.ts";
+import { ensureMigrated } from "../db/migrate.ts";
+import { checkStateDrift } from "../outline/contract.ts";
+import { verifyContinuity } from "../continuity/verify.ts";
+import { extractChapterState, renderStateBlock } from "../state/state.ts";
+import { fixIssueBySentence } from "../audit/sentenceFix.ts";
+import { restoreChapters } from "../audit/patch.ts";
+import type { AuditIssue } from "../audit/audit.ts";
+
+/**
+ * 章末结算：写完一章、抽完状态卡之后，把「章纲契约值」与「单章规则」对一遍。
+ * 对不上就做一次定点补写，补完再抽一次状态卡确认；对不平则回滚并如实标记。
+ * 只处理可判定事实（数值/倒计时/物品/阶位/地点），不碰叙事判断。
+ */
+
+export interface SettleDrift {
+  kind: "contract" | "rule";
+  message: string;
+  evidence?: { chapter: number; quote: string }[];
+}
+
+export interface SettleResult {
+  chapterIdx: number;
+  before: string[];
+  after: string[];
+  status: "clean" | "settled" | "unresolved" | "skipped";
+  changed: boolean;
+  note?: string;
+}
+
+export interface SettleContext {
+  signal?: AbortSignal;
+  onProgress?: (message: string) => void;
+}
+
+/** 只读对账：给 UI/测试用，不调模型 */
+export function collectSettleDrift(projectId: string, chapterIdx: number, db: Db): SettleDrift[] {
+  const out: SettleDrift[] = [];
+  for (const message of checkStateDrift(projectId, chapterIdx, db)) {
+    // 「正文未出现该数值」多半是状态卡没抽到（计数类/中文表述），不是正文矛盾；
+    // 让模型补写这类指标风险大于收益，只报告可对比的差值。
+    if (/正文未出现该数值/.test(message)) continue;
+    out.push({ kind: "contract", message });
+  }
+  for (const issue of verifyContinuity(projectId, db, { from: chapterIdx, to: chapterIdx })) {
+    if (issue.severity !== "error") continue;
+    if (!issue.chapters.includes(chapterIdx)) continue;
+    out.push({
+      kind: "rule",
+      message: `${issue.type}：${issue.description}`,
+      evidence: (issue.evidence ?? []).slice(0, 3),
+    });
+  }
+  return out;
+}
+
+function qualityVerdict(db: Db, projectId: string, chapterIdx: number): string | null {
+  const row = db
+    .prepare("SELECT quality_json FROM chapter WHERE project_id = ? AND chapter_idx = ?")
+    .get(projectId, chapterIdx) as { quality_json?: string | null } | undefined;
+  if (!row?.quality_json) return null;
+  try {
+    return (JSON.parse(row.quality_json) as { verdict?: string }).verdict ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function markSettled(db: Db, projectId: string, chapterIdx: number): void {
+  const row = db
+    .prepare("SELECT status FROM chapter WHERE project_id = ? AND chapter_idx = ?")
+    .get(projectId, chapterIdx) as { status?: string } | undefined;
+  if (row?.status !== "needs_review") return;
+  if (qualityVerdict(db, projectId, chapterIdx) === "fail") return;
+  db.prepare("UPDATE chapter SET status = 'generated', updated_at = ? WHERE project_id = ? AND chapter_idx = ?").run(
+    Date.now(),
+    projectId,
+    chapterIdx,
+  );
+}
+
+function markUnresolved(db: Db, projectId: string, chapterIdx: number): void {
+  db.prepare("UPDATE chapter SET status = 'needs_review', updated_at = ? WHERE project_id = ? AND chapter_idx = ?").run(
+    Date.now(),
+    projectId,
+    chapterIdx,
+  );
+}
+
+/**
+ * 写后结算：抽状态 → 对契约/规则 → 有偏差就一次定点补写 → 复抽确认。
+ * 补不平会回滚补丁并保留 needs_review，绝不带着未验证的修改往下走。
+ */
+export async function settleChapter(
+  projectId: string,
+  chapterIdx: number,
+  ctx: SettleContext = {},
+  db: Db = ensureMigrated(),
+): Promise<SettleResult> {
+  const base = { chapterIdx, changed: false, before: [] as string[], after: [] as string[] };
+
+  // 状态卡是结算的前提；抽取失败只跳过，不阻断正文
+  let state: Awaited<ReturnType<typeof extractChapterState>> = null;
+  try {
+    state = await extractChapterState(projectId, chapterIdx, db, { signal: ctx.signal });
+  } catch {
+    state = null;
+  }
+  if (!state) {
+    return { ...base, status: "skipped", note: "状态卡不可用，无法结算" };
+  }
+
+  const drift = collectSettleDrift(projectId, chapterIdx, db);
+  base.before = drift.map((d) => d.message);
+  if (!drift.length) return { ...base, status: "clean" };
+
+  const issue: AuditIssue = {
+    severity: "error",
+    type: "章末结算",
+    chapters: [chapterIdx],
+    description: drift.map((d) => d.message).join("；"),
+    suggestion: "把正文里与这些数值/状态相关的句子改成章纲契约值；只改相关句，不新增剧情。",
+    evidence: drift.flatMap((d) => d.evidence ?? []).slice(0, 4),
+    source: "manual",
+    fingerprint: `settle-${chapterIdx}`,
+  };
+
+  let result: Awaited<ReturnType<typeof fixIssueBySentence>>["result"] = null;
+  let note: string | undefined;
+  try {
+    ctx.onProgress?.(`第 ${chapterIdx} 章结算：发现 ${drift.length} 处偏差，尝试定点补写…`);
+    const fixed = await fixIssueBySentence(projectId, issue, db, {
+      signal: ctx.signal,
+      authorityBlock: renderStateBlock(projectId, chapterIdx, db),
+    });
+    result = fixed.result;
+    note = fixed.note;
+  } catch (e) {
+    return { ...base, status: "skipped", note: `结算调用失败：${(e as Error).message}` };
+  }
+
+  if (!result || !result.applied.length) {
+    markUnresolved(db, projectId, chapterIdx);
+    return { ...base, status: "unresolved", note: note ?? "模型没有给出可用的句子级补丁" };
+  }
+
+  // 用补丁后的正文重抽状态卡，再对一次账
+  let afterState: Awaited<ReturnType<typeof extractChapterState>> = null;
+  try {
+    afterState = await extractChapterState(projectId, chapterIdx, db, { signal: ctx.signal, force: true });
+  } catch {
+    afterState = null;
+  }
+  const after = afterState ? collectSettleDrift(projectId, chapterIdx, db).map((d) => d.message) : [];
+
+  if (afterState && after.length === 0) {
+    markSettled(db, projectId, chapterIdx);
+    ctx.onProgress?.(`第 ${chapterIdx} 章已按契约对平：${drift.length} 处偏差 → 0`);
+    return { ...base, after, status: "settled", changed: true, note: note ?? `已按契约对平 ${drift.length} 处` };
+  }
+
+  // 没对平：回滚到补丁前，避免留下半套修改
+  try {
+    restoreChapters(projectId, result, db);
+  } catch {
+    // 回滚失败也要如实标记
+  }
+  try {
+    db.prepare("DELETE FROM chapter_state WHERE project_id = ? AND chapter_idx = ?").run(projectId, chapterIdx);
+  } catch {
+    // 状态卡稍后重建即可
+  }
+  markUnresolved(db, projectId, chapterIdx);
+  const remaining = after.length ? after : drift.map((d) => d.message);
+  return {
+    ...base,
+    after: remaining,
+    status: "unresolved",
+    changed: false,
+    note: `补写未能对平，已回滚：${remaining.slice(0, 2).join("；")}`,
+  };
+}

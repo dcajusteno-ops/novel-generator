@@ -1,0 +1,78 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import os from "node:os";
+import path from "node:path";
+import { createHash } from "node:crypto";
+
+const dbFile = path.join(os.tmpdir(), `novel-settle-test-${process.pid}-${Date.now()}.db`);
+process.env.NOVEL_DB = dbFile;
+
+const { openDb } = await import("../src/core/db/driver.ts");
+const { migrate } = await import("../src/core/db/migrate.ts");
+const { collectSettleDrift, settleChapter } = await import("../src/core/chapters/settle.ts");
+const { saveContract } = await import("../src/core/outline/contract.ts");
+
+const db = openDb();
+migrate(db);
+const t = Date.now();
+const P = "PS";
+db.prepare(
+  `INSERT INTO project (id, title, status, phase, target_chapters, chapter_words, created_at, updated_at)
+   VALUES (?, '章末结算测试', 'writing', 'body', 10, 2000, ?, ?)`,
+).run(P, t, t);
+
+const PAD = "风雪扑面，他继续赶路，脚下的石阶一节节向后退去。".repeat(12);
+const contents: Record<number, string> = {
+  1: "他打开面板，当前总积分：1200。他收起面板继续赶路。" + PAD,
+  2: "面板闪了一下，当前总积分：-500。他皱起眉头继续走。" + PAD,
+  3: "他清点战利品，当前总积分：1200。他准备进城。" + PAD,
+};
+for (const [idx, content] of Object.entries(contents)) {
+  db.prepare(
+    `INSERT INTO chapter (id, project_id, chapter_idx, title, content, word_count, status, current_version, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, 400, 'generated', 1, ?, ?)`,
+  ).run(`SC${idx}`, P, Number(idx), `第${idx}章`, content, t, t);
+}
+function sha1(s: string): string {
+  return createHash("sha1").update(s).digest("hex");
+}
+function seedState(idx: number, numbers: { metric: string; value: number; quote: string }[]) {
+  db.prepare(
+    `INSERT INTO chapter_state (chapter_id, project_id, chapter_idx, state_json, text_hash, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(chapter_id) DO UPDATE SET state_json = excluded.state_json, text_hash = excluded.text_hash`,
+  ).run(`SC${idx}`, P, idx, JSON.stringify({ numbers, items: [], threads: [], facts: [] }), sha1(contents[idx]!), t);
+}
+seedState(3, [{ metric: "积分", value: 1200, quote: "当前总积分：1200" }]);
+
+// 章 3 契约要求章末积分 500，状态卡却是 1200
+saveContract(P, "chapter", 3, { numbersAfter: [{ metric: "积分", value: 500 }] }, [], db);
+
+test("契约偏差：状态卡 1200 与章纲 500 不一致，被报为 contract 类偏差", () => {
+  const drift = collectSettleDrift(P, 3, db);
+  assert.ok(drift.some((d) => d.kind === "contract" && /500/.test(d.message) && /1200/.test(d.message)), JSON.stringify(drift));
+});
+
+test("规则偏差：负余额进入 rule 类偏差，且带证据", () => {
+  const drift = collectSettleDrift(P, 2, db);
+  const rule = drift.filter((d) => d.kind === "rule");
+  assert.ok(rule.length >= 1, JSON.stringify(drift));
+  assert.ok(rule.some((d) => /负数/.test(d.message)), JSON.stringify(rule));
+  assert.ok(rule.some((d) => (d.evidence ?? []).length > 0), "rule drift should carry evidence");
+});
+
+test("干净章：没有契约偏差与规则 error 时返回空", () => {
+  assert.deepEqual(collectSettleDrift(P, 1, db), []);
+});
+
+test("没有可用模型时结算跳过，不改正文也不误标状态", async () => {
+  const before = db.prepare("SELECT content FROM chapter WHERE project_id=? AND chapter_idx=3").get(P) as { content: string };
+  const r = await settleChapter(P, 3, {}, db);
+  assert.equal(r.status, "skipped", JSON.stringify(r));
+  const after = db.prepare("SELECT content, status FROM chapter WHERE project_id=? AND chapter_idx=3").get(P) as {
+    content: string;
+    status: string;
+  };
+  assert.equal(after.content, before.content);
+  assert.equal(after.status, "generated");
+});
