@@ -2,7 +2,7 @@ import fs from "node:fs";
 import { getDb, openDb, type Db } from "./driver.ts";
 import { SCHEMA_PATH } from "../config/paths.ts";
 
-const SCHEMA_VERSION = 7;
+const SCHEMA_VERSION = 8;
 
 let migrated = false;
 

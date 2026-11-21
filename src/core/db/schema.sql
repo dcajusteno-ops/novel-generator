@@ -785,6 +785,19 @@ CREATE TABLE IF NOT EXISTS chapter_fact (
   UNIQUE(project_id, kind, key)
 ) STRICT;
 
+-- ---------------------------------------------------------------- 章末结算
+-- 每章写完后的最后一次「契约 vs 正文」对账结果；clean/settled 表示对平，unresolved 需要人工看。
+CREATE TABLE IF NOT EXISTS chapter_settle (
+  id          TEXT PRIMARY KEY,
+  project_id  TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+  chapter_idx INTEGER NOT NULL,
+  status      TEXT NOT NULL CHECK (status IN ('clean','settled','unresolved','skipped')),
+  drift_json  TEXT NOT NULL DEFAULT '[]',
+  note        TEXT NOT NULL DEFAULT '',
+  updated_at  INTEGER NOT NULL,
+  UNIQUE(project_id, chapter_idx)
+) STRICT;
+
 -- ---------------------------------------------------------------- 连续性事实
 -- 作者/裁决锁定的「真相」：某一章某个指标/物品的权威值。修复时优先按它传播。
 CREATE TABLE IF NOT EXISTS continuity_fact (
@@ -845,6 +858,7 @@ CREATE INDEX IF NOT EXISTS idx_review_note_pid ON review_note(project_id, chapte
 CREATE INDEX IF NOT EXISTS idx_review_match_nid ON review_match(note_id, status);
 
 CREATE INDEX IF NOT EXISTS idx_state_pid ON chapter_state(project_id, chapter_idx);
+CREATE INDEX IF NOT EXISTS idx_settle_pid ON chapter_settle(project_id, chapter_idx);
 CREATE INDEX IF NOT EXISTS idx_fact_pid ON chapter_fact(project_id, chapter_idx);
 CREATE INDEX IF NOT EXISTS idx_cfact_pid ON continuity_fact(project_id, kind);
 CREATE INDEX IF NOT EXISTS idx_setting_pid ON setting_entry(project_id, kind);

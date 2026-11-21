@@ -33,6 +33,61 @@ export interface SettleContext {
   onProgress?: (message: string) => void;
 }
 
+export interface StoredSettle {
+  status: SettleResult["status"];
+  drift: string[];
+  note: string;
+  updatedAt: number;
+}
+
+/** 落库：章节页刷新时直接读这里，不用重新对账 */
+export function saveSettleResult(projectId: string, chapterIdx: number, r: SettleResult, db: Db): void {
+  try {
+    const drift = r.after.length ? r.after : r.before;
+    db.prepare(
+      `INSERT INTO chapter_settle (id, project_id, chapter_idx, status, drift_json, note, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         status = excluded.status,
+         drift_json = excluded.drift_json,
+         note = excluded.note,
+         updated_at = excluded.updated_at`,
+    ).run(
+      `${projectId}:${chapterIdx}`,
+      projectId,
+      chapterIdx,
+      r.status,
+      JSON.stringify(drift.slice(0, 12)),
+      (r.note ?? "").slice(0, 500),
+      Date.now(),
+    );
+  } catch {
+    // 落库失败不影响正文与结算结果
+  }
+}
+
+export function getSettleResult(projectId: string, chapterIdx: number, db: Db): StoredSettle | null {
+  const row = db
+    .prepare(`SELECT status, drift_json, note, updated_at FROM chapter_settle WHERE project_id = ? AND chapter_idx = ?`)
+    .get(projectId, chapterIdx) as
+    | { status: string; drift_json: string; note: string; updated_at: number }
+    | undefined;
+  if (!row) return null;
+  let drift: string[] = [];
+  try {
+    const parsed = JSON.parse(row.drift_json);
+    if (Array.isArray(parsed)) drift = parsed.filter((x): x is string => typeof x === "string");
+  } catch {
+    // 忽略坏 JSON
+  }
+  return {
+    status: row.status as StoredSettle["status"],
+    drift,
+    note: row.note,
+    updatedAt: row.updated_at,
+  };
+}
+
 /** 只读对账：给 UI/测试用，不调模型 */
 export function collectSettleDrift(projectId: string, chapterIdx: number, db: Db): SettleDrift[] {
   const out: SettleDrift[] = [];
@@ -98,6 +153,10 @@ export async function settleChapter(
   db: Db = ensureMigrated(),
 ): Promise<SettleResult> {
   const base = { chapterIdx, changed: false, before: [] as string[], after: [] as string[] };
+  const finish = (r: SettleResult): SettleResult => {
+    saveSettleResult(projectId, chapterIdx, r, db);
+    return r;
+  };
 
   // 状态卡是结算的前提；抽取失败只跳过，不阻断正文
   let state: Awaited<ReturnType<typeof extractChapterState>> = null;
@@ -107,12 +166,12 @@ export async function settleChapter(
     state = null;
   }
   if (!state) {
-    return { ...base, status: "skipped", note: "状态卡不可用，无法结算" };
+    return finish({ ...base, status: "skipped", note: "状态卡不可用，无法结算" });
   }
 
   const drift = collectSettleDrift(projectId, chapterIdx, db);
   base.before = drift.map((d) => d.message);
-  if (!drift.length) return { ...base, status: "clean" };
+  if (!drift.length) return finish({ ...base, status: "clean" });
 
   const issue: AuditIssue = {
     severity: "error",
@@ -136,12 +195,12 @@ export async function settleChapter(
     result = fixed.result;
     note = fixed.note;
   } catch (e) {
-    return { ...base, status: "skipped", note: `结算调用失败：${(e as Error).message}` };
+    return finish({ ...base, status: "skipped", note: `结算调用失败：${(e as Error).message}` });
   }
 
   if (!result || !result.applied.length) {
     markUnresolved(db, projectId, chapterIdx);
-    return { ...base, status: "unresolved", note: note ?? "模型没有给出可用的句子级补丁" };
+    return finish({ ...base, status: "unresolved", note: note ?? "模型没有给出可用的句子级补丁" });
   }
 
   // 用补丁后的正文重抽状态卡，再对一次账
@@ -156,7 +215,7 @@ export async function settleChapter(
   if (afterState && after.length === 0) {
     markSettled(db, projectId, chapterIdx);
     ctx.onProgress?.(`第 ${chapterIdx} 章已按契约对平：${drift.length} 处偏差 → 0`);
-    return { ...base, after, status: "settled", changed: true, note: note ?? `已按契约对平 ${drift.length} 处` };
+    return finish({ ...base, after, status: "settled", changed: true, note: note ?? `已按契约对平 ${drift.length} 处` });
   }
 
   // 没对平：回滚到补丁前，避免留下半套修改
@@ -172,11 +231,11 @@ export async function settleChapter(
   }
   markUnresolved(db, projectId, chapterIdx);
   const remaining = after.length ? after : drift.map((d) => d.message);
-  return {
+  return finish({
     ...base,
     after: remaining,
     status: "unresolved",
     changed: false,
     note: `补写未能对平，已回滚：${remaining.slice(0, 2).join("；")}`,
-  };
+  });
 }

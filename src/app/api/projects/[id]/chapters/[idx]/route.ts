@@ -2,6 +2,7 @@ import { ensureMigrated } from "@/core/db/migrate";
 import { now, ulid } from "@/core/util/id";
 import { countCjk } from "@/core/quality/metrics";
 import { refreshChapterDerived } from "@/core/chapters/derive";
+import { getSettleResult } from "@/core/chapters/settle";
 import { handleError, fail, ok } from "@/server/http";
 
 export const runtime = "nodejs";
@@ -103,6 +104,7 @@ export async function GET(_req: Request, ctx: Ctx) {
           }
         : null,
       summary: summary ?? null,
+      settle: getSettleResult(id, chapterIdx, db),
       quality: quality
         ? {
             metrics: JSON.parse(quality.metrics_json),

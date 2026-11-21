@@ -405,3 +405,28 @@ v0.0.5 的写后对账只把偏差标成 `needs_review`，不改正文；新书�
 - 一次只做一轮定点补写；补不平即回滚，不会退化成整章重写。
 - 「状态卡没抽到某指标」不算正文矛盾，不触发补写（避免为凑数字编造剧情）。
 - 补写会新增一次模型调用，只在检测到偏差时发生。
+
+## 二十、v0.0.5.4：章末结算可见与手动结算
+
+### 动机
+
+v0.0.5.3 的结算只在批量/自动任务的后台进度里出现，作者打开章节页看不到「这一章到底对没对平」，也无法对单章补做一次结算。
+
+### 实现
+
+- schema v8：`chapter_settle(id, project_id, chapter_idx, status, drift_json, note, updated_at, UNIQUE(project_id, chapter_idx))`。
+- `settleChapter` 的每个终态都落库；`getSettleResult` 供读取；章节详情接口返回 `settle`。
+- 新路由 `GET/POST /api/projects/:id/chapters/:idx/settle`：GET 是只读健康检查（上次结果 + 实时偏差）；POST 同步执行一次结算。
+- 章节页「质量」页签顶部新增「章末结算」卡片：状态标签、说明、残余偏差列表、上次结算时间、「立即结算」按钮（脏稿/忙碌时禁用）。
+
+### 验证
+
+- `npx tsc --noEmit` 0 错；`node --test tests/` 34/34（`tests/settle.test.ts` 新增落库用例：skip 也留记录、clean 记录为空偏差）。
+- 真实接口：`GET /chapters/1` 返回 `settle:null`；`POST /chapters/1/settle` 返回 `{status:"settled"}` 后 `GET` 能读到 `{status:"settled", drift:[…], note, updatedAt}`；页面截图确认卡片与按钮渲染。
+- 冒烟期间对 demo 第 1 章的试探性结算已回滚（恢复上一版本并删除临时版本/结算记录），不留脏数据。
+
+### 边界
+
+- 结算卡是「最近一次」结果，不是实时断言；要看当前实时偏差用 GET settle。
+- 单章手动结算最多 3 次模型调用（抽状态 + 补写 + 复抽），失败即回滚并置待处理。
+- 状态为 skipped 表示状态卡不可用（未配置模型/正文太短），不代表正文有问题。

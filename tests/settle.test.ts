@@ -9,7 +9,7 @@ process.env.NOVEL_DB = dbFile;
 
 const { openDb } = await import("../src/core/db/driver.ts");
 const { migrate } = await import("../src/core/db/migrate.ts");
-const { collectSettleDrift, settleChapter } = await import("../src/core/chapters/settle.ts");
+const { collectSettleDrift, settleChapter, getSettleResult } = await import("../src/core/chapters/settle.ts");
 const { saveContract } = await import("../src/core/outline/contract.ts");
 
 const db = openDb();
@@ -75,4 +75,19 @@ test("没有可用模型时结算跳过，不改正文也不误标状态", async
   };
   assert.equal(after.content, before.content);
   assert.equal(after.status, "generated");
+});
+
+test("结算结果落库，章节详情可直接读到状态与偏差", async () => {
+  const stored = getSettleResult(P, 3, db);
+  assert.ok(stored, "skip 也应留下一次结算记录");
+  assert.equal(stored!.status, "skipped");
+  assert.ok(stored!.note.length > 0);
+
+  // 章 1 状态卡与正文一致：结算走 clean，且落库为 clean / 无偏差
+  seedState(1, [{ metric: "积分", value: 1200, quote: "当前总积分：1200" }]);
+  const r = await settleChapter(P, 1, {}, db);
+  assert.equal(r.status, "clean", JSON.stringify(r));
+  const clean = getSettleResult(P, 1, db);
+  assert.equal(clean?.status, "clean");
+  assert.deepEqual(clean?.drift, []);
 });

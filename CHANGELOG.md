@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.0.5.4 - 2026-11-21
+
+### 章末结算可见 + 手动结算
+
+- schema v8：新增 `chapter_settle(id, project_id, chapter_idx, status, drift_json, note, updated_at, UNIQUE(project_id, chapter_idx))`；`settleChapter` 每次结束（clean/settled/unresolved/skipped）都落库。
+- `src/core/chapters/settle.ts` 新增 `saveSettleResult` / `getSettleResult`；章节详情 `GET /chapters/:idx` 返回 `settle`。
+- 新路由 `GET/POST /api/projects/:id/chapters/:idx/settle`：GET 返回上次结果 + 实时偏差（不调模型）；POST 同步执行一次结算（maxDuration 300）。
+- 章节页「质量」页签新增「章末结算」卡片：状态、残余偏差（最多 4 条）、上次结算时间、「立即结算」按钮；未保存修改或正忙时禁用。
+- 测试：`tests/settle.test.ts` 增「结算结果落库」用例（skip 也留记录；clean 落库为 clean/空偏差），总 34 项。
+
 ## v0.0.5.3 - 2026-11-21
 
 ### 章末结算（写时对账）

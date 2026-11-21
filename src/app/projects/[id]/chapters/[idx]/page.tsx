@@ -36,6 +36,7 @@ interface ChapterData {
     status: string;
   } | null;
   summary: { l1: string; l2: string; mood: string } | null;
+  settle: { status: "clean" | "settled" | "unresolved" | "skipped"; drift: string[]; note: string; updatedAt: number } | null;
   quality: { metrics: Record<string, unknown>; gates: Gate[]; verdict: string; stage: string } | null;
 }
 interface ContextSegment {
@@ -95,6 +96,13 @@ const NOTE_STATUS: Record<string, string> = {
   skipped: "跳过",
 };
 
+const SETTLE_LABEL: Record<string, string> = {
+  clean: "已对平",
+  settled: "已补平",
+  unresolved: "待处理",
+  skipped: "已跳过",
+};
+
 function formatTime(ts: number): string {
   return new Date(ts).toLocaleString("zh-CN", {
     year: "numeric",
@@ -130,6 +138,7 @@ export default function ChapterEditor() {
   const [ctxBusy, setCtxBusy] = useState(false);
   const [ctxError, setCtxError] = useState<string | null>(null);
   const [rechecking, setRechecking] = useState(false);
+  const [settling, setSettling] = useState(false);
   const [notes, setNotes] = useState<ReviewNoteView[]>([]);
   const [notesBusy, setNotesBusy] = useState(false);
   const [noteInput, setNoteInput] = useState("");
@@ -426,6 +435,34 @@ export default function ChapterEditor() {
     }
   }
 
+  async function settleNow() {
+    if (dirty) {
+      setError("先保存当前修改，再结算");
+      return;
+    }
+    setSettling(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch(`/api/projects/${id}/chapters/${idx}/settle`, { method: "POST" });
+      const json = (await res.json()) as {
+        ok: boolean;
+        data?: { result: { status: string; changed: boolean; note?: string } };
+        error?: { message: string };
+      };
+      if (!json.ok || !json.data) throw new Error(json.error?.message ?? "结算失败");
+      const r = json.data.result;
+      const label =
+        r.status === "clean" ? "本来就对平，无需修改" : r.status === "settled" ? "已对平" : r.status === "skipped" ? "已跳过" : "未对平";
+      setNotice(`章末结算：${label}${r.note ? ` · ${r.note}` : ""}`);
+      await load();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setSettling(false);
+    }
+  }
+
   async function save() {
     setBusy("save");
     setError(null);
@@ -554,6 +591,52 @@ export default function ChapterEditor() {
           </div>
 
           {tab === "quality" ? (
+            <>
+              <section className="card p-4">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <h2 className="text-xs font-medium text-muted">章末结算</h2>
+                  {data?.settle && (
+                    <span
+                      className={`text-2xs ${
+                        data.settle.status === "clean" || data.settle.status === "settled"
+                          ? "text-ok"
+                          : data.settle.status === "unresolved"
+                            ? "text-warn"
+                            : "text-muted/60"
+                      }`}
+                    >
+                      {SETTLE_LABEL[data.settle.status] ?? data.settle.status}
+                    </span>
+                  )}
+                </div>
+                <p className="text-2xs leading-5 text-muted/60">
+                  写完自动把「章纲声明值 + 单章规则」对一遍；有偏差就定点补写一次，复抽确认；补不平会回滚并标为待处理。
+                </p>
+                {data?.settle ? (
+                  <div className="mt-2 space-y-1">
+                    {data.settle.note && <div className="text-2xs text-muted/70">{data.settle.note}</div>}
+                    {data.settle.drift.slice(0, 4).map((d, i) => (
+                      <div key={i} className="text-2xs leading-5 text-warn/80">
+                        · {d}
+                      </div>
+                    ))}
+                    {data.settle.drift.length > 4 && (
+                      <div className="text-2xs text-muted/50">还有 {data.settle.drift.length - 4} 处…</div>
+                    )}
+                    <div className="text-2xs text-muted/40">上次结算 {formatTime(data.settle.updatedAt)}</div>
+                  </div>
+                ) : (
+                  <p className="mt-2 text-2xs text-muted/50">还没有结算记录；批量生成时会自动结算。</p>
+                )}
+                <button
+                  className="btn-ghost mt-3 w-full text-2xs"
+                  onClick={settleNow}
+                  disabled={settling || busy !== "" || dirty || !ch?.content}
+                  title={dirty ? "先保存当前修改再结算" : !ch?.content ? "还没有正文" : "抽状态卡 → 对账 → 必要时补写 → 复抽确认"}
+                >
+                  {settling ? "结算中…" : "立即结算"}
+                </button>
+              </section>
             <section className="card p-4">
               <div className="mb-2 flex items-center justify-between gap-2">
                 <h2 className="text-xs font-medium text-muted">质量门禁</h2>
@@ -612,6 +695,7 @@ export default function ChapterEditor() {
                 </div>
               )}
             </section>
+            </>
           ) : tab === "context" ? (
             <section className="card p-4">
               <div className="mb-2 flex items-baseline justify-between">
