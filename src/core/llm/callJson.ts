@@ -7,7 +7,7 @@ export interface CallJsonOptions<T> {
   cfg: LlmConfig;
   system: string;
   user: string;
-  schema: z.ZodType<T>;
+  schema: z.ZodType<T, z.ZodTypeDef, unknown>;
   stage: string;
   maxTokens?: number;
   temperature?: number;
@@ -25,6 +25,66 @@ export class SchemaError extends Error {
     this.name = "SchemaError";
     this.raw = raw;
   }
+}
+
+function getPath(root: unknown, path: (string | number)[]): unknown {
+  let cur: unknown = root;
+  for (const p of path) {
+    if (cur == null) return undefined;
+    cur = (cur as Record<string | number, unknown>)[p];
+  }
+  return cur;
+}
+
+function setPath(root: unknown, path: (string | number)[], next: unknown): void {
+  if (path.length === 0) return;
+  let cur: unknown = root;
+  for (let i = 0; i < path.length - 1; i++) {
+    if (cur == null) return;
+    cur = (cur as Record<string | number, unknown>)[path[i]];
+  }
+  if (cur == null) return;
+  (cur as Record<string | number, unknown>)[path[path.length - 1]] = next;
+}
+
+/**
+ * 模型「写超了」是纯格式问题：按 zod 报的 maximum 截断字符串/裁剪数组后重试解析。
+ * 不这样做的话，一个 200 字的上限会让整块内容被判死、用户看到一个永远空着的字段。
+ */
+export function coerceToSchema<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, value: unknown): { ok: true; value: T } | { ok: false; error: string } {
+  let cur = value;
+  for (let round = 0; round < 10; round++) {
+    const r = schema.safeParse(cur);
+    if (r.success) return { ok: true, value: r.data };
+    let changed = false;
+    for (const issue of r.error.issues) {
+      const max = (issue as { maximum?: unknown }).maximum;
+      if (issue.code !== "too_big" || typeof max !== "number" || issue.path.length === 0) continue;
+      if (issue.type === "string") {
+        const s = getPath(cur, issue.path);
+        if (typeof s === "string" && s.length > max) {
+          setPath(cur, issue.path, s.slice(0, Math.max(1, max - 1)) + "…");
+          changed = true;
+        }
+      } else if (issue.type === "array") {
+        const a = getPath(cur, issue.path);
+        if (Array.isArray(a) && a.length > max) {
+          setPath(cur, issue.path, a.slice(0, max));
+          changed = true;
+        }
+      }
+    }
+    if (!changed) break;
+  }
+  const final = schema.safeParse(cur);
+  if (final.success) return { ok: true, value: final.data };
+  return {
+    ok: false,
+    error: final.error.issues
+      .slice(0, 6)
+      .map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`)
+      .join("；"),
+  };
 }
 
 /**
@@ -60,14 +120,11 @@ export async function callJson<T>(opts: CallJsonOptions<T>): Promise<{ value: T;
     if (!parsed.ok) {
       lastError = `返回不是合法 JSON（${parsed.error}）`;
     } else {
-      const checked = opts.schema.safeParse(parsed.value);
-      if (checked.success) {
-        return { value: checked.data, raw: res.text, repaired: parsed.repaired || attempt > 0 };
+      const coerced = coerceToSchema(opts.schema, parsed.value);
+      if (coerced.ok) {
+        return { value: coerced.value, raw: res.text, repaired: true };
       }
-      lastError = checked.error.issues
-        .slice(0, 6)
-        .map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`)
-        .join("；");
+      lastError = coerced.error;
     }
 
     if (attempt === maxRepairs) break;

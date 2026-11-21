@@ -117,19 +117,23 @@ export const powerSystemSchema = z.object({
   ceiling: z.string().min(6).max(100),
 });
 
-export const factionsSchema = z.object({
-  items: z
-    .array(
-      z.object({
-        name: z.string().min(2).max(20),
-        stance: z.string().min(2).max(30),
-        goal: z.string().min(4).max(60),
-        firstAppearEstimate: z.number().int().min(1).max(300),
-      }),
-    )
-    .min(2)
-    .max(6),
-});
+export const factionsSchema = z.preprocess(
+  // 模型经常直接把数组当块内容返回，这里统一包成 { items: [...] }
+  (v) => (Array.isArray(v) ? { items: v } : v),
+  z.object({
+    items: z
+      .array(
+        z.object({
+          name: z.string().min(2).max(20),
+          stance: z.string().min(2).max(30),
+          goal: z.string().min(4).max(60),
+          firstAppearEstimate: z.number().int().min(1).max(300),
+        }),
+      )
+      .min(2)
+      .max(6),
+  }),
+);
 
 export const protagonistSchema = z.object({
   name: z.string().min(1).max(12),
@@ -141,20 +145,23 @@ export const protagonistSchema = z.object({
   voice: z.string().min(6).max(80),
 });
 
-export const supportingSchema = z.object({
-  items: z
-    .array(
-      z.object({
-        name: z.string().min(1).max(12),
-        role: z.string().min(2).max(20),
-        relation: z.string().min(2).max(40),
-        goal: z.string().min(4).max(60),
-        exit: z.string().min(2).max(40),
-      }),
-    )
-    .min(3)
-    .max(8),
-});
+export const supportingSchema = z.preprocess(
+  (v) => (Array.isArray(v) ? { items: v } : v),
+  z.object({
+    items: z
+      .array(
+        z.object({
+          name: z.string().min(1).max(12),
+          role: z.string().min(2).max(20),
+          relation: z.string().min(2).max(40),
+          goal: z.string().min(4).max(60),
+          exit: z.string().min(2).max(40),
+        }),
+      )
+      .min(3)
+      .max(8),
+  }),
+);
 
 export const goldenFingerSchema = z.object({
   name: z.string().min(2).max(20),
@@ -216,7 +223,7 @@ export const BLOCK_SCHEMAS: Record<BlockKey, z.ZodTypeAny> = {
   pacing: pacingSchema,
 };
 
-/** 分两批生成：先立骨架，再长血肉。第二批能看到第一批，避免自相矛盾。 */
+/** 分三批生成：先立骨架，再世界，再人物；批次过大会被输出上限截断，导致后几块直接缺失。 */
 export const BATCHES: { id: string; keys: BlockKey[]; label: string }[] = [
   {
     id: "core",
@@ -225,8 +232,13 @@ export const BATCHES: { id: string; keys: BlockKey[]; label: string }[] = [
   },
   {
     id: "world",
-    label: "世界与人物",
-    keys: ["world", "power_system", "factions", "protagonist", "supporting", "golden_finger"],
+    label: "世界与规则",
+    keys: ["world", "power_system", "factions"],
+  },
+  {
+    id: "cast",
+    label: "人物与金手指",
+    keys: ["protagonist", "supporting", "golden_finger"],
   },
 ];
 
@@ -238,4 +250,57 @@ export function validateBlock(key: BlockKey, value: unknown): { ok: true } | { o
     .map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`)
     .join("；");
   return { ok: false, error: issues };
+}
+
+function getPath(root: unknown, path: (string | number)[]): unknown {
+  let cur: unknown = root;
+  for (const p of path) {
+    if (cur == null) return undefined;
+    cur = (cur as Record<string | number, unknown>)[p];
+  }
+  return cur;
+}
+
+function setPath(root: unknown, path: (string | number)[], next: unknown): void {
+  if (path.length === 0) return;
+  let cur: unknown = root;
+  for (let i = 0; i < path.length - 1; i++) {
+    if (cur == null) return;
+    cur = (cur as Record<string | number, unknown>)[path[i]];
+  }
+  if (cur == null) return;
+  (cur as Record<string | number, unknown>)[path[path.length - 1]] = next;
+}
+
+/**
+ * 模型输出格式修复：只处理「超长 / 超量」这类纯格式问题。
+ * 字数上限在提示词里说了模型也经常超，直接整块判死会让用户看到一个永远空着的块；
+ * 这里按 zod 报的 maximum 截断/切片，再交给正式校验。
+ */
+export function coerceBlock(key: BlockKey, value: unknown): unknown {
+  const schema = BLOCK_SCHEMAS[key];
+  for (let round = 0; round < 8; round++) {
+    const r = schema.safeParse(value);
+    if (r.success) return value;
+    let changed = false;
+    for (const issue of r.error.issues) {
+      const max = (issue as { maximum?: unknown }).maximum;
+      if (issue.code !== "too_big" || typeof max !== "number" || issue.path.length === 0) continue;
+      if (issue.type === "string") {
+        const s = getPath(value, issue.path);
+        if (typeof s === "string" && s.length > max) {
+          setPath(value, issue.path, s.slice(0, Math.max(1, max - 1)) + "…");
+          changed = true;
+        }
+      } else if (issue.type === "array") {
+        const a = getPath(value, issue.path);
+        if (Array.isArray(a) && a.length > max) {
+          setPath(value, issue.path, a.slice(0, max));
+          changed = true;
+        }
+      }
+    }
+    if (!changed) break;
+  }
+  return value;
 }

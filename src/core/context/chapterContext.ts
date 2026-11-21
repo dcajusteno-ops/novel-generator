@@ -9,6 +9,7 @@ import { estimateTokens } from "../llm/tokens.ts";
 import type { BookOutlineDetail } from "../outline/generate.ts";
 import { renderStateBlock } from "../state/state.ts";
 import { getRecentSummaries } from "../chapters/summary.ts";
+import { getContract, renderBookContract, renderChapterContract, type BookContract, type ChapterContract } from "../outline/contract.ts";
 
 export interface ContextSegment {
   key: string;
@@ -367,6 +368,15 @@ export function buildChapterContext(projectId: string, chapterIdx: number, db: D
         .join("\n")
     : "（本章还没有章纲，请按项目设定自由推进，但要保持单一视角与章末断章）";
 
+  const bookContractRow = getContract<BookContract>(projectId, "book", 0, db);
+  const chapterContractRow = getContract<ChapterContract>(projectId, "chapter", chapterIdx, db);
+  const contractText = [
+    bookContractRow ? renderBookContract(bookContractRow.value) : "",
+    chapterContractRow ? renderChapterContract(chapterContractRow.value) : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
   const S = [
     seg("genre", "题材契约", contract || "（无）"),
     seg("world", "世界硬约束", project.world_digest ?? "（未生成）", false, project.world_digest ? undefined : "缺 world_digest"),
@@ -375,6 +385,7 @@ export function buildChapterContext(projectId: string, chapterIdx: number, db: D
     seg("book", "全书大纲", bookText),
     seg("volume", "本卷卷纲", volText),
     seg("state", "当前状态（数值/物品/阶位以这里为准）", stateBlock || "（暂无状态卡：从本章起按正文自己记录的状态推进，不要与最近几章冲突）"),
+    seg("contract", "设定契约（本章必须落到这些值）", contractText || "（本章还没有契约：仍以状态卡与章纲为准，不要自造新的数值/物品）"),
     seg("recent", "近六章脉络", recentBlock || "（前情不足六章）"),
     seg("prevSummary", "上一章摘要", prevSummaryText || "（暂无摘要，使用上一章末尾）"),
     seg("prev", "上一章末尾", prevTail || "（第一章，无前文）"),

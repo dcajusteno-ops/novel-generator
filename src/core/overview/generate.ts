@@ -14,6 +14,7 @@ import {
   BLOCK_KEYS,
   BLOCK_LABELS,
   validateBlock,
+  coerceBlock,
   type BlockKey,
 } from "./schemas.ts";
 import { buildRepairPrompt, buildSystemPrompt, buildUserPrompt } from "./prompts.ts";
@@ -253,6 +254,7 @@ export async function generateOverview(
     // 只重试没过的块：第二次调用不该把已经合格的块再生成一遍（既费 token 又刷日志）
     let pending: BlockKey[] = [...batch.keys];
     let lastRaw = "";
+    let lastProblems: string[] = [];
 
     for (let attempt = 0; attempt < 2 && pending.length > 0; attempt++) {
       const messages: ChatMessage[] = [
@@ -263,7 +265,7 @@ export async function generateOverview(
         const res = await chat(cfg, {
           messages,
           json: true,
-          maxTokens: 8192,
+          maxTokens: 12000,
           timeoutMs: 180_000,
           stage: `overview.${batch.id}`,
           signal: undefined,
@@ -284,6 +286,11 @@ export async function generateOverview(
         const good: [BlockKey, unknown][] = [];
         for (const key of pending) {
           let value = parsed.value[key];
+          // 单块重生成时模型常直接返回块内容本身（没有外层 key），这里兼容一下
+          if (value === undefined && pending.length === 1) {
+            const bare = coerceBlock(key, parsed.value);
+            if (validateBlock(key, bare).ok) value = bare;
+          }
           if (value === undefined) {
             problems.push(`${key}: 缺少这个键`);
             failedKeys.push(key);
@@ -296,6 +303,7 @@ export async function generateOverview(
               value = { ...c, chosen: 0 };
             }
           }
+          value = coerceBlock(key, value);
           const v = validateBlock(key, value);
           if (v.ok) good.push([key, value]);
           else {
@@ -314,7 +322,9 @@ export async function generateOverview(
           });
         }
 
+        lastProblems = problems;
         if (problems.length === 0) {
+          pending = [];
           opts.onEvent?.({ type: "batch.done", batch: batch.id });
           break;
         }
@@ -323,13 +333,19 @@ export async function generateOverview(
           break;
         }
         pending = failedKeys;
-        void lastRaw;
       } catch (err) {
         if (attempt === 1) {
           opts.onEvent?.({ type: "error", batch: batch.id, message: (err as Error).message });
           throw err;
         }
       }
+    }
+
+    // 整批都没有一块落库：把 zod 的真实原因抛出去，别再静默留一个空块给用户
+    if (pending.length === batch.keys.length) {
+      throw new Error(
+        `总览生成失败（${batch.label}）：${lastProblems.join("；").slice(0, 400) || "模型没有返回可用内容"}${lastRaw ? `｜原始输出：${lastRaw.slice(0, 200)}` : ""}`,
+      );
     }
   }
 

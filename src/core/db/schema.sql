@@ -801,6 +801,49 @@ CREATE TABLE IF NOT EXISTS continuity_fact (
 ) STRICT;
 
 -- ---------------------------------------------------------------- 索引
+-- ---------------------------------------------------------------- 大纲期设定契约
+-- 总纲 / 卷纲 / 章纲在生成时承诺的数值、物品、阶位、时间线；修复与写正文都以它为准。
+CREATE TABLE IF NOT EXISTS outline_contract (
+  id            TEXT PRIMARY KEY,
+  project_id    TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+  scope         TEXT NOT NULL CHECK(scope IN ('book','volume','chapter')),
+  ref_idx       INTEGER NOT NULL,
+  contract_json TEXT NOT NULL,
+  status        TEXT NOT NULL DEFAULT 'ok' CHECK(status IN ('ok','error','stale')),
+  errors_json   TEXT NOT NULL DEFAULT '[]',
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL,
+  UNIQUE(project_id, scope, ref_idx)
+) STRICT;
+
+-- ---------------------------------------------------------------- 人工意见
+CREATE TABLE IF NOT EXISTS review_note (
+  id          TEXT PRIMARY KEY,
+  project_id  TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+  chapter_idx INTEGER NOT NULL,
+  instruction TEXT NOT NULL,
+  scope_json  TEXT NOT NULL DEFAULT '{}',
+  status      TEXT NOT NULL DEFAULT 'located' CHECK(status IN ('located','fixing','fixed','partial','dismissed')),
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS review_match (
+  id           TEXT PRIMARY KEY,
+  note_id      TEXT NOT NULL REFERENCES review_note(id) ON DELETE CASCADE,
+  chapters_json TEXT NOT NULL,
+  evidence_json TEXT NOT NULL,
+  description  TEXT NOT NULL,
+  suggestion   TEXT NOT NULL DEFAULT '',
+  status       TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','applied','reverted','skipped','failed')),
+  result_json  TEXT NOT NULL DEFAULT '{}',
+  created_at   INTEGER NOT NULL,
+  updated_at   INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_review_note_pid ON review_note(project_id, chapter_idx, created_at);
+CREATE INDEX IF NOT EXISTS idx_review_match_nid ON review_match(note_id, status);
+
 CREATE INDEX IF NOT EXISTS idx_state_pid ON chapter_state(project_id, chapter_idx);
 CREATE INDEX IF NOT EXISTS idx_fact_pid ON chapter_fact(project_id, chapter_idx);
 CREATE INDEX IF NOT EXISTS idx_cfact_pid ON continuity_fact(project_id, kind);

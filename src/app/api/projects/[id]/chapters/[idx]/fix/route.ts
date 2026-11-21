@@ -1,4 +1,5 @@
 import { reviseChapter } from "@/core/chapters/revise";
+import { refreshChapterDerived } from "@/core/chapters/derive";
 import { fail, handleError, ok, readJson } from "@/server/http";
 
 export const runtime = "nodejs";
@@ -24,6 +25,8 @@ export async function POST(req: Request, ctx: Ctx) {
       instruction: body.instruction,
       gateKeys: Array.isArray(body.gateKeys) ? body.gateKeys.filter((k) => typeof k === "string") : undefined,
     });
+    // 修订改写了正文：摘要、状态卡、台账缓存、FTS 索引都要跟着换，否则下一章读旧事实
+    await refreshChapterDerived(id, chapterIdx);
     return ok({ result });
   } catch (e) {
     return handleError(e);

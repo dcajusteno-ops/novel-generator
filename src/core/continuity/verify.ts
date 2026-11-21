@@ -372,10 +372,11 @@ export function verifyContinuity(projectId: string, db: Db = ensureMigrated(), o
 
 /** 把规则层问题合并进检测报告（按章节+类型去重），返回新报告 */
 export function mergeRuleIssues<T extends { issues: AuditIssue[]; summary: { errors: number; warnings: number; infos: number } }>(report: T, rules: AuditIssue[]): T {
-  const existing = new Set(
-    report.issues.map((i) => `${i.type}|${[...i.chapters].sort((a, b) => a - b).join(",")}`),
-  );
-  const fresh = rules.filter((r) => !existing.has(`${r.type}|${[...r.chapters].sort((a, b) => a - b).join(",")}`));
+  // 去重键必须带事实：同章同类型但数字/实体不同的两条问题不能互相吞掉
+  const keyOf = (i: AuditIssue) =>
+    `${i.type}|${[...i.chapters].sort((a, b) => a - b).join(",")}|${(i.description.match(/\d[\d,]*/g) ?? []).slice(0, 4).join(",")}`;
+  const existing = new Set(report.issues.map(keyOf));
+  const fresh = rules.filter((r) => !existing.has(keyOf(r)));
   if (!fresh.length) return report;
   const issues = [...report.issues, ...fresh].sort((a, b) => (a.chapters[0] ?? 0) - (b.chapters[0] ?? 0));
   const summary = {

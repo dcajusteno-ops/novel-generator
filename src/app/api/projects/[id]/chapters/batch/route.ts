@@ -1,6 +1,7 @@
 import { writeChapter } from "@/core/chapters/write";
 import { summarizeChapter } from "@/core/chapters/summary";
 import { extractChapterState } from "@/core/state/state";
+import { checkStateDrift } from "@/core/outline/contract";
 import { extractLedger } from "@/core/ledger/ledger";
 import { generateChapterOutlines } from "@/core/outline/chapters";
 import { findNextChapter, ensureVolumeOutlines } from "@/core/chapters/pipeline";
@@ -106,7 +107,21 @@ export async function POST(req: Request, ctx: Ctx) {
             for (let attempt = 0; attempt < 2; attempt++) {
               try {
                 const st = await extractChapterState(id, idx, db, { signal });
-                if (st) return;
+                if (st) {
+                  // 章纲契约对齐：偏差只提示并置 needs_review，不自动改正文
+                  const drift = checkStateDrift(id, idx, db);
+                  if (drift.length) {
+                    db.prepare(
+                      "UPDATE chapter SET status = 'needs_review', updated_at = ? WHERE project_id = ? AND chapter_idx = ?",
+                    ).run(Date.now(), id, idx);
+                    setProgress({
+                      message: `第 ${idx} 章与章纲契约有偏差：${drift.slice(0, 2).join("；")}`,
+                      done: written.length,
+                      total: count,
+                    });
+                  }
+                  return;
+                }
               } catch {
                 // 重试一次
               }
@@ -118,6 +133,8 @@ export async function POST(req: Request, ctx: Ctx) {
               total: count,
             });
           };
+
+          let consecutiveFail = 0;
 
           for (let n = 0; n < count; n++) {
             if (signal.aborted) break;
@@ -178,6 +195,19 @@ export async function POST(req: Request, ctx: Ctx) {
             await summarize(next.idx);
             await captureState(next.idx);
             written.push({ idx: next.idx, wordCount: r.wordCount });
+
+            // 连续两章门禁失败就停：继续写只会把错误事实带进后文，修复成本更高
+            consecutiveFail = r.verdict === "fail" ? consecutiveFail + 1 : 0;
+            if (consecutiveFail >= 2) {
+              setProgress({
+                message: `连续 2 章未通过质量门禁，已暂停：先修这两章再继续（避免错误滚大）`,
+                current: next.idx,
+                done: written.length,
+                total: count,
+              });
+              break;
+            }
+
             setProgress({
               message: `第 ${next.idx} 章完成：${r.wordCount} 字${summaryFailed ? ` · 摘要失败 ${summaryFailed} 章` : ""}${stateFailed ? ` · 状态卡失败 ${stateFailed} 章` : ""}`,
               current: next.idx,

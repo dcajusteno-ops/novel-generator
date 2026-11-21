@@ -10,19 +10,31 @@ export interface PendingChapter {
 export function findNextChapter(db: Db, projectId: string, target: number): PendingChapter | null {
   const rows = db
     .prepare(
-      `SELECT oc.chapter_idx AS idx, COALESCE(c.word_count, 0) AS wc
+      `SELECT oc.chapter_idx AS idx, COALESCE(c.word_count, 0) AS wc, 1 AS outlined
          FROM outline_chapter oc
          LEFT JOIN chapter c ON c.project_id = oc.project_id AND c.chapter_idx = oc.chapter_idx
         WHERE oc.project_id = ?
-        ORDER BY oc.chapter_idx`,
+        UNION ALL
+       SELECT c.chapter_idx AS idx, c.word_count AS wc, 0 AS outlined
+         FROM chapter c
+        WHERE c.project_id = ?
+          AND NOT EXISTS (
+            SELECT 1 FROM outline_chapter oc
+             WHERE oc.project_id = c.project_id AND oc.chapter_idx = c.chapter_idx
+          )`,
     )
-    .all(projectId) as unknown as { idx: number; wc: number }[];
-  const outlined = new Map(rows.map((r) => [r.idx, r.wc]));
+    .all(projectId, projectId) as unknown as { idx: number; wc: number; outlined: number }[];
+  const seen = new Map<number, { wc: number; outlined: boolean }>();
+  for (const r of rows) seen.set(r.idx, { wc: r.wc, outlined: r.outlined === 1 });
 
   for (let i = 1; i <= target; i++) {
-    const wc = outlined.get(i);
-    if (wc === undefined) return { idx: i, needsOutline: true };
-    if (wc <= 300) return { idx: i, needsOutline: false };
+    const row = seen.get(i);
+    // 开篇三章可能只有开篇计划、没有逐章章纲；正文已写完（>300 字）就不再拦着后面的章
+    if (row && !row.outlined && row.wc > 300) continue;
+    if (row && row.outlined && row.wc > 300) continue;
+    if (!row) return { idx: i, needsOutline: true };
+    if (!row.outlined) return { idx: i, needsOutline: true };
+    return { idx: i, needsOutline: false };
   }
   return null;
 }

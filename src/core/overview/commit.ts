@@ -70,6 +70,21 @@ export function commitOverview(projectId: string, db: Db = ensureMigrated()): Co
   const title = chosenText(byKey.get("title")) || "未命名作品";
   const blurb = chosenText(byKey.get("blurb"));
 
+  // 跨块一致性：13 块各写各的，最容易出现「主角/金手指只在某一两块里存在」
+  const crossIssues: string[] = [];
+  const protagonistName = (protagonist as { name?: string }).name || fixedName;
+  const worldText = [world, power, factions, logline, blurb].map((x) => JSON.stringify(x)).join("\n");
+  if (protagonistName && !worldText.includes(protagonistName)) {
+    crossIssues.push(`主角「${protagonistName}」没有出现在世界/能力/一句话故事中`);
+  }
+  const gfName = (gf as { name?: string }).name;
+  if (gfName && !worldText.includes(gfName)) {
+    crossIssues.push(`金手指「${gfName}」没有写进世界设定或能力体系`);
+  }
+  if (crossIssues.length) {
+    throw new Error(`总览跨块不一致：${crossIssues.join("；")}。请回去改对应块再提交`);
+  }
+
   const t = now();
 
   return tx(db, () => {

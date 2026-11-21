@@ -10,6 +10,16 @@ import { getProject } from "../db/repos/project.ts";
 import { getProtagonistName } from "../db/repos/brief.ts";
 import { genreContract } from "../recipes/context.ts";
 import { recordWatchHashes } from "../stages/state.ts";
+import {
+  bookContractSchema,
+  getContract,
+  persistContract,
+  renderBookContract,
+  validateBookContract,
+  validateVolumeContract,
+  volumeContractSchema,
+  type BookContract,
+} from "./contract.ts";
 
 const actSchema = z.object({
   name: z.string().min(2).max(20),
@@ -75,6 +85,8 @@ export const bookDetailSchema = z.object({
   powerProgression: z.array(powerProgressionSchema).max(10),
   pacingPlan: z.array(pacingSchema).max(10),
   taboos: z.array(z.string().min(2).max(60)).max(8),
+  /** 全书设定契约：数值基线、阶位阶梯、关键物品、倒计时、主角名 */
+  contract: bookContractSchema.optional(),
 });
 
 export type BookOutlineDetail = z.infer<typeof bookDetailSchema>;
@@ -82,7 +94,7 @@ export type BookOutlineDetail = z.infer<typeof bookDetailSchema>;
 const subplotThreadSchema = z.object({
   name: z.string().min(2).max(20),
   action: z.enum(["plant", "advance", "payoff"]),
-  note: z.string().min(2).max(60).optional(),
+  note: z.string().min(2).max(120).optional(),
 });
 
 const relationshipChangeSchema = z.object({
@@ -101,11 +113,13 @@ export const volumeDetailSchema = z.object({
   stakes: z.string().min(6).max(120),
   subplotThreads: z.array(subplotThreadSchema).max(5),
   relationshipChanges: z.array(relationshipChangeSchema).max(5),
-  powerChange: z.string().min(6).max(120),
+  powerChange: z.string().min(6).max(240),
   newSettings: z.array(newSettingSchema).max(5),
-  pacingPlan: z.string().min(6).max(150),
-  mustNotHappen: z.array(z.string().min(2).max(60)).max(5),
+  pacingPlan: z.string().min(6).max(300),
+  mustNotHappen: z.array(z.string().min(2).max(120)).max(5),
   handoffToNext: z.string().min(6).max(150),
+  /** 本卷资源契约：数值起止与收支、物品变化、阶位、倒计时 */
+  resourcePlan: volumeContractSchema.optional(),
 });
 
 export type VolumeOutlineDetail = z.infer<typeof volumeDetailSchema>;
@@ -162,13 +176,13 @@ export const volumeOutlineSchema = z.object({
     .min(3)
     .max(8),
   climax: z.string().min(8).max(160),
-  escalation: z.string().min(4).max(100),
+  escalation: z.string().min(4).max(200),
   cast: z.array(z.string().min(1).max(12)).max(8),
   foreshadowOps: z
-    .array(z.object({ key: z.string().min(2).max(20), action: z.enum(["plant", "advance", "payoff"]) }))
-    .max(6)
+    .array(z.object({ key: z.string().min(2).max(30), action: z.enum(["plant", "advance", "payoff"]) }))
+    .max(12)
     .optional(),
-  endingState: z.string().min(4).max(120),
+  endingState: z.string().min(4).max(240),
   detail: volumeDetailSchema,
 });
 
@@ -503,58 +517,91 @@ export async function generateBookOutline(
     .get(projectId) as unknown as { c: number };
   if (commits.c === 0) throw new Error("总览还没提交，先完成 13 块并提交");
 
-  const { value } = await callJson({
-    cfg,
-    schema: bookOutlineSchema,
-    stage: "outline",
-    maxTokens: 8192,
-    temperature: 0.7,
-    repairs: 2,
-    system: [
-      "你是这本书的总策划。只做全书大纲：一句话故事、主题、结局方向、三幕结构、卷骨架（卷名/章节区间/一句话目标）、伏笔计划。",
-      "不要写单卷细节（卷内节拍、人物调度、卷末高潮的具体执行），那是下一步「卷纲」的工作。",
-      "只输出 JSON，不要解释。",
-      "",
-      "【硬规则】",
-      `1. 卷区间必须从第 1 章连续覆盖到第 ${project.target_chapters} 章，不能有空档或重叠。`,
-      "2. 每卷的一句话目标必须是「谁要什么、被什么挡住」，不能只写「成长」「逆袭」。",
-      "3. 全书压力逐卷上升；每卷至少改变主角的实力/身份/势力/认知之一。",
-      "4. 三幕结构必须对应卷：建置 / 对抗 / 解决，不能只列空标题。",
-      "5. 伏笔计划 4–10 条，dueAt 必须真的能回收；不要全部堆在结尾。",
-      "6. 必须承接已写正文：下面「已写正文契约」里的专名、金手指表现方式、已埋伏笔不得推翻。",
-      "7. 必须遵守【题材契约】：不能把题材改成别的类型，也不能引入契约禁忌里的写法。",
-      "8. 【详细度】这份大纲是贯穿全文的契约，不是简介。detail 里每个字段都要能直接指导卷纲/章纲；写具体事件、选择、代价，禁止空泛形容词。",
-      "9. detail.characterArcs 至少覆盖主角 + 2 个关键配角；factions 至少 2 个；subplots 至少 2 条；turningPoints / powerProgression / pacingPlan 的 volumeIdx 必须都在 volumes 里。",
-      "10. detail 必须与 logline / acts / volumes 一致；不要新增 volumes 里没有的卷。",
-      "",
-      "【输出格式 · 七个键：logline/theme/ending/acts/volumes/foreshadowPlan/detail】",
-      `{"logline":"...","theme":"...","ending":"...","acts":[{"name":"建置","goal":"...","turn":"..."}],"volumes":[{"idx":1,"title":"...","fromChapter":1,"toChapter":12,"goal":"..."}],"foreshadowPlan":[{"key":"...","plantAt":2,"dueAt":9}],"detail":{"readerPromise":"读者追这本书的具体承诺","coreConflict":"贯穿全书的对立：谁要什么、谁阻挡、为什么不能共存","protagonistArc":"主角从什么状态走到什么状态","worldStakes":"主角失败后世界/身边人会怎样","emotionalLine":"主要关系如何变化","openingPromise":"前三章给读者的承诺","midpoint":"全书中点发生什么、主角如何从被动转主动","climax":"全书高潮的对决与代价","darkNight":"主角最低谷失去什么","characterArcs":[{"name":"主角","role":"protagonist","want":"...","flaw":"...","arc":"...→..."}],"factions":[{"name":"...","goal":"...","resource":"...","conflict":"..."}],"subplots":[{"name":"...","setup":"...","payoff":"...","volumes":[1,3]}],"turningPoints":[{"volumeIdx":1,"event":"...","impact":"..."}],"powerProgression":[{"volumeIdx":1,"gain":"...","cost":"..."}],"pacingPlan":[{"volumeIdx":1,"pace":"fast","note":"..."}],"taboos":["全书不能出现的写法"]}}`,
-      "detail 是必填对象，不能省略；数组里的每一项都必须是对象，不能只写字符串。",
-      "volumes 的每一项必须是对象，不能只写数字；idx 从 1 开始递增。",
-      "",
-      renderStageSkills("outline"),
-    ].join("\n"),
-    user: [
-      `书名：${project.title}`,
-      `频道/题材：${project.channel} · ${project.genre}`,
-      protagonistName ? `主角姓名（必须原样使用，不得改名）：${protagonistName}` : "",
-      `目标：${project.target_chapters} 章`,
-      "",
-      contract,
-      "",
-      "【世界硬约束】",
-      project.world_digest ?? "（无）",
-      "",
-      "【主线与卖点】",
-      arcText || "（无）",
-      "",
-      "【已写正文契约 · 最高优先级，不得违背】",
-      canonText || "（正文还没写，暂无约束）",
-      "",
-      `请给出全书大纲、三幕结构、覆盖 1–${project.target_chapters} 章的卷骨架、结局方向与伏笔计划。`,
-    ].join("\n"),
-    onUsage: (u) => logUsage(db, projectId, "outline", u),
-  });
+  const systemPrompt = [
+    "你是这本书的总策划。只做全书大纲：一句话故事、主题、结局方向、三幕结构、卷骨架（卷名/章节区间/一句话目标）、伏笔计划。",
+    "不要写单卷细节（卷内节拍、人物调度、卷末高潮的具体执行），那是下一步「卷纲」的工作。",
+    "只输出 JSON，不要解释。",
+    "",
+    "【硬规则】",
+    `1. 卷区间必须从第 1 章连续覆盖到第 ${project.target_chapters} 章，不能有空档或重叠；每卷至少 3 章（toChapter > fromChapter）。卷数按体量取 max(1, round(${project.target_chapters}/15))：${project.target_chapters} 章的书建议 ${Math.max(1, Math.round(project.target_chapters / 15))} 卷，不要一章一卷。`,
+    "2. 每卷的一句话目标必须是「谁要什么、被什么挡住」，不能只写「成长」「逆袭」。",
+    "3. 全书压力逐卷上升；每卷至少改变主角的实力/身份/势力/认知之一。",
+    "4. 三幕结构必须对应卷：建置 / 对抗 / 解决，不能只列空标题。",
+    "5. 伏笔计划 4–10 条，dueAt 必须真的能回收；不要全部堆在结尾。",
+    "6. 必须承接已写正文：下面「已写正文契约」里的专名、金手指表现方式、已埋伏笔不得推翻。",
+    "7. 必须遵守【题材契约】：不能把题材改成别的类型，也不能引入契约禁忌里的写法。",
+    "8. 【详细度】这份大纲是贯穿全文的契约，不是简介。detail 里每个字段都要能直接指导卷纲/章纲；写具体事件、选择、代价，禁止空泛形容词。",
+    "9. detail.characterArcs 至少覆盖主角 + 2 个关键配角；factions 至少 2 个；subplots 至少 2 条；turningPoints / powerProgression / pacingPlan 的 volumeIdx 必须都在 volumes 里。",
+    "10. detail 必须与 logline / acts / volumes 一致；不要新增 volumes 里没有的卷。",
+    "11. 【设定契约】detail.contract 必须写死全书共用的事实，供后续卷纲/章纲逐章对账：",
+    "    - metrics：真正会反复变化的数值（积分/寿命/融合度/倒计时等），每条给 name/start，可选 min/max；初始值必须与金手指/世界设定一致。",
+    "    - powerLadder：由低到高的阶位名，必须来自世界设定，不能自造。",
+    "    - keyItems：贯穿全书的关键物品及初始状态。",
+    "    - timeFrame.countdown：如果有总倒计时，写清名称与初始值。",
+    "    - names.protagonist：与主角名完全一致。",
+    "",
+    "【输出格式 · 七个键：logline/theme/ending/acts/volumes/foreshadowPlan/detail】",
+    `{"logline":"...","theme":"...","ending":"...","acts":[{"name":"建置","goal":"...","turn":"..."}],"volumes":[{"idx":1,"title":"...","fromChapter":1,"toChapter":12,"goal":"..."}],"foreshadowPlan":[{"key":"...","plantAt":2,"dueAt":9}],"detail":{"readerPromise":"读者追这本书的具体承诺","coreConflict":"贯穿全书的对立：谁要什么、谁阻挡、为什么不能共存","protagonistArc":"主角从什么状态走到什么状态","worldStakes":"主角失败后世界/身边人会怎样","emotionalLine":"主要关系如何变化","openingPromise":"前三章给读者的承诺","midpoint":"全书中点发生什么、主角如何从被动转主动","climax":"全书高潮的对决与代价","darkNight":"主角最低谷失去什么","characterArcs":[{"name":"主角","role":"protagonist","want":"...","flaw":"...","arc":"...→..."}],"factions":[{"name":"...","goal":"...","resource":"...","conflict":"..."}],"subplots":[{"name":"...","setup":"...","payoff":"...","volumes":[1,3]}],"turningPoints":[{"volumeIdx":1,"event":"...","impact":"..."}],"powerProgression":[{"volumeIdx":1,"gain":"...","cost":"..."}],"pacingPlan":[{"volumeIdx":1,"pace":"fast","note":"..."}],"taboos":["全书不能出现的写法"],"contract":{"metrics":[{"name":"积分","start":1200,"min":0}],"powerLadder":["外门","内门","核心"],"keyItems":[{"name":"镇魂玺","initial":"遗失"}],"timeFrame":{"countdown":{"name":"寿元","start":30,"unit":"天"}},"names":{"protagonist":"主角名","aliases":[]}}}}`,
+    "detail 是必填对象，不能省略；contract 也是 detail 的必填对象；数组里的每一项都必须是对象，不能只写字符串。",
+    "volumes 的每一项必须是对象，不能只写数字；idx 从 1 开始递增。",
+    "",
+    renderStageSkills("outline"),
+  ].join("\n");
+
+  const userBase = [
+    `书名：${project.title}`,
+    `频道/题材：${project.channel} · ${project.genre}`,
+    protagonistName ? `主角姓名（必须原样使用，不得改名）：${protagonistName}` : "",
+    `目标：${project.target_chapters} 章`,
+    "",
+    contract,
+    "",
+    "【世界硬约束】",
+    project.world_digest ?? "（无）",
+    "",
+    "【主线与卖点】",
+    arcText || "（无）",
+    "",
+    "【已写正文契约 · 最高优先级，不得违背】",
+    canonText || "（正文还没写，暂无约束）",
+    "",
+    `请给出全书大纲、三幕结构、覆盖 1–${project.target_chapters} 章的卷骨架、结局方向与伏笔计划。`,
+  ].join("\n");
+
+  let value: z.infer<typeof bookOutlineSchema> | null = null;
+  let lastErr = "";
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const r = await callJson({
+      cfg,
+      schema: bookOutlineSchema,
+      stage: "outline",
+      maxTokens: 8192,
+      temperature: 0.7,
+      repairs: attempt === 0 ? 2 : 1,
+      system: systemPrompt,
+      user: userBase + (lastErr ? `\n\n【上一版不合格原因 · 必须全部修掉】\n${lastErr}\n请重新输出完整 JSON。` : ""),
+      onUsage: (u) => logUsage(db, projectId, "outline", u),
+    });
+    value = r.value;
+
+    const issues = validateBookOutline(value, project.target_chapters);
+    const errors = issues.filter((i) => i.level === "error");
+    const cErrors =
+      errors.length === 0 && value.detail.contract
+        ? validateBookContract(value.detail.contract, {
+            title: project.title,
+            protagonistName,
+            worldDigest: project.world_digest,
+          })
+        : [];
+    if (errors.length === 0 && cErrors.length === 0) {
+      lastErr = "";
+      break;
+    }
+    lastErr = [...errors.map((e) => e.message), ...cErrors].slice(0, 8).join("；");
+    if (attempt === 1) throw new Error(`全书大纲不合格（已重试 2 次）：${lastErr}`);
+  }
+  if (!value) throw new Error("全书大纲生成失败");
 
   const issues = validateBookOutline(value, project.target_chapters);
   const errors = issues.filter((i) => i.level === "error");
@@ -577,6 +624,10 @@ export async function generateBookOutline(
        VALUES (?, ?, ?, ?)
        ON CONFLICT(project_id) DO UPDATE SET detail_json = excluded.detail_json, updated_at = excluded.updated_at`,
     ).run(projectId, JSON.stringify(value.detail), t, t);
+
+    if (value.detail.contract) {
+      persistContract(projectId, "book", 0, value.detail.contract, [], db);
+    }
 
     // 卷骨架变了，旧卷纲与旧章纲都不再可信；卷纲要逐卷重生成
     db.prepare(`DELETE FROM outline_volume WHERE project_id = ?`).run(projectId);
@@ -708,38 +759,34 @@ export async function generateVolumeOutline(
         .join("\n")
     : "（旧版大纲，没有独立的全书大纲；按卷骨架生成）";
 
-  const { value } = await callJson({
-    cfg,
-    schema: volumeOutlineSchema,
-    stage: `volume.outline.${volumeIdx}`,
-    maxTokens: 8192,
-    temperature: 0.8,
-    repairs: 2,
-    signal,
-    system: [
-      `你是这本书的单卷结构编辑。只做第 ${volumeIdx} 卷《${vol.title}》的卷纲。`,
-      "不要写全书三幕，不要写章纲，不要写正文；只把这一卷拆成可执行的卷内结构。",
-      "只输出 JSON，不要解释。",
-      "",
-      "【硬规则】",
-      `1. 本卷所有事件必须发生在第 ${vol.from_chapter}–${vol.to_chapter} 章内。`,
-      "2. 目标必须写清「谁要什么、被什么挡住、失败会怎样」，不能只写「成长」「逆袭」。",
-      "3. 3–8 个关键节拍，每个节拍必须推进冲突/关系/信息，不能重复同一种打脸。",
-      "4. 卷末高潮必须有代价：主角赢了也要失去东西，不能是「达成目标」式平淡收尾。",
-      "5. 压力必须比上一卷高；本卷结束必须改变主角的实力/身份/势力/认知之一。",
-      "6. cast 只能用已登记人物；不要在卷纲里编造未登记的核心设定。",
-      "7. 伏笔操作只使用全书伏笔计划里的 key，或明确 plant 新 key；不要凭空 payoff。",
-      "8. 必须承接已写正文契约，不得推翻；必须遵守题材契约。",
-      "9. detail 必须与全书大纲的 coreConflict / protagonistArc / worldStakes / subplots 对齐；本卷不能提前解决全书 climax。",
-      "10. detail.subplotThreads 只推进本卷涉及的支线；newSettings 只列本卷首次出现且后文要用的设定；handoffToNext 必须能被下一卷直接接住。",
-      "",
-      "【输出格式 · 九个键：goal/coreConflict/beats/climax/escalation/cast/foreshadowOps/endingState/detail】",
-      `{"goal":"本卷目标","coreConflict":"核心冲突","beats":[{"title":"节拍名","summary":"发生什么、改变了什么","chapterHint":${vol.from_chapter}}],"climax":"卷末高潮与代价","escalation":"压力如何比上一卷上升","cast":["已登记人物"],"foreshadowOps":[{"key":"线索短语","action":"plant|advance|payoff"}],"endingState":"卷末主角处于什么状态","detail":{"stakes":"本卷失败会失去什么","subplotThreads":[{"name":"支线名","action":"plant|advance|payoff","note":"..."}],"relationshipChanges":[{"characters":["主角","师兄"],"change":"从...变成..."}],"powerChange":"本卷获得/失去的力量、身份、资源","newSettings":[{"name":"...","type":"地点|势力|物品|规则|人物","constraint":"..."}],"pacingPlan":"本卷节奏：前...中...后...","mustNotHappen":["本卷不能发生的事"],"handoffToNext":"下一卷必须接住的钩子"}}`,
-      "beats 的每一项必须是对象，不能只写标题；至少 3 个。detail 是必填对象，不能省略。",
-      "",
-      renderStageSkills("volume"),
-    ].join("\n"),
-    user: [
+  const volumeSystem = [
+    `你是这本书的单卷结构编辑。只做第 ${volumeIdx} 卷《${vol.title}》的卷纲。`,
+    "不要写全书三幕，不要写章纲，不要写正文；只把这一卷拆成可执行的卷内结构。",
+    "只输出 JSON，不要解释。",
+    "",
+    "【硬规则】",
+    `1. 本卷所有事件必须发生在第 ${vol.from_chapter}–${vol.to_chapter} 章内。`,
+    "2. 目标必须写清「谁要什么、被什么挡住、失败会怎样」，不能只写「成长」「逆袭」。",
+    "3. 3–8 个关键节拍，每个节拍必须推进冲突/关系/信息，不能重复同一种打脸。",
+    "4. 卷末高潮必须有代价：主角赢了也要失去东西，不能是「达成目标」式平淡收尾。",
+    "5. 压力必须比上一卷高；本卷结束必须改变主角的实力/身份/势力/认知之一。",
+    "6. cast 只能用已登记人物；不要在卷纲里编造未登记的核心设定。",
+    "7. 伏笔操作只使用全书伏笔计划里的 key，或明确 plant 新 key；不要凭空 payoff。",
+    "8. 必须承接已写正文契约，不得推翻；必须遵守题材契约。",
+    "9. detail 必须与全书大纲的 coreConflict / protagonistArc / worldStakes / subplots 对齐；本卷不能提前解决全书 climax。",
+    "10. detail.subplotThreads 只推进本卷涉及的支线；newSettings 只列本卷首次出现且后文要用的设定；handoffToNext 必须能被下一卷直接接住。",
+    "11. detail.resourcePlan 必填：本卷数值起止与收支必须自洽（start + income - spend = end），章号必须落在本卷；物品变化、阶位、倒计时也要写。",
+    "12. 数值指标与阶位名只能来自【全书设定契约】；倒计时只能减少，除非明确写明重置。",
+    "",
+    "【输出格式 · 九个键：goal/coreConflict/beats/climax/escalation/cast/foreshadowOps/endingState/detail】",
+    `{"goal":"本卷目标","coreConflict":"核心冲突","beats":[{"title":"节拍名","summary":"发生什么、改变了什么","chapterHint":${vol.from_chapter}}],"climax":"卷末高潮与代价","escalation":"压力如何比上一卷上升","cast":["已登记人物"],"foreshadowOps":[{"key":"线索短语","action":"plant|advance|payoff"}],"endingState":"卷末主角处于什么状态","detail":{"stakes":"本卷失败会失去什么","subplotThreads":[{"name":"支线名","action":"plant|advance|payoff","note":"..."}],"relationshipChanges":[{"characters":["主角","师兄"],"change":"从...变成..."}],"powerChange":"本卷获得/失去的力量、身份、资源","newSettings":[{"name":"...","type":"地点|势力|物品|规则|人物","constraint":"..."}],"pacingPlan":"本卷节奏：前...中...后...","mustNotHappen":["本卷不能发生的事"],"handoffToNext":"下一卷必须接住的钩子","resourcePlan":{"numbers":[{"metric":"积分","start":1200,"end":3000,"income":[{"chapter":${vol.from_chapter},"amount":2000,"why":"完成首单"}],"spends":[{"chapter":${vol.from_chapter + 1},"amount":200,"why":"买情报"}]}],"items":[{"name":"关键物品","change":"gain","chapter":${vol.from_chapter}}],"rank":{"start":"外门","end":"内门","breakthroughAt":${vol.from_chapter + 2}},"countdown":{"start":30,"end":25}}}}`,
+    "beats 的每一项必须是对象，不能只写标题；至少 3 个。detail 与 detail.resourcePlan 都是必填对象，不能省略。",
+    "",
+    renderStageSkills("volume"),
+  ].join("\n");
+
+  const volumeUser = (feedback: string) =>
+    [
       `书名：${project.title}｜${project.channel} · ${project.genre}`,
       protagonistName ? `主角姓名（必须原样使用，不得改名）：${protagonistName}` : "",
       `本卷：第 ${volumeIdx}/${total} 卷《${vol.title}》（第 ${vol.from_chapter}–${vol.to_chapter} 章）`,
@@ -749,6 +796,8 @@ export async function generateVolumeOutline(
       "",
       "【全书大纲】",
       bookText,
+      "",
+      bookContractText,
       "",
       contract,
       "",
@@ -762,9 +811,59 @@ export async function generateVolumeOutline(
       canonText || "（正文还没写，暂无约束）",
       "",
       `请输出第 ${volumeIdx} 卷《${vol.title}》的卷纲。`,
-    ].join("\n"),
-    onUsage: (u) => logUsage(db, projectId, `volume.outline.${volumeIdx}`, u),
-  });
+      feedback,
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+  const bookContract = getContract<BookContract>(projectId, "book", 0, db)?.value ?? null;
+  const bookContractText = bookContract
+    ? renderBookContract(bookContract).replace("生成时必须遵守", "本卷必须对齐")
+    : "（全书没有设定契约；本卷请自行声明并保持自洽）";
+
+  let value: z.infer<typeof volumeOutlineSchema> | null = null;
+  let lastErr = "";
+  let lastContractErrors: string[] = [];
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const r = await callJson({
+      cfg,
+      schema: volumeOutlineSchema,
+      stage: `volume.outline.${volumeIdx}`,
+      maxTokens: 8192,
+      temperature: 0.8,
+      repairs: attempt === 0 ? 2 : 1,
+      signal,
+      system: volumeSystem,
+      user: volumeUser(
+        lastErr ? `\n【上一版不合格原因 · 必须全部修掉】\n${lastErr}\n请重新输出完整 JSON。` : "",
+      ),
+      onUsage: (u) => logUsage(db, projectId, `volume.outline.${volumeIdx}`, u),
+    });
+    value = r.value;
+
+    const vIssues = validateVolumeOutline(value, {
+      idx: vol.idx,
+      fromChapter: vol.from_chapter,
+      toChapter: vol.to_chapter,
+    });
+    const vErrors = vIssues.filter((i) => i.level === "error").map((e) => e.message);
+    const cErrors = value.detail.resourcePlan
+      ? validateVolumeContract(value.detail.resourcePlan, { idx: vol.idx, fromChapter: vol.from_chapter, toChapter: vol.to_chapter }, bookContract)
+      : ["卷纲缺少 detail.resourcePlan（设定契约）"];
+    if (vErrors.length === 0 && cErrors.length === 0) {
+      lastErr = "";
+      break;
+    }
+    lastErr = [...vErrors, ...cErrors].slice(0, 8).join("；");
+    lastContractErrors = cErrors;
+    if (attempt === 2) {
+      // 只有契约语义不通过（收支不平、阶位倒退）时不再整卷判死：
+      // 卷纲正文仍可用，契约标 error 让作者在大纲页回改，避免卡住整本书。
+      if (vErrors.length === 0) break;
+      throw new Error(`第 ${volumeIdx} 卷卷纲不合格（已重试 2 次）：${lastErr}`);
+    }
+  }
+  if (!value) throw new Error(`第 ${volumeIdx} 卷卷纲生成失败`);
 
   const issues = validateVolumeOutline(value, {
     idx: vol.idx,
@@ -808,6 +907,12 @@ export async function generateVolumeOutline(
        VALUES (?, ?, ?, ?, ?)
        ON CONFLICT(project_id, volume_idx) DO UPDATE SET detail_json = excluded.detail_json, updated_at = excluded.updated_at`,
     ).run(projectId, volumeIdx, JSON.stringify(value.detail), t, t);
+
+    if (value.detail.resourcePlan) {
+      if (value.detail.resourcePlan) {
+      persistContract(projectId, "volume", volumeIdx, value.detail.resourcePlan, lastContractErrors, db);
+    }
+    }
 
     // 同步回旧字段，保证章纲/导出等已有消费方不用等改版
     db.prepare(

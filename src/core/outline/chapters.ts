@@ -14,6 +14,19 @@ import { recordWatchHashes } from "../stages/state.ts";
 import { generateVolumeOutline } from "./generate.ts";
 import type { BookOutlineDetail } from "./generate.ts";
 import { syncForeshadowStatus } from "./foreshadowSync.ts";
+import {
+  chapterContractSchema,
+  getContract,
+  markContractStale,
+  persistContract,
+  renderBookContract,
+  renderVolumeContract,
+  validateChapterContracts,
+  type BookContract,
+  type ChapterContract,
+  type ChapterContractInput,
+  type VolumeContract,
+} from "./contract.ts";
 
 const chapterSchema = z.object({
   chapterIdx: z.number().int().min(1),
@@ -27,12 +40,14 @@ const chapterSchema = z.object({
   hasPayoff: z.boolean(),
   payoffType: z.string().max(30).optional(),
   foreshadowOps: z
-    .array(z.object({ key: z.string().min(2).max(20), action: z.enum(["plant", "advance", "payoff"]) }))
-    .max(6)
+    .array(z.object({ key: z.string().min(2).max(30), action: z.enum(["plant", "advance", "payoff"]) }))
+    .max(12)
     .optional(),
   mustHit: z.array(z.string().min(3).max(30)).min(1).max(6),
   /** 本章开头承接上一章的具体动作/问题/情绪 */
   continuityAnchor: z.string().min(4).max(60).optional(),
+  /** 本章结束时的设定状态：数值/物品/阶位/倒计时，供下一章对账 */
+  stateAfter: chapterContractSchema.optional(),
   wordBudget: z.number().int().min(1500).max(5000),
 });
 
@@ -85,12 +100,13 @@ export function validateChapterBatch(items: ChapterOutlineItem[], dueForeshadows
     }
   }
 
-  // 3 到期伏笔必须有回收
+  // 3 到期伏笔必须有回收：生成阶段按警告提示，避免整批章纲卡死；
+  // 真正未回收会在检测页的本地检查里作为「到期未回收」报出来。
   for (const f of dueForeshadows) {
     const hit = sorted.find((c) => c.foreshadowOps?.some((o) => o.key === f.key && o.action === "payoff"));
     if (!hit) {
       out.push({
-        level: "error",
+        level: "warn",
         chapterIdx: f.due,
         message: `伏笔「${f.key}」应在第 ${f.due} 章前回收，但本批没有安排 payoff`,
       });
@@ -414,6 +430,11 @@ export async function generateChapterOutlines(
           .join("\n")
       : "（第一章，无上一章）";
 
+    const bookContract = getContract<BookContract>(projectId, "book", 0, db)?.value ?? null;
+    const startVolume = volumeOf(start, vols);
+    const volumeContract = startVolume ? getContract<VolumeContract>(projectId, "volume", startVolume, db)?.value ?? null : null;
+    const prevContract = start > 1 ? getContract<ChapterContract>(projectId, "chapter", start - 1, db)?.value ?? null : null;
+
     const userBase = [
       `书名：${project.title}｜${project.channel} · ${project.genre}`,
       protagonistName ? `主角姓名（必须原样使用，不得改名）：${protagonistName}` : "",
@@ -423,6 +444,16 @@ export async function generateChapterOutlines(
       "",
       "【全书大纲 · 必须对齐】",
       bookText,
+      "",
+      bookContract ? renderBookContract(bookContract) : "",
+      "",
+      volumeContract ? renderVolumeContract(volumeContract, startVolume ?? 0) : "",
+      "",
+      prevContract
+        ? `【上一章结束状态 · 本章起点必须与它衔接】\n${prevContract.numbersAfter.map((n) => `${n.metric}=${n.value}`).join("；")}${
+            prevContract.itemsAfter?.length ? `；物品：${prevContract.itemsAfter.map((i) => `${i.name}=${i.status}`).join("、")}` : ""
+          }${prevContract.timeLeftAfter?.length ? `；倒计时：${prevContract.timeLeftAfter.map((t) => `${t.what}=${t.at}`).join("、")}` : ""}`
+        : "",
       "",
       "【世界硬约束】",
       project.world_digest ?? "（无）",
@@ -457,9 +488,11 @@ export async function generateChapterOutlines(
       "9. 每章必须承接上一章：本批第一章要接住【上一章】的结尾/钩子；批内每一章要接住前一章的 hookText。continuityAnchor 写清本章开头承接的具体动作/问题/情绪。",
       "10. 章纲必须服务【全书大纲】的核心冲突、主角弧与世界赌注；不能提前解决全书高潮，不能违背全书禁忌。",
       "11. 如果给了「主角姓名」，章纲的 goal / cast / mustHit 必须原样使用该姓名，不得改名。",
+      "12. 每章必须写 stateAfter：本章结束时仍在变化的数值（numbersAfter）、物品状态（itemsAfter）、阶位（rankAfter）、倒计时（timeLeftAfter）。它是下一章的起点，必须与【上一章结束状态】衔接；数值变化必须在 mustHit/scenes 里写清收支来源。",
+      "13. 数值只能来自【全书设定契约】与【本卷设定契约】，不得超出本卷起止区间；倒计时只能减少，除非写明重置原因。",
       "",
       "【输出格式 · 只输出 chapters 这一个键】",
-      '{"chapters":[{"chapterIdx":4,"goal":"一句话目标","scenes":["场景1","场景2"],"cast":["已登记人物名"],"conflict":"核心阻力","infoGain":"读者新知道什么","hookType":"话说一半|门被推开|东西到手但不对|反常识画面|身份揭穿一半|时间压力","hookText":"章末那一句","hasPayoff":true,"payoffType":"打脸","foreshadowOps":[{"key":"线索","action":"plant|advance|payoff"}],"mustHit":["必须兑现的具体动作"],"continuityAnchor":"开头承接上一章的哪件事","wordBudget":2300}]}',
+      '{"chapters":[{"chapterIdx":4,"goal":"一句话目标","scenes":["场景1","场景2"],"cast":["已登记人物名"],"conflict":"核心阻力","infoGain":"读者新知道什么","hookType":"话说一半|门被推开|东西到手但不对|反常识画面|身份揭穿一半|时间压力","hookText":"章末那一句","hasPayoff":true,"payoffType":"打脸","foreshadowOps":[{"key":"线索","action":"plant|advance|payoff"}],"mustHit":["必须兑现的具体动作"],"continuityAnchor":"开头承接上一章的哪件事","stateAfter":{"numbersAfter":[{"metric":"积分","value":800}],"itemsAfter":[{"name":"关键物品","status":"held"}],"rankAfter":"外门","timeLeftAfter":[{"what":"倒计时","at":"25:00"}],"advances":"主角用掉了最后一次保命符"},"wordBudget":2300}]}',
       "chapters 必须是数组，每章一个对象，不能只写章号。",
       "",
       renderStageSkills("chapter.outline"),
@@ -496,6 +529,37 @@ export async function generateChapterOutlines(
 
         items = value.chapters.filter((c) => c.chapterIdx >= start && c.chapterIdx <= end);
         issues = validateChapterBatch(items, dueHere);
+        const missingState = items.filter((c) => !c.stateAfter).map((c) => `第${c.chapterIdx}章缺少 stateAfter（章节结束状态）`);
+        const contractInputs: ChapterContractInput[] = items.map((c) => ({
+          ...(c.stateAfter ?? { numbersAfter: [] }),
+          chapterIdx: c.chapterIdx,
+          goal: c.goal,
+          scenes: c.scenes,
+          conflict: c.conflict,
+          infoGain: c.infoGain,
+          mustHit: c.mustHit,
+          hookText: c.hookText,
+        }));
+        const contractErrors = validateChapterContracts(contractInputs, {
+          book: bookContract,
+          volume: volumeContract,
+          volumeRange: { fromChapter: start, toChapter: end },
+          prev: prevContract,
+        });
+        for (const msg of missingState) {
+          issues.push({ level: "error", chapterIdx: start, message: msg });
+        }
+        // 卷区间只是规划值，模型常在同一卷内浮动；越界按警告处理，避免整批章纲被卡死。
+        // 真正的数值矛盾由写后契约对账（checkStateDrift）与规则层兜底。
+        for (const msg of contractErrors) {
+          // 数值上下限/卷区间都是规划值，模型常在同一卷内浮动；按警告处理，避免整批章纲被卡死。
+          const soft =
+            msg.includes("超出本卷区间") ||
+            msg.includes("低于下限") ||
+            msg.includes("超出上限") ||
+            msg.includes("高于上限");
+          issues.push({ level: soft ? "warn" : "error", chapterIdx: start, message: msg });
+        }
         const errors = issues.filter((i) => i.level === "error");
         const missingChapters = wanted.filter((n) => !items.some((c) => c.chapterIdx === n));
         if (missingChapters.length > 0) {
@@ -566,6 +630,12 @@ export async function generateChapterOutlines(
     // 章纲落库后按 foreshadow_ops 回放伏笔状态（plant/advance/payoff），
     // 不再靠「到期即 planted」猜；payoff 也会写回收章，全书检测才不会假报「到期未回收」。
     syncForeshadowStatus(projectId, { db });
+
+    // 保存本章的设定契约；后面章节的旧契约标记为 stale，等待重新生成时对账。
+    for (const c of items) {
+      if (c.stateAfter) persistContract(projectId, "chapter", c.chapterIdx, c.stateAfter, [], db);
+    }
+    markContractStale(projectId, "chapter", end + 1, db);
 
     onProgress?.({
       message: `已完成第 ${start}–${end} 章`,

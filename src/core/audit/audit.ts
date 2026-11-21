@@ -52,7 +52,7 @@ export interface AuditIssue {
   chapters: number[];
   description: string;
   suggestion?: string;
-  source: "local" | "llm" | "rule";
+  source: "local" | "llm" | "rule" | "manual";
   /** 每一章各一条正文原句，用来证明问题不是摘要转述或模型臆测 */
   evidence?: AuditEvidence[];
   /** 稳定指纹：类型 + 关键实体/数值，用于跨轮次匹配 */
@@ -238,6 +238,24 @@ export function chapterExcerpt(content: string, head = 1000, tail = 700): string
     text.slice(0, head),
     `……（中间省略 ${text.length - head - tail} 字）……`,
     text.slice(-tail),
+  ].join("\n");
+}
+
+/**
+ * 检测用正文：默认覆盖全文。
+ * 超过上限时才按「头 + 中 + 尾」三段取，保证中段不再整段失明（旧实现只给头 1000 + 尾 700）。
+ */
+export function auditText(content: string, cap = 7000): string {
+  const text = content.trim();
+  if (text.length <= cap) return text;
+  const part = Math.floor((cap - 40) / 3);
+  const midStart = Math.max(part, Math.floor(text.length / 2 - part / 2));
+  return [
+    text.slice(0, part),
+    `……（中间跳过 ${midStart - part} 字）……`,
+    text.slice(midStart, midStart + part),
+    `……（中间跳过 ${Math.max(0, text.length - part - midStart - part)} 字）……`,
+    text.slice(-part),
   ].join("\n");
 }
 
@@ -740,8 +758,8 @@ export async function runAudit(
   const llmIssues: AuditIssue[] = [];
   let rawLlm = 0;
   const cfg = requireLlm(db);
-  // 6 章一段：段越小越不容易超时，报告覆盖更稳定
-  const chunkSize = 6;
+  // 3 章一段：配合 auditText 全文覆盖，单段约 2 万字，避免超长导致截断或超时
+  const chunkSize = 3;
   let failedChunks = 0;
   const chunks: { from: number; to: number; items: typeof scope }[] = [];
   for (let i = 0; i < scope.length; i += chunkSize) {
@@ -772,8 +790,8 @@ export async function runAudit(
           `【第${c.chapter_idx}章${c.title ? `《${c.title}》` : ""}】`,
           `章纲目标：${goal || "（无）"}`,
           s?.l2?.trim() ? `摘要（仅供定位，不能作为证据）：${s.l2}` : "",
-          "正文节选：",
-          chapterExcerpt(c.content),
+          "正文（检测依据）：",
+          auditText(c.content),
         ]
           .filter(Boolean)
           .join("\n");
@@ -868,7 +886,7 @@ export async function runAudit(
         .map((n) => {
           const row = scope.find((c) => c.chapter_idx === n);
           return row
-            ? `【第${n}章${row.title ? `《${row.title}》` : ""}】\n${chapterExcerpt(row.content, 900, 900)}`
+            ? `【第${n}章${row.title ? `《${row.title}》` : ""}】\n${auditText(row.content, 5000)}`
             : "";
         })
         .filter(Boolean)

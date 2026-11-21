@@ -3,6 +3,7 @@ import { getProject } from "../db/repos/project.ts";
 import { writeChapter } from "./write.ts";
 import { summarizeChapter } from "./summary.ts";
 import { extractChapterState } from "../state/state.ts";
+import { checkStateDrift } from "../outline/contract.ts";
 import { generateChapterOutlines } from "../outline/chapters.ts";
 import { findNextChapter, ensureVolumeOutlines } from "./pipeline.ts";
 import { saveWritingGoal } from "../goals/store.ts";
@@ -27,7 +28,7 @@ export interface AutopilotResult {
   written: number[];
   outlines: number;
   words: number;
-  reason: "target" | "words" | "cancelled" | "empty";
+  reason: "target" | "words" | "cancelled" | "empty" | "blocked";
 }
 
 /**
@@ -61,6 +62,7 @@ export async function runAutopilot(
   let chunkDone = 0;
   let summaryFailed = 0;
   let stateFailed = 0;
+  let consecutiveFail = 0;
 
   const base = () => ({
     done: chunkDone,
@@ -156,6 +158,24 @@ export async function runAutopilot(
       }
     }
     if (!stateOk) stateFailed += 1;
+    // 连续两章门禁失败就停：继续写只会把错误事实带进后文
+    consecutiveFail = r.verdict === "fail" ? consecutiveFail + 1 : 0;
+    if (consecutiveFail >= 2) {
+      return { written, outlines, words: totalWords(), reason: "blocked" };
+    }
+    if (stateOk) {
+      // 章纲契约对齐：偏差只提示并置 needs_review，不自动改正文
+      const drift = checkStateDrift(projectId, next.idx, db);
+      if (drift.length) {
+        db.prepare(
+          "UPDATE chapter SET status = 'needs_review', updated_at = ? WHERE project_id = ? AND chapter_idx = ?",
+        ).run(Date.now(), projectId, next.idx);
+        ctx.setProgress({
+          message: `第 ${next.idx} 章与章纲契约有偏差：${drift.slice(0, 2).join("；")}`,
+          current: next.idx,
+        });
+      }
+    }
     written.push(next.idx);
     chunkDone += 1;
 

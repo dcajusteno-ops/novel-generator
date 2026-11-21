@@ -64,6 +64,40 @@ export default function OutlinePage() {
   >([]);
   const [fsBusy, setFsBusy] = useState("");
 
+  interface ContractView {
+    scope: string;
+    refIdx: number;
+    status: string;
+    errors: string[];
+    updatedAt: number;
+  }
+  const [contracts, setContracts] = useState<ContractView[]>([]);
+  const [contractsBusy, setContractsBusy] = useState(false);
+
+  const loadContracts = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/projects/${id}/contracts`, { cache: "no-store" });
+      const json = (await res.json()) as { ok: boolean; data?: { contracts: ContractView[] } };
+      if (json.ok && json.data) setContracts(json.data.contracts);
+    } catch {
+      /* 契约卡是辅助信息，失败不打断大纲页 */
+    }
+  }, [id]);
+
+  const revalidateContracts = useCallback(async () => {
+    setContractsBusy(true);
+    try {
+      const res = await fetch(`/api/projects/${id}/contracts`, { method: "POST" });
+      const json = (await res.json()) as { ok: boolean; data?: { contracts: ContractView[] }; error?: { message?: string } };
+      if (!res.ok || !json.ok) throw new Error(json.error?.message ?? "校验失败");
+      if (json.data) setContracts(json.data.contracts);
+    } catch {
+      /* 失败保持原样 */
+    } finally {
+      setContractsBusy(false);
+    }
+  }, [id]);
+
   const loadForeshadows = useCallback(async () => {
     try {
       const res = await fetch(`/api/projects/${id}/foreshadows`, { cache: "no-store" });
@@ -116,7 +150,8 @@ export default function OutlinePage() {
   useEffect(() => {
     void load();
     void loadForeshadows();
-  }, [load, loadForeshadows]);
+    void loadContracts();
+  }, [load, loadForeshadows, loadContracts]);
 
   async function generate() {
     if ((outline?.volumes.length ?? 0) > 0) {
@@ -494,6 +529,45 @@ export default function OutlinePage() {
               <p className="mt-2 text-2xs text-muted/50">
                 规则：同一时间未解不超过 3 条；小钩子 3 章内收，中钩子一卷内收。
               </p>
+            </section>
+          )}
+
+          {contracts.length > 0 && (
+            <section className="card mb-4 p-4">
+              <h2 className="mb-1 text-xs font-medium text-muted">设定契约（生成时约束，不再事后补）</h2>
+              <p className="mb-2 text-2xs text-muted/50">
+                全书 → 卷 → 章三层契约：数值区间、阶位阶梯、倒计时、关键物品状态。检测页按契约核对；标红的层请回去重生成。
+              </p>
+              <div className="mb-2">
+                <button className="btn-ghost" disabled={contractsBusy} onClick={() => void revalidateContracts()}>
+                  {contractsBusy ? "校验中…" : "按当前大纲重新校验"}
+                </button>
+              </div>
+              <div className="space-y-1">
+                {contracts.map((c) => {
+                  const label =
+                    c.scope === "book" ? "全书" : c.scope === "volume" ? `第 ${c.refIdx} 卷` : `第 ${c.refIdx} 章`;
+                  return (
+                    <div key={`${c.scope}-${c.refIdx}`} className="flex flex-wrap items-start gap-2 text-2xs">
+                      <span className="w-20 shrink-0 text-muted">{label}</span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 ${
+                          c.status === "ok"
+                            ? "bg-ok/10 text-ok"
+                            : c.status === "stale"
+                              ? "bg-warn/10 text-warn"
+                              : "bg-danger/10 text-danger"
+                        }`}
+                      >
+                        {c.status === "ok" ? "已约束" : c.status === "stale" ? "待重算" : "有校验错误"}
+                      </span>
+                      {c.errors.length > 0 && (
+                        <span className="min-w-0 flex-1 text-danger/80">{c.errors.slice(0, 3).join("；")}</span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             </section>
           )}
 

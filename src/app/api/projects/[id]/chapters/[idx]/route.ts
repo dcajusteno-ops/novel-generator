@@ -1,6 +1,7 @@
 import { ensureMigrated } from "@/core/db/migrate";
 import { now, ulid } from "@/core/util/id";
 import { countCjk } from "@/core/quality/metrics";
+import { refreshChapterDerived } from "@/core/chapters/derive";
 import { handleError, fail, ok } from "@/server/http";
 
 export const runtime = "nodejs";
@@ -173,6 +174,9 @@ export async function PATCH(req: Request, ctx: Ctx) {
     db.prepare(
       `UPDATE outline_chapter SET status = 'needs_resync', updated_at = ? WHERE project_id = ? AND chapter_idx = ?`,
     ).run(t, id, chapterIdx);
+
+    // 手改后必须重算派生数据：旧摘要/状态卡/台账缓存/FTS 都会继续误导下一章
+    await refreshChapterDerived(id, chapterIdx, db, { summary: cjk > 200, state: cjk > 200 });
 
     return ok({ version, wordCount: cjk });
   } catch (e) {

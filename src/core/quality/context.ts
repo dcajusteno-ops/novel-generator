@@ -51,6 +51,14 @@ export function buildGateContext(projectId: string, chapterIdx?: number, db: Db 
   for (const e of entries) names.add(e.title);
   if (names.size > 0) ctx.knownNames = [...names];
 
+  // 本章正文：规则层核对专名/视角用
+  if (chapterIdx != null) {
+    const ch = db
+      .prepare(`SELECT content FROM chapter WHERE project_id = ? AND chapter_idx = ?`)
+      .get(projectId, chapterIdx) as unknown as { content: string } | undefined;
+    if (ch?.content) ctx.text = ch.content;
+  }
+
   // 伏笔并发数：只算「这一章前后真的会收」的，而不是全书所有未回收线索。
   // 旧口径把全书 6 条长线全算进来，导致第 1 章到第 120 章每章都判 warn。
   const fs1 = db

@@ -31,6 +31,8 @@ export interface GateContext {
   openForeshadowCount?: number;
   /** 本章目标字数；字数门禁只卡「不少于目标约 10%」，不设上限 */
   targetWords?: number;
+  /** 本章正文；规则层核对专名/视角用，不传则对应门禁明确 skip */
+  text?: string;
 }
 
 /** 前 100 字里出现这些，视为"进冲突了" */
@@ -252,27 +254,64 @@ export function evaluateGates(m: Metrics, ctx: GateContext): GateResult[] {
     });
   }
 
-  // 10 一致性（需 canon 比对，规则层只能跳过）
-  results.push({
-    id: 10,
-    key: "consistency",
-    name: "设定一致性",
-    level: "warn",
-    status: "skipped",
-    value: "需 canon 比对",
-    expected: "境界 / 关系 / 时间与已写正文一致",
-  });
+  // 10 一致性：规则层只能核对「已登记专名是否还在用」；语义比对交给检测页
+  {
+    const names = (ctx.knownNames ?? []).filter((n) => n.length >= 2);
+    if (!ctx.text || names.length === 0) {
+      results.push({
+        id: 10,
+        key: "consistency",
+        name: "设定一致性",
+        level: "warn",
+        status: "skipped",
+        value: names.length === 0 ? "无登记专名" : "无正文",
+        expected: "境界 / 关系 / 时间与已写正文一致",
+      });
+    } else {
+      const seen = names.filter((n) => ctx.text!.includes(n));
+      const pass = seen.length > 0;
+      results.push({
+        id: 10,
+        key: "consistency",
+        name: "设定一致性",
+        level: "warn",
+        status: pass ? "pass" : "fail",
+        value: pass ? `出现 ${seen.length}/${names.length} 个已登记专名` : "正文没有出现任何已登记专名",
+        expected: "人名/地名/组织名沿用登记表",
+        detail: pass
+          ? undefined
+          : "可能是新名字顶替了旧名字，或整章跑题；语义级一致性仍由检测页核对",
+      });
+    }
+  }
 
-  // 11 视角（规则判不了）
-  results.push({
-    id: 11,
-    key: "pov",
-    name: "单一视角",
-    level: "warn",
-    status: "skipped",
-    value: "需语义判断",
-    expected: "全章单一视角，不中途跳",
-  });
+  // 11 视角：只抓明确的多镜头切换词；无法判断时不硬判
+  {
+    const text = ctx.text ?? "";
+    const switches = text.match(/与此同时|另一边|而在此时|镜头一转|换个角度|与此同时的另一边/g)?.length ?? 0;
+    if (!text) {
+      results.push({
+        id: 11,
+        key: "pov",
+        name: "单一视角",
+        level: "warn",
+        status: "skipped",
+        value: "无正文",
+        expected: "全章单一视角，不中途跳",
+      });
+    } else {
+      results.push({
+        id: 11,
+        key: "pov",
+        name: "单一视角",
+        level: "warn",
+        status: switches >= 2 ? "fail" : "pass",
+        value: switches >= 2 ? `检出 ${switches} 处切换镜头` : "未检出多镜头切换",
+        expected: "全章单一视角，不中途跳",
+        detail: switches >= 2 ? "同一章内多次「与此同时/另一边」，视角在跳" : undefined,
+      });
+    }
+  }
 
   // 12 伏笔并发
   if (ctx.openForeshadowCount === undefined) {

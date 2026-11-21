@@ -1,5 +1,6 @@
 import { writeChapter } from "@/core/chapters/write";
 import { summarizeChapter } from "@/core/chapters/summary";
+import { extractChapterState } from "@/core/state/state";
 import { findActiveJob, getJobLive, getJobView, startJob } from "@/core/jobs/runner";
 import { getProject } from "@/core/db/repos/project";
 import { ensureMigrated } from "@/core/db/migrate";
@@ -63,6 +64,8 @@ export async function POST(req: Request, ctx: Ctx) {
               db,
             );
             await summarizeChapter(id, chapterIdx, db).catch(() => null);
+            // 单章生成同样要落状态卡，否则下一章没有权威数值基线
+            await extractChapterState(id, chapterIdx, db, { signal, force: true }).catch(() => null);
             return r;
           },
         },

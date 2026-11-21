@@ -6,6 +6,7 @@ import { chatStream, type ChatMessage } from "../llm/client.ts";
 import { computeMetrics, countCjk } from "../quality/metrics.ts";
 import { evaluateGates, judge } from "../quality/gates.ts";
 import { verifyContinuity } from "../continuity/verify.ts";
+import { indexDoc } from "../db/fts.ts";
 import { buildGateContext } from "../quality/context.ts";
 import { buildChapterContext } from "../context/chapterContext.ts";
 import { policyOf, type CommercialIntensity } from "../skills/merge.ts";
@@ -243,6 +244,19 @@ export async function writeChapter(opts: WriteOptions, db: Db = ensureMigrated()
 
   // L3 写完即校验：规则层能判定的硬矛盾（负余额/同章两个余额/倒计时倒走）当场标 needs_review，
   // 不必等全书检测才发现；这是零模型成本的拦截。
+  // 正文落库后立刻建检索索引：跨章定位、意见检索都靠它
+  try {
+    indexDoc(db, {
+      projectId,
+      docKind: "chapter",
+      refId: String(chapterIdx),
+      title: cleaned.slice(0, 20),
+      text: cleaned,
+    });
+  } catch {
+    /* 索引失败不影响正文 */
+  }
+
   let ruleErrors = 0;
   try {
     const rules = verifyContinuity(projectId, db, { from: chapterIdx, to: chapterIdx });

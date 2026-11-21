@@ -64,6 +64,37 @@ interface TaskView {
   error?: { message: string };
 }
 
+interface ReviewMatchView {
+  id: string;
+  chapters: number[];
+  evidence: { chapter: number; quote: string }[];
+  description: string;
+  suggestion: string;
+  status: string;
+  result?: { note?: string };
+}
+
+interface ReviewNoteView {
+  id: string;
+  chapterIdx: number;
+  instruction: string;
+  status: string;
+  matches: ReviewMatchView[];
+}
+
+const NOTE_STATUS: Record<string, string> = {
+  located: "已定位",
+  fixing: "修复中",
+  fixed: "已修复",
+  partial: "部分修复",
+  dismissed: "已忽略",
+  open: "待修",
+  applied: "已应用",
+  failed: "失败",
+  reverted: "已回滚",
+  skipped: "跳过",
+};
+
 function formatTime(ts: number): string {
   return new Date(ts).toLocaleString("zh-CN", {
     year: "numeric",
@@ -94,11 +125,16 @@ export default function ChapterEditor() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [deslopDiff, setDeslopDiff] = useState<{ before: number; after: number; text: string } | null>(null);
-  const [tab, setTab] = useState<"quality" | "context">("quality");
+  const [tab, setTab] = useState<"quality" | "context" | "notes">("quality");
   const [ctx, setCtx] = useState<ContextData | null>(null);
   const [ctxBusy, setCtxBusy] = useState(false);
   const [ctxError, setCtxError] = useState<string | null>(null);
   const [rechecking, setRechecking] = useState(false);
+  const [notes, setNotes] = useState<ReviewNoteView[]>([]);
+  const [notesBusy, setNotesBusy] = useState(false);
+  const [noteInput, setNoteInput] = useState("");
+  const [noteError, setNoteError] = useState<string | null>(null);
+  const [noteTask, setNoteTask] = useState<string | null>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
 
   const load = useCallback(async () => {
@@ -125,6 +161,92 @@ export default function ChapterEditor() {
       setCtxBusy(false);
     }
   }, [id, idx]);
+
+  const loadNotes = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/projects/${id}/reviews?chapter=${idx}`, { cache: "no-store" });
+      const json = (await res.json()) as { ok: boolean; data?: { notes: ReviewNoteView[] }; error?: { message: string } };
+      if (!json.ok) throw new Error(json.error?.message ?? "加载失败");
+      setNotes(json.data?.notes ?? []);
+    } catch (e) {
+      setNoteError((e as Error).message);
+    }
+  }, [id, idx]);
+
+  const submitNote = async () => {
+    const text = noteInput.trim();
+    if (text.length < 4) {
+      setNoteError("意见至少写 4 个字");
+      return;
+    }
+    setNotesBusy(true);
+    setNoteError(null);
+    try {
+      const res = await fetch(`/api/projects/${id}/reviews`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chapterIdx: Number(idx), instruction: text }),
+      });
+      const json = (await res.json()) as { ok: boolean; data?: { note: ReviewNoteView; matches: ReviewMatchView[] }; error?: { message: string } };
+      if (!json.ok || !json.data) throw new Error(json.error?.message ?? "定位失败");
+      setNotes((prev) => [{ ...json.data!.note, matches: json.data!.matches }, ...prev]);
+      setNoteInput("");
+      setNotice(
+        json.data.matches.length
+          ? `已定位 ${json.data.matches.length} 处，可点「一键修复」`
+          : "没有定位到相关句子：换个说法，或先看相邻章节",
+      );
+    } catch (e) {
+      setNoteError((e as Error).message);
+    } finally {
+      setNotesBusy(false);
+    }
+  };
+
+  const applyNote = async (noteId: string) => {
+    setNotesBusy(true);
+    setNoteError(null);
+    setNoteTask(noteId);
+    try {
+      const res = await fetch(`/api/projects/${id}/reviews/${noteId}`, { method: "POST" });
+      const json = (await res.json()) as { ok: boolean; data?: { taskId?: string }; error?: { message: string } };
+      if (!json.ok) throw new Error(json.error?.message ?? "启动失败");
+      const taskId = json.data?.taskId;
+      if (taskId) {
+        for (let i = 0; i < 240; i++) {
+          const r = await fetch(`/api/projects/${id}/tasks`, { cache: "no-store" });
+          const j = (await r.json()) as { ok: boolean; data?: { active: TaskView[]; recent: TaskView[] } };
+          const t = j.data ? [...j.data.active, ...j.data.recent].find((x) => x.id === taskId) : undefined;
+          if (!t) break;
+          if (t.progress.message) setNotice(t.progress.message);
+          if (t.status !== "running" && t.status !== "queued") {
+            setNotice(t.status === "done" ? t.progress.message ?? "修复完成" : t.error?.message ?? "已停止");
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+        }
+      }
+      await Promise.all([loadNotes(), load()]);
+    } catch (e) {
+      setNoteError((e as Error).message);
+    } finally {
+      setNotesBusy(false);
+      setNoteTask(null);
+    }
+  };
+
+  const dismissNote = async (noteId: string) => {
+    try {
+      await fetch(`/api/projects/${id}/reviews/${noteId}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ status: "dismissed" }),
+      });
+      await loadNotes();
+    } catch (e) {
+      setNoteError((e as Error).message);
+    }
+  };
 
   useEffect(() => {
     void load();
@@ -418,6 +540,17 @@ export default function ChapterEditor() {
             >
               上下文
             </button>
+            <button
+              className={`flex-1 rounded px-2 py-1 text-2xs transition-colors ${
+                tab === "notes" ? "bg-surface text-ink" : "text-muted hover:text-ink"
+              }`}
+              onClick={() => {
+                setTab("notes");
+                void loadNotes();
+              }}
+            >
+              意见{notes.some((n) => n.status === "located" || n.status === "partial") ? " ·" : ""}
+            </button>
           </div>
 
           {tab === "quality" ? (
@@ -479,7 +612,7 @@ export default function ChapterEditor() {
                 </div>
               )}
             </section>
-          ) : (
+          ) : tab === "context" ? (
             <section className="card p-4">
               <div className="mb-2 flex items-baseline justify-between">
                 <h2 className="text-xs font-medium text-muted">上下文</h2>
@@ -538,6 +671,72 @@ export default function ChapterEditor() {
                   </details>
                 </>
               )}
+            </section>
+          ) : (
+            <section className="card p-4">
+              <div className="mb-2 flex items-baseline justify-between">
+                <h2 className="text-xs font-medium text-muted">人工意见</h2>
+                <span className="text-2xs text-muted/60">本章及前后两章</span>
+              </div>
+              <textarea
+                className="min-h-[64px] w-full resize-y rounded-lg border border-line bg-elevated px-2 py-1.5 text-2xs leading-5 text-ink placeholder:text-muted/40 focus:border-primary/50 focus:outline-none"
+                value={noteInput}
+                onChange={(e) => setNoteInput(e.target.value)}
+                placeholder="例：安神铃这时已经碎了，她不该还能用。"
+              />
+              <div className="mt-1 flex items-center justify-between gap-2">
+                <span className="text-2xs text-muted/50">系统会先定位原文，再定点修改并复检</span>
+                <button
+                  className="btn-ghost shrink-0 text-2xs"
+                  onClick={submitNote}
+                  disabled={notesBusy || noteInput.trim().length < 4}
+                >
+                  {notesBusy && !noteTask ? "定位中…" : "定位意见"}
+                </button>
+              </div>
+              {noteError && (
+                <div className="mt-2 rounded-lg border border-danger/40 bg-danger/10 px-2 py-1.5 text-2xs text-danger">
+                  {noteError}
+                </div>
+              )}
+              <div className="mt-2 space-y-2">
+                {notes.length === 0 && <p className="text-2xs text-muted/50">还没有意见。写一条，系统会先定位到具体句子。</p>}
+                {notes.map((n) => (
+                  <div key={n.id} className="rounded-lg border border-line bg-elevated p-2">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="min-w-0 text-2xs leading-5 text-ink">{n.instruction}</span>
+                      <span className="shrink-0 text-2xs text-muted/60">{NOTE_STATUS[n.status] ?? n.status}</span>
+                    </div>
+                    {n.matches.length === 0 && <div className="mt-1 text-2xs text-muted/50">未定位到相关句子</div>}
+                    {n.matches.map((m) => (
+                      <div key={m.id} className="mt-1.5 rounded border border-line/70 px-2 py-1.5">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="text-2xs text-muted">第 {m.chapters.join(" / ")} 章</span>
+                          <span className="shrink-0 text-2xs text-muted/50">{NOTE_STATUS[m.status] ?? m.status}</span>
+                        </div>
+                        <div className="mt-0.5 text-2xs leading-5 text-ink/85">
+                          「{m.evidence[0]?.quote.slice(0, 90) ?? m.description}
+                          {(m.evidence[0]?.quote.length ?? 0) > 90 ? "…" : ""}」
+                        </div>
+                        {m.result?.note && <div className="mt-0.5 text-2xs text-muted/60">{m.result.note}</div>}
+                      </div>
+                    ))}
+                    <div className="mt-2 flex gap-2">
+                      <button
+                        className="btn-ghost flex-1 text-2xs"
+                        onClick={() => applyNote(n.id)}
+                        disabled={notesBusy || n.status === "dismissed" || n.matches.length === 0}
+                        title="定位到的每一处都会：模型改 → 独立复检 → 不过自动回滚"
+                      >
+                        {noteTask === n.id ? "修复中…" : "一键修复这条"}
+                      </button>
+                      <button className="btn-ghost text-2xs" onClick={() => dismissNote(n.id)} disabled={notesBusy}>
+                        忽略
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
             </section>
           )}
 

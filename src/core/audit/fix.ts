@@ -70,7 +70,7 @@ const verifySchema = z.object({
 /** 能自动修的类型：模型审校 / 规则层发现、能落到原文、且已定位章节的矛盾；结构性问题保留给人工 */
 export function isFixable(issue: AuditIssue): boolean {
   return (
-    (issue.source === "llm" || issue.source === "rule") &&
+    (issue.source === "llm" || issue.source === "rule" || issue.source === "manual") &&
     issue.chapters.length > 0 &&
     Array.isArray(issue.evidence) &&
     issue.evidence.length > 0
@@ -240,7 +240,7 @@ function buildInstruction(issues: AuditIssue[], target: number, projectId: strin
 }
 
 /** 单条修复后只验证这一条，不重跑全书 */
-async function verifySingleIssue(
+export async function verifySingleIssue(
   projectId: string,
   issue: AuditIssue,
   target: number,
