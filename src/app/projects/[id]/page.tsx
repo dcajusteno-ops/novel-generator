@@ -55,6 +55,19 @@ interface ProjectStats {
   volumes: { idx: number; title: string; from: number; to: number; words: number }[];
 }
 
+interface ProjectHealth {
+  chapters: number;
+  words: number;
+  settle: { pending: number; clean: number; settled: number; unresolved: number; skipped: number; unsettled?: number; lastAt: number };
+  audit: { errors: number; warnings: number; unverified: number; at: number } | null;
+  contracts: {
+    book: { errors: number; stale: number; total: number };
+    volume: { errors: number; stale: number; total: number };
+    chapter: { errors: number; stale: number; total: number };
+  };
+  needsReview: number;
+}
+
 function formatWords(n: number | undefined): string {
   return (n ?? 0).toLocaleString("zh-CN");
 }
@@ -99,6 +112,7 @@ export default function WorkbenchPage() {
   const id = params.id;
   const [data, setData] = useState<HubData | null>(null);
   const [stats, setStats] = useState<ProjectStats | null>(null);
+  const [health, setHealth] = useState<ProjectHealth | null>(null);
   const [previewIdx, setPreviewIdx] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [exportMsg, setExportMsg] = useState<string | null>(null);
@@ -126,6 +140,26 @@ export default function WorkbenchPage() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // 连续性健康：结算/检测/契约的整本汇总，10 秒刷新
+  useEffect(() => {
+    let alive = true;
+    const tick = async () => {
+      try {
+        const res = await fetch(`/api/projects/${id}/health`, { cache: "no-store" });
+        const json = (await res.json()) as { ok: boolean; data?: ProjectHealth };
+        if (alive && json.ok && json.data) setHealth(json.data);
+      } catch {
+        /* 忽略健康检查失败 */
+      }
+    };
+    void tick();
+    const timer = setInterval(tick, 10000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [id]);
 
   // 全书字数：与侧栏一样 5 秒轮询，保证生成时实时增长
   useEffect(() => {
@@ -436,6 +470,67 @@ export default function WorkbenchPage() {
                 <div className="mt-0.5 text-sm text-ink">第 {nextChapterIdx} 章</div>
               </div>
             </div>
+          </section>
+
+          <section className="card p-4">
+            <div className="flex items-baseline justify-between">
+              <h2 className="text-xs font-medium text-muted">连续性健康</h2>
+              <span className="text-[10px] text-muted/45">10 秒刷新</span>
+            </div>
+            <div className="mt-2 grid grid-cols-3 gap-1.5">
+              <Link
+                href={`/projects/${id}/chapters`}
+                className="rounded-lg border border-line bg-elevated px-2 py-1.5 hover:border-warn/40"
+                title="章末结算待处理的章；点进章纲页批量重结算"
+              >
+                <div className="text-[10px] text-muted/60">结算待处理</div>
+                <div className={`mt-0.5 text-sm ${(health?.settle.unresolved ?? 0) > 0 ? "text-warn" : "text-ink"}`}>
+                  {health ? health.settle.unresolved : "—"}
+                </div>
+              </Link>
+              <Link
+                href={`/projects/${id}/audit`}
+                className="rounded-lg border border-line bg-elevated px-2 py-1.5 hover:border-primary/40"
+                title="最近一次全书检测的错误数"
+              >
+                <div className="text-[10px] text-muted/60">检测错误</div>
+                <div className={`mt-0.5 text-sm ${(health?.audit?.errors ?? 0) > 0 ? "text-danger" : "text-ink"}`}>
+                  {health?.audit ? health.audit.errors : "—"}
+                </div>
+              </Link>
+              <Link
+                href={`/projects/${id}/outline`}
+                className="rounded-lg border border-line bg-elevated px-2 py-1.5 hover:border-accent/40"
+                title="总纲/卷纲/章纲契约校验失败数"
+              >
+                <div className="text-[10px] text-muted/60">契约错误</div>
+                <div
+                  className={`mt-0.5 text-sm ${
+                    (health?.contracts.book.errors ?? 0) +
+                      (health?.contracts.volume.errors ?? 0) +
+                      (health?.contracts.chapter.errors ?? 0) >
+                    0
+                      ? "text-warn"
+                      : "text-ink"
+                  }`}
+                >
+                  {health
+                    ? health.contracts.book.errors + health.contracts.volume.errors + health.contracts.chapter.errors
+                    : "—"}
+                </div>
+              </Link>
+            </div>
+            <div className="mt-2 flex items-baseline justify-between text-[10px] text-muted/50">
+              <span>
+                已对平 {health ? health.settle.clean + health.settle.settled : "—"} / {health?.chapters ?? "—"} 章
+              </span>
+              <span>待审阅 {health?.needsReview ?? "—"} 章</span>
+            </div>
+            {health?.audit && (
+              <div className="mt-1 text-[10px] text-muted/45">
+                上次检测 {shortTime(health.audit.at)} · {health.audit.errors} 错 {health.audit.warnings} 警
+              </div>
+            )}
           </section>
 
           <section className="card p-4">

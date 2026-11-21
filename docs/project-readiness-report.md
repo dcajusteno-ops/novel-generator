@@ -464,3 +464,24 @@ v0.0.5.3 的结算只在批量/自动任务的后台进度里出现，作者打�
 - 前端：CDP 驱动无头 Chrome 打开章纲页，断言按钮文本「结算待处理（2）」；覆盖 `window.confirm` 后点击，页面出现同一条完成消息、按钮消失、`GET /settle` pending=0；截图 `data/settle-batch-done.png`。
 - `npx tsc --noEmit` 0 错；测试种子已删除（`chapter_settle` 回到 0 行）。
 
+## 二十三、v0.0.5.7：整本健康汇总、结算历史、单章生成结算
+
+### 背景
+
+v0.0.5.6 让欠账可以批量重结算，但作者仍要自己拼三处信息才知道「这本书现在到底怎么样」：结算在章纲页、检测在检测页、契约在大纲页。另外章节页只能看到最近一次结算，「这一章是怎么从待处理变成对平的」没有记录；单章「重新生成」也没有走结算。
+
+### 实现
+
+- `GET /api/projects/[id]/health`：一次只读聚合——已写章数/字数；结算计数（clean/settled/unresolved/skipped/unsettled，`pending` 与批量接口一致取 unresolved）、最近结算时间；最近检测 errors/warnings/unverified/时间；book/volume/chapter 三层契约的 error/stale 数；待审阅章数。不调模型。
+- 工作台侧栏「连续性健康」卡片：结算待处理 / 检测错误 / 契约错误三个可点格子（分别跳章纲、检测、大纲），脚注「已对平 X / N 章 · 待审阅 M 章 · 上次检测 …」；10 秒轮询。
+- `chapters/[idx]/generate`：写完正文后 `summarizeChapter` → `extractChapterState` → `settleChapter`，与批量/巡航一致；进度消息显示「第 N 章结算：…」。
+- schema v9：`chapter_settle_run`（每次结算一条，保留最近 20 次/章）+ `idx_settle_run`；`saveSettleResult` 写历史并裁剪，`getSettleHistory` 供读取；同毫秒多条时用 `created_at DESC, rowid DESC` 保证顺序。
+- 章节页结算卡片新增「结算历史（N）」折叠列表；`GET /chapters/:idx/settle` 返回 `history`。
+
+### 验证
+
+- 种 demo ch2/ch3 unresolved → 批量结算 → 健康卡「结算待处理 0、已对平 2/8 章」；`GET /chapters/2/settle` 返回 `history:[{status:"clean"}]`。
+- CDP 无头 Chrome 截图：工作台健康卡（结算待处理 0 / 检测错误 14 / 契约错误 1、已对平 2/8、待审阅 8）、章节页「结算历史（1）」展开（`data/project-health.png`、`data/chapter-settle-history.png`）。
+- `npx tsc --noEmit` 0 错；`node --test tests/` 35/35（新增历史倒序与 20 条上限用例）；测试种子已清理。
+
+

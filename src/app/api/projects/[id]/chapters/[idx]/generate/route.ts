@@ -1,5 +1,6 @@
 import { writeChapter } from "@/core/chapters/write";
 import { summarizeChapter } from "@/core/chapters/summary";
+import { settleChapter } from "@/core/chapters/settle";
 import { extractChapterState } from "@/core/state/state";
 import { findActiveJob, getJobLive, getJobView, startJob } from "@/core/jobs/runner";
 import { getProject } from "@/core/db/repos/project";
@@ -66,6 +67,14 @@ export async function POST(req: Request, ctx: Ctx) {
             await summarizeChapter(id, chapterIdx, db).catch(() => null);
             // 单章生成同样要落状态卡，否则下一章没有权威数值基线
             await extractChapterState(id, chapterIdx, db, { signal, force: true }).catch(() => null);
+            // 写完即结算：与批量/自动巡航保持一致，偏差当场补平或回滚
+            const settled = await settleChapter(
+              id,
+              chapterIdx,
+              { signal, onProgress: (message) => setProgress({ message }) },
+              db,
+            ).catch(() => null);
+            if (settled) setProgress({ message: `第 ${chapterIdx} 章结算：${settled.status}` });
             return r;
           },
         },

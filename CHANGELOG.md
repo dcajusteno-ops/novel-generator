@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.0.5.7 - 2026-11-21
+
+### 连续性健康汇总 + 结算历史 + 单章生成结算
+
+- 新路由 `GET /api/projects/:id/health`：已写章数/字数；结算计数（clean/settled/unresolved/skipped/unsettled，pending=unresolved）、最近结算时间；最近检测 errors/warnings/unverified；三层契约 error/stale 数；待审阅章数。全部只读、不调模型。
+- 工作台侧栏新增「连续性健康」卡片：结算待处理 / 检测错误 / 契约错误三个可点指标，加「已对平 X / N 章 · 待审阅 M 章 · 上次检测」，10 秒刷新。
+- `chapters/[idx]/generate` 写完正文后补 `settleChapter`（摘要 → 状态卡 → 结算），与批量/巡航一致；进度消息显示结算结果。
+- schema v9：新增 `chapter_settle_run`（每次结算留一条，保留最近 20 次/章，`idx_settle_run`）；`saveSettleResult` 同步写历史并裁剪；`getSettleHistory` 供章节页读取。
+- 章节页结算卡片新增「结算历史（N）」折叠列表（时间 · 状态 · 备注）；`GET /chapters/:idx/settle` 返回 `history`。
+- 测试：`tests/settle.test.ts` 增「历史倒序 + 最多 20 条」，全套 35/35；tsc 0 错。
+
 ## v0.0.5.6 - 2026-11-21
 
 ### 批量重结算未对平的章节

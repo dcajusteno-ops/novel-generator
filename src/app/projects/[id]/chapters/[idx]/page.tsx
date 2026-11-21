@@ -39,6 +39,12 @@ interface ChapterData {
   settle: { status: "clean" | "settled" | "unresolved" | "skipped"; drift: string[]; note: string; updatedAt: number } | null;
   quality: { metrics: Record<string, unknown>; gates: Gate[]; verdict: string; stage: string } | null;
 }
+interface SettleRunView {
+  status: "clean" | "settled" | "unresolved" | "skipped";
+  drift: string[];
+  note: string;
+  createdAt: number;
+}
 interface ContextSegment {
   key: string;
   label: string;
@@ -140,6 +146,7 @@ export default function ChapterEditor() {
   const [rechecking, setRechecking] = useState(false);
   const [settling, setSettling] = useState(false);
   const [settleOpenAll, setSettleOpenAll] = useState(false);
+  const [settleHistory, setSettleHistory] = useState<SettleRunView[]>([]);
   const [notes, setNotes] = useState<ReviewNoteView[]>([]);
   const [notesBusy, setNotesBusy] = useState(false);
   const [noteInput, setNoteInput] = useState("");
@@ -154,6 +161,12 @@ export default function ChapterEditor() {
       setData(json.data);
       setDraft(json.data.chapter?.content ?? "");
       setDirty(false);
+      void fetch(`/api/projects/${id}/chapters/${idx}/settle`, { cache: "no-store" })
+        .then((r) => r.json())
+        .then((j: { ok: boolean; data?: { history?: SettleRunView[] } }) => {
+          if (j.ok) setSettleHistory(j.data?.history ?? []);
+        })
+        .catch(() => {});
     } else setError(json.error?.message ?? "加载失败");
   }, [id, idx]);
 
@@ -630,6 +643,24 @@ export default function ChapterEditor() {
                       </button>
                     )}
                     <div className="text-2xs text-muted/40">上次结算 {formatTime(data.settle.updatedAt)}</div>
+                    {settleHistory.length > 0 && (
+                      <details className="mt-1">
+                        <summary className="cursor-pointer text-2xs text-primary/80 hover:underline">
+                          结算历史（{settleHistory.length}）
+                        </summary>
+                        <div className="mt-1 space-y-0.5 border-l border-line pl-2">
+                          {settleHistory.slice(0, 10).map((h, i) => (
+                            <div key={i} className="text-2xs leading-5 text-muted/60">
+                              <span className="text-muted/45">{formatTime(h.createdAt)}</span> ·{" "}
+                              <span className={h.status === "unresolved" ? "text-warn" : "text-muted/80"}>
+                                {SETTLE_LABEL[h.status] ?? h.status}
+                              </span>
+                              {h.note ? ` · ${h.note.slice(0, 60)}` : ""}
+                            </div>
+                          ))}
+                        </div>
+                      </details>
+                    )}
                   </div>
                 ) : (
                   <p className="mt-2 text-2xs text-muted/50">还没有结算记录；批量生成时会自动结算。</p>

@@ -1,4 +1,4 @@
-import { collectSettleDrift, getSettleResult, settleChapter } from "@/core/chapters/settle";
+import { collectSettleDrift, getSettleHistory, getSettleResult, settleChapter } from "@/core/chapters/settle";
 import { ensureMigrated } from "@/core/db/migrate";
 import { fail, handleError, ok } from "@/server/http";
 
@@ -24,6 +24,7 @@ export async function GET(_req: Request, ctx: Ctx) {
     return ok({
       settle: getSettleResult(id, chapterIdx, db),
       drift: collectSettleDrift(id, chapterIdx, db).map((d) => ({ kind: d.kind, message: d.message })),
+      history: getSettleHistory(id, chapterIdx, db),
     });
   } catch (e) {
     return handleError(e);

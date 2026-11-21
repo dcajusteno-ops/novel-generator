@@ -91,3 +91,23 @@ test("结算结果落库，章节详情可直接读到状态与偏差", async ()
   assert.equal(clean?.status, "clean");
   assert.deepEqual(clean?.drift, []);
 });
+
+test("结算历史按时间倒序保留，且最多 20 条", async () => {
+  const { getSettleHistory, saveSettleResult } = await import("../src/core/chapters/settle.ts");
+  // 上面已对第 1 章 clean 过一次；再写两次，历史应为 3 条且最新在前
+  saveSettleResult(P, 1, { chapterIdx: 1, before: [], after: ["测试偏差"], status: "unresolved", changed: false, note: "第二次" }, db);
+  saveSettleResult(P, 1, { chapterIdx: 1, before: [], after: [], status: "clean", changed: false, note: "第三次" }, db);
+  const hist = getSettleHistory(P, 1, db);
+  assert.equal(hist.length, 3, JSON.stringify(hist));
+  assert.equal(hist[0].note, "第三次");
+  assert.equal(hist[1].status, "unresolved");
+  assert.equal(hist[2].status, "clean");
+
+  // 超过 20 次后裁剪到 20
+  for (let i = 0; i < 22; i++) {
+    saveSettleResult(P, 1, { chapterIdx: 1, before: [], after: [], status: "clean", changed: false, note: `压测 ${i}` }, db);
+  }
+  const capped = getSettleHistory(P, 1, db, 50);
+  assert.equal(capped.length, 20, `history should be capped at 20, got ${capped.length}`);
+  assert.equal(capped[0].note, "压测 21");
+});

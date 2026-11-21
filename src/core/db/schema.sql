@@ -798,7 +798,17 @@ CREATE TABLE IF NOT EXISTS chapter_settle (
   UNIQUE(project_id, chapter_idx)
 ) STRICT;
 
--- ---------------------------------------------------------------- 连续性事实
+-- 每次结算的历史（保留最近 20 次/章），用于回看「这一章怎么从待处理变成对平的」。
+CREATE TABLE IF NOT EXISTS chapter_settle_run (
+  id          TEXT PRIMARY KEY,
+  project_id  TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+  chapter_idx INTEGER NOT NULL,
+  status      TEXT NOT NULL CHECK (status IN ('clean','settled','unresolved','skipped')),
+  drift_json  TEXT NOT NULL DEFAULT '[]',
+  note        TEXT NOT NULL DEFAULT '',
+  created_at  INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_settle_run ON chapter_settle_run(project_id, chapter_idx, created_at);
 -- 作者/裁决锁定的「真相」：某一章某个指标/物品的权威值。修复时优先按它传播。
 CREATE TABLE IF NOT EXISTS continuity_fact (
   id          TEXT PRIMARY KEY,

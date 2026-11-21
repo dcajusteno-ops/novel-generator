@@ -61,9 +61,63 @@ export function saveSettleResult(projectId: string, chapterIdx: number, r: Settl
       (r.note ?? "").slice(0, 500),
       Date.now(),
     );
+    // 历史：保留每章最近 20 次，便于回看结算轨迹
+    db.prepare(
+      `INSERT INTO chapter_settle_run (id, project_id, chapter_idx, status, drift_json, note, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      `${projectId}:${chapterIdx}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`,
+      projectId,
+      chapterIdx,
+      r.status,
+      JSON.stringify(drift.slice(0, 12)),
+      (r.note ?? "").slice(0, 500),
+      Date.now(),
+    );
+    db.prepare(
+      `DELETE FROM chapter_settle_run
+        WHERE project_id = ? AND chapter_idx = ?
+          AND id NOT IN (
+            SELECT id FROM chapter_settle_run
+             WHERE project_id = ? AND chapter_idx = ?
+             ORDER BY created_at DESC, rowid DESC LIMIT 20
+          )`,
+    ).run(projectId, chapterIdx, projectId, chapterIdx);
   } catch {
     // 落库失败不影响正文与结算结果
   }
+}
+
+export interface SettleRun {
+  status: SettleResult["status"];
+  drift: string[];
+  note: string;
+  createdAt: number;
+}
+
+export function getSettleHistory(projectId: string, chapterIdx: number, db: Db, limit = 10): SettleRun[] {
+  const rows = db
+    .prepare(
+      `SELECT status, drift_json, note, created_at FROM chapter_settle_run
+        WHERE project_id = ? AND chapter_idx = ?
+        ORDER BY created_at DESC, rowid DESC LIMIT ?`,
+    )
+    .all(projectId, chapterIdx, limit) as unknown as {
+    status: string;
+    drift_json: string;
+    note: string;
+    created_at: number;
+  }[];
+  return rows.map((row) => {
+    let drift: string[] = [];
+    try {
+      const parsed = JSON.parse(row.drift_json);
+      if (Array.isArray(parsed)) drift = parsed.filter((x): x is string => typeof x === "string");
+    } catch {
+      // 忽略坏 JSON
+    }
+    return { status: row.status as SettleRun["status"], drift, note: row.note, createdAt: row.created_at };
+  });
 }
 
 export function getSettleResult(projectId: string, chapterIdx: number, db: Db): StoredSettle | null {
