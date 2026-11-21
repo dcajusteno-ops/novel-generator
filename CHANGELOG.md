@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.0.5.2 - 2026-11-21
+
+### 数值链对齐（台账页）
+
+- 新增 `src/core/continuity/chainPlan.ts`：按章收集积分/寿命的余额点，切连续段，以锚点章为准顺推/逆推应然余额；章内所有余额点整体平移（保留章内相对变化），缺章处断开不硬对齐。
+- 新增 `GET/POST /api/projects/:id/continuity/chains`：GET 返回链视图；POST 返回方案，`apply:true` 时按章写回（每章 all-or-nothing，写 `chapter_version(source='repair')` 可回滚）。
+- 台账页新增「数值链对齐」卡片：锚点选择、链表格（章末余额/本章收支/章内互斥）、方案预览、warnings、应用按钮。
+- 定位加固：余额短句重复时自动扩到所在整句/更大窗口直到全文唯一；同一句复述多次逐处修改；有收支说明的多值不再判互斥。
+- 中文数字提示：改阿拉伯数字后若正文仍有等值中文数字，提示人工同步。
+
+### 验证
+
+- `npx tsc --noEmit` 0 错；`node --test tests/` 27/27（新增 `tests/chainPlan.test.ts` 3 例）。
+- 副本 `data/chain-test3.db` 实测 `{applied:3,rejected:0}`，再算 0 编辑；demo 第 1 章 1150/1180 → 1250/1280 并对齐中文数字「一千二百五」。
+
 ## v0.0.5.1 - 2026-11-21
 
 ### 测试中修复的真实缺陷

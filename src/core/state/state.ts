@@ -84,7 +84,7 @@ const CN_DIGIT: Record<string, number> = { 零: 0, 一: 1, 二: 2, 两: 2, 三: 
 const CN_UNIT: Record<string, number> = { 十: 10, 百: 100, 千: 1000 };
 
 /** 解析中文数字，返回「书面读法」和「口语省略读法」两种可能值 */
-function cnNumbers(run: string): number[] {
+export function cnNumbers(run: string): number[] {
   const out = new Set<number>();
   const standard = parseCnStandard(run);
   if (standard !== null) out.add(standard);

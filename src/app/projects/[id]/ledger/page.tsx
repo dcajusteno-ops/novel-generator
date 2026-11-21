@@ -61,6 +61,37 @@ interface TaskView {
   error?: { message?: string };
 }
 
+interface ChainPoint {
+  chapter: number;
+  canonical: number | null;
+  delta: number | null;
+  conflict: boolean;
+}
+
+interface ChainView {
+  metric: "积分" | "寿命";
+  chapters: ChainPoint[];
+  conflicts: number;
+  defaultAnchor: number | null;
+}
+
+interface ChainEdit {
+  chapter: number;
+  quote: string;
+  find: string;
+  replace: string;
+  from: number[];
+  to: number[];
+  reason: string;
+}
+
+interface ChainPlan {
+  metric: "积分" | "寿命";
+  anchorChapter: number;
+  edits: ChainEdit[];
+  warnings: { chapter?: number; message: string }[];
+}
+
 const STATUS: Record<RowStatus, { label: string; cls: string }> = {
   ok: { label: "一致", cls: "text-ok" },
   mismatch: { label: "不一致", cls: "text-danger" },
@@ -126,6 +157,12 @@ export default function LedgerPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [autoLedger, setAutoLedger] = useState(true);
+  const [chain, setChain] = useState<ChainView | null>(null);
+  const [chainPlan, setChainPlan] = useState<ChainPlan | null>(null);
+  const [chainAnchor, setChainAnchor] = useState("");
+  const [chainBusy, setChainBusy] = useState(false);
+  const [chainError, setChainError] = useState<string | null>(null);
+  const [chainNotice, setChainNotice] = useState<string | null>(null);
   const following = useRef(false);
 
   const load = useCallback(
@@ -342,6 +379,88 @@ export default function LedgerPage() {
     await fetch(`/api/projects/${id}/ledger/extract`, { method: "DELETE" });
   }
 
+  const chainable = metric === "积分" || metric === "寿命";
+
+  const loadChain = useCallback(
+    async (m: Metric) => {
+      if (m !== "积分" && m !== "寿命") {
+        setChain(null);
+        setChainPlan(null);
+        return;
+      }
+      const res = await fetch(
+        `/api/projects/${id}/continuity/chains?metric=${encodeURIComponent(m)}`,
+        { cache: "no-store" },
+      );
+      const json = (await res.json()) as {
+        ok: boolean;
+        data?: { chain: ChainView };
+        error?: { message: string };
+      };
+      if (!json.ok || !json.data) throw new Error(json.error?.message ?? "读取数值链失败");
+      setChain(json.data.chain);
+      setChainPlan(null);
+      setChainAnchor(String(json.data.chain.defaultAnchor ?? ""));
+    },
+    [id],
+  );
+
+  useEffect(() => {
+    setChainError(null);
+    setChainNotice(null);
+    void loadChain(metric).catch((e) => setChainError((e as Error).message));
+  }, [metric, loadChain]);
+
+  async function runChain(applyIt: boolean) {
+    if (!chainable) return;
+    if (applyIt) {
+      const ok = window.confirm(
+        `按第 ${chainAnchor || chain?.defaultAnchor} 章为准对齐「${metric}」余额链？\n\n只改余额数字，不改剧情；每章会保存一个可回滚的修订版本。\n链在缺章处会断开、不跨缺口对齐，请在方案预览里确认后再应用。`,
+      );
+      if (!ok) return;
+    }
+    setChainBusy(true);
+    setChainError(null);
+    setChainNotice(null);
+    try {
+      const res = await fetch(`/api/projects/${id}/continuity/chains`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          metric,
+          anchorChapter: Number(chainAnchor) || undefined,
+          apply: applyIt,
+        }),
+      });
+      const json = (await res.json()) as {
+        ok: boolean;
+        data?: {
+          plan: ChainPlan;
+          chain: ChainView;
+          applied: { applied: number; rejected: number; chapters: number[] } | null;
+        };
+        error?: { message: string };
+      };
+      if (!json.ok || !json.data) throw new Error(json.error?.message ?? "生成对齐方案失败");
+      setChainPlan(json.data.plan);
+      setChain(json.data.chain);
+      if (applyIt && json.data.applied) {
+        setChainNotice(
+          `已对齐 ${json.data.applied.applied} 处 / ${json.data.applied.chapters.length} 章` +
+            (json.data.applied.rejected ? `，${json.data.applied.rejected} 处被拒` : ""),
+        );
+        await load(metric);
+        await loadChain(metric);
+      } else {
+        setChainNotice(`方案：${json.data.plan.edits.length} 处修改`);
+      }
+    } catch (e) {
+      setChainError((e as Error).message);
+    } finally {
+      setChainBusy(false);
+    }
+  }
+
   const mismatchCount = data?.stats.mismatches ?? 0;
   const staleCount = data?.stats.staleChapters.length ?? 0;
   const missingCount = data?.stats.missingChapters.length ?? 0;
@@ -466,6 +585,113 @@ export default function LedgerPage() {
         <Stat label="不一致" value={String(mismatchCount)} />
         <Stat label="过期章节" value={String(staleCount)} />
       </div>
+
+      {chainable && chain && (
+        <div className="mb-4 overflow-hidden rounded-lg border border-line bg-elevated">
+          <div className="flex flex-wrap items-center gap-2 px-4 py-3">
+            <div className="min-w-0 flex-1">
+              <div className="text-xs text-ink">数值链对齐</div>
+              <div className="mt-0.5 text-2xs leading-relaxed text-muted">
+                按章列出「{metric}」的章末余额
+                {chain.conflicts ? ` · ${chain.conflicts} 章内部互相矛盾` : ""}
+                ；选一个锚点，程序顺推全链，只改余额数字，不改剧情。
+              </div>
+            </div>
+            <select
+              value={chainAnchor}
+              onChange={(e) => {
+                setChainAnchor(e.target.value);
+                setChainPlan(null);
+              }}
+              className="rounded border border-line bg-elevated px-2 py-1 text-2xs text-ink outline-none focus:border-primary/60"
+            >
+              <option value="">默认锚点{chain.defaultAnchor ? `（第 ${chain.defaultAnchor} 章）` : ""}</option>
+              {chain.chapters
+                .filter((c) => c.canonical !== null)
+                .map((c) => (
+                  <option key={c.chapter} value={c.chapter}>
+                    以第 {c.chapter} 章为准（{fmt(metric, c.canonical!)}）
+                  </option>
+                ))}
+            </select>
+            <button
+              className="btn-ghost text-2xs"
+              onClick={() => runChain(false)}
+              disabled={chainBusy}
+            >
+              生成方案
+            </button>
+            <button
+              className="btn-primary text-2xs"
+              onClick={() => runChain(true)}
+              disabled={chainBusy || !chainPlan || chainPlan.edits.length === 0}
+            >
+              应用对齐{chainPlan ? `（${chainPlan.edits.length}）` : ""}
+            </button>
+          </div>
+          {chainError && <div className="px-4 pb-2 text-2xs text-danger">{chainError}</div>}
+          {chainNotice && !chainError && (
+            <div className="px-4 pb-2 text-2xs text-ok">{chainNotice}</div>
+          )}
+          <div className="max-h-56 overflow-auto border-t border-line/60">
+            <table className="w-full min-w-[520px] border-collapse text-2xs">
+              <thead className="sticky top-0 bg-elevated text-left text-muted">
+                <tr>
+                  <th className="px-3 py-1.5 font-medium">章</th>
+                  <th className="px-3 py-1.5 font-medium">章末余额</th>
+                  <th className="px-3 py-1.5 font-medium">本章收支</th>
+                  <th className="px-3 py-1.5 font-medium">状态</th>
+                </tr>
+              </thead>
+              <tbody>
+                {chain.chapters.map((c) => (
+                  <tr key={c.chapter} className="border-t border-line/50">
+                    <td className="px-3 py-1.5">
+                      <Link
+                        href={`/projects/${id}/chapters/${c.chapter}`}
+                        className="underline hover:no-underline"
+                      >
+                        第{c.chapter}章
+                      </Link>
+                    </td>
+                    <td className="px-3 py-1.5 text-ink/90">
+                      {c.canonical === null ? "—" : fmt(metric, c.canonical)}
+                    </td>
+                    <td className="px-3 py-1.5 text-muted">
+                      {c.delta === null ? "—" : `${c.delta > 0 ? "+" : ""}${fmt(metric, c.delta)}`}
+                    </td>
+                    <td className={`px-3 py-1.5 ${c.conflict ? "text-danger" : "text-muted"}`}>
+                      {c.conflict ? "章内互斥" : "单一值"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {chainPlan && chainPlan.edits.length > 0 && (
+            <div className="border-t border-line/60 px-4 py-2">
+              <div className="text-2xs text-muted">预览（按章分组，整章一起应用）</div>
+              <ul className="mt-1 space-y-1">
+                {chainPlan.edits.map((e, i) => (
+                  <li key={`${e.chapter}-${i}`} className="text-2xs text-ink/80">
+                    第{e.chapter}章：{e.from.join("/")} → {e.to.join("/")}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {chainPlan && chainPlan.warnings.length > 0 && (
+            <div className="border-t border-line/60 px-4 py-2">
+              {chainPlan.warnings.map((w, i) => (
+                <div key={i} className="text-2xs text-warn">
+                  {w.chapter ? `第${w.chapter}章：` : ""}
+                  {w.message}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {staleCount > 0 && (
         <div className="mb-3 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-2xs text-warn">
