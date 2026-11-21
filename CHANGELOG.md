@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.0.6.10 - 2026-11-21
+
+### markdown 清理
+
+- 新增 `src/core/chapters/markdown.ts`：`stripMarkdownProse` 去标题/引用/列表/分隔线/代码围栏/表格/链接/成对强调标记，保留算术里的单个 `*`；`hasMarkdownArtifacts` 用于提示。
+- `cleanChapterText`（生成/修订共用）与 trim 的 `cleanText` 都接上清理，模型输出带 markdown 时落库前即被去掉。
+- 章节上下文新增铁律 22，明确禁止 markdown、章节标题、作者注。
+- 新增单章清理 API `POST /chapters/:idx/clean` 与章节页按钮；新增脚本 `scripts/clean-markdown.mjs`（dry-run / --apply），每章写 repair 版本、可回滚，清理后重抽状态卡。
+- 旧书扫描：120 章中 51 章含残留；副本上执行 51 章，汉字数不变、版本记录正确。
+
+### 验证
+
+- `tsc` 0 错、`node --test tests/` 79/79（新增 markdown 5 例）。
+
 ## v0.0.6.9 - 2026-11-21
 
 ### 场景配额写作与定点压缩

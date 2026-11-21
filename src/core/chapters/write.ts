@@ -1,6 +1,7 @@
 import type { Db } from "../db/driver.ts";
 import { ensureMigrated } from "../db/migrate.ts";
 import { now, ulid } from "../util/id.ts";
+import { stripMarkdownProse } from "./markdown.ts";
 import { requireLlm } from "../config/store.ts";
 import { chat, chatStream, type ChatMessage } from "../llm/client.ts";
 import { computeMetrics, countCjk } from "../quality/metrics.ts";
@@ -39,13 +40,13 @@ export interface WriteResult {
   aiTotal: number;
 }
 
-/** 去掉模型偶尔自带的标题行与"本章完" */
+/** 去掉模型偶尔自带的标题行、"本章完"，以及正文里残留的 markdown 语法 */
 export function cleanChapterText(raw: string): string {
   let t = raw.replace(/\r\n/g, "\n").trim();
   t = t.replace(/^```[a-z]*\n?/i, "").replace(/```$/g, "").trim();
   const lines = t.split("\n");
   while (lines.length > 0) {
-    const first = lines[0].trim();
+    const first = lines[0]!.trim();
     if (/^#+\s/.test(first) || /^第\s*[0-9一二三四五六七八九十百千]+\s*章/.test(first)) {
       lines.shift();
       continue;
@@ -54,7 +55,7 @@ export function cleanChapterText(raw: string): string {
   }
   t = lines.join("\n").trim();
   t = t.replace(/[（(]\s*本章完\s*[）)]\s*$/g, "").trim();
-  return t;
+  return stripMarkdownProse(t).text;
 }
 
 function ensureChapterRow(projectId: string, chapterIdx: number, db: Db): { id: string } {

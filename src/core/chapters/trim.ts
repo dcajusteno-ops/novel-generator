@@ -11,6 +11,7 @@ import { loadAuditEntities } from "../audit/audit.ts";
 import { tokenizeNumbers } from "../audit/numericEdit.ts";
 import { getContract, type BookContract } from "../outline/contract.ts";
 import { resolveChapterBudget, type ChapterBudget } from "./budget.ts";
+import { stripMarkdownProse } from "./markdown.ts";
 import { pruneChapterVersions } from "./versions.ts";
 
 /**
@@ -67,11 +68,11 @@ function cleanText(raw: string): string {
     }
     break;
   }
-  return lines
-    .join("\n")
-    .replace(/[（(]\s*本章完\s*[）)]\s*$/g, "")
-    .replace(/[*_`~]+\s*$/g, "")
-    .trim();
+  return stripMarkdownProse(
+    lines
+      .join("\n")
+      .replace(/[（(]\s*本章完\s*[）)]\s*$/g, ""),
+  ).text;
 }
 
 function numberCounts(text: string): Map<string, number> {

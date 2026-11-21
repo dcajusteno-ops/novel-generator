@@ -151,6 +151,7 @@ export default function ChapterEditor() {
   const [settleOpenAll, setSettleOpenAll] = useState(false);
   const [settleHistory, setSettleHistory] = useState<SettleRunView[]>([]);
   const [trimming, setTrimming] = useState(false);
+  const [cleaning, setCleaning] = useState(false);
   const [notes, setNotes] = useState<ReviewNoteView[]>([]);
   const [notesBusy, setNotesBusy] = useState(false);
   const [noteInput, setNoteInput] = useState("");
@@ -482,6 +483,32 @@ export default function ChapterEditor() {
     }
   }
 
+  async function cleanMarkdown() {
+    if (dirty) {
+      setError("先保存当前修改，再清理格式");
+      return;
+    }
+    setCleaning(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch(`/api/projects/${id}/chapters/${idx}/clean`, { method: "POST" });
+      const json = (await res.json()) as {
+        ok: boolean;
+        data?: { changed: boolean; before: number; after: number };
+        error?: { message: string };
+      };
+      if (!json.ok || !json.data) throw new Error(json.error?.message ?? "清理失败");
+      const r = json.data;
+      setNotice(r.changed ? `已清理 markdown 格式：${r.before} → ${r.after} 字` : "没有发现 markdown 格式");
+      await load();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setCleaning(false);
+    }
+  }
+
   async function settleNow() {
     if (dirty) {
       setError("先保存当前修改，再结算");
@@ -806,6 +833,14 @@ export default function ChapterEditor() {
                       {trimming ? "压缩中…" : "压缩到预算"}
                     </button>
                   )}
+                  <button
+                    className="btn-ghost mt-2 w-full text-2xs"
+                    onClick={cleanMarkdown}
+                    disabled={cleaning || busy !== "" || dirty}
+                    title={dirty ? "先保存当前修改再清理" : "去掉正文里的 ** # - 代码块、表格、链接等 markdown 标记"}
+                  >
+                    {cleaning ? "清理中…" : "清理 markdown 格式"}
+                  </button>
                 </>
               ) : (
                 <p className="text-2xs text-muted/50">还没有字数预算。</p>
