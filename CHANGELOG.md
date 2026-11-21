@@ -1,12 +1,21 @@
 # Changelog
 
+## v0.0.6.2 - 2026-11-21
+
+### 快速事实检测（可选模式）
+
+- 新增 src/core/continuity/factReview.ts：每 10 章一次「摘要 + 状态卡」候选筛选，再对相关章节正文做二次确认并逐字取证；无候选不发起第二次调用。
+- runAudit 新增 `mode: "full" | "facts"`；POST /api/projects/[id]/audit 接受 `{mode}`；检测页新增「完整检测 / 快速（事实候选）」下拉。
+- 实测（8 章样书）：快速 2 次调用 / 约 10 秒 / 6 条 error；完整约 9 次检测调用 / 22 条。候选阶段偶发空返回，默认仍为完整检测。
+- 新增 tests/factReview.test.ts（2 例）；tests/factAudit.test.ts 增至 5 例；全套 55/55。
+
 ## v0.0.6.1 - 2026-11-21
 
 ### 事实账本对账
 
-- 新增 src/core/continuity/factAudit.ts：人物别名冲突（warn）、物品 destroyed/lost 后复得且无找回文案（error）、同一任务多章 done 且无重新开启（error）；id 为 act-<sha1>。
+- 新增 src/core/continuity/factAudit.ts：人物别名冲突（warn）、物品 destroyed/lost 后复得且无找回文案（error）、同一任务多章 done 且无重新开启（error）；id 为 `fact-<sha1>`。
 - persistState 增加物品名归一（包含关系 + 个体编号豁免），减少「同一件东西写成两件」。
-- erifyContinuity 合并事实对账；新增 	ests/factAudit.test.ts（4 例），全套 52/52。
+- `verifyContinuity` 合并事实对账；新增 `tests/factAudit.test.ts`（4 例），全套 52/52。
 - 实测：120 章老书 1 条真实物品复得；8 章样书 0 条（状态卡一致，剩余为叙事矛盾）。
 
 ## v0.0.6 - 2026-11-21

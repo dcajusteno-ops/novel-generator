@@ -26,16 +26,17 @@ export async function POST(req: Request, ctx: Ctx) {
     const { id } = await ctx.params;
     if (!getProject(id)) return fail("NOT_FOUND", "项目不存在", 404);
 
-    const body = await readJson<{ from?: number; to?: number }>(req);
+    const body = await readJson<{ from?: number; to?: number; mode?: string }>(req);
+    const mode = body.mode === "facts" ? ("facts" as const) : ("full" as const);
     const already = findRunningJob(id, "audit");
     if (already) return ok({ taskId: already.id, running: true });
 
     const job = startJob({
       projectId: id,
       stage: "audit",
-      scopeKey: `${body.from ?? ""}-${body.to ?? ""}`,
+      scopeKey: `${body.from ?? ""}-${body.to ?? ""}-${mode}`,
       run: async ({ setProgress, signal }) => {
-        return runAudit(id, { from: body.from, to: body.to }, { setProgress, signal });
+        return runAudit(id, { from: body.from, to: body.to, mode }, { setProgress, signal });
       },
     });
 

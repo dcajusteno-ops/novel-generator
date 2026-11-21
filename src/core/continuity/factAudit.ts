@@ -216,9 +216,80 @@ function auditPeople(projectId: string, db: Db): AuditIssue[] {
   return out;
 }
 
+/** 物品清单对账：用 story_fact 的跨章 history 覆盖「中间章没抽到这件物品」的缺口 */
+function auditInventory(projectId: string, db: Db, from: number, to: number): AuditIssue[] {
+  let rows: { key: string; value_json: string }[] = [];
+  try {
+    rows = db
+      .prepare(`SELECT key, value_json FROM story_fact WHERE project_id = ? AND kind = 'item'`)
+      .all(projectId) as unknown as typeof rows;
+  } catch {
+    return [];
+  }
+  const out: AuditIssue[] = [];
+  for (const row of rows) {
+    let value: { history?: { chapter: number; status: string; holder?: string | null }[] } = {};
+    try {
+      value = JSON.parse(row.value_json) as typeof value;
+    } catch {
+      continue;
+    }
+    const history = (value.history ?? []).filter((h) => Number.isFinite(h.chapter)).sort((a, b) => a.chapter - b.chapter);
+    for (let i = 1; i < history.length; i++) {
+      const prev = history[i - 1]!;
+      const cur = history[i]!;
+      if (!TERMINAL.has(prev.status) || cur.status !== "held") continue;
+      if (prev.chapter === cur.chapter) continue;
+      if (cur.chapter < from || cur.chapter > to) continue;
+      // 从丢失到复得之间的任意一章写了找回，就算解释过
+      let explained = false;
+      for (let ch = prev.chapter + 1; ch <= cur.chapter; ch++) {
+        if (REACQUIRE_RE.test(chapterText(projectId, ch, db))) {
+          explained = true;
+          break;
+        }
+      }
+      if (explained) continue;
+      out.push(
+        makeIssue({
+          kind: "item",
+          type: "物品",
+          key: `${row.key}:resurrect`,
+          chapters: [prev.chapter, cur.chapter],
+          severity: "error",
+          description: `物品「${row.key}」在第 ${prev.chapter} 章是 ${prev.status}，第 ${cur.chapter} 章又持有，中间章节没有找回/修复/赎回。`,
+          suggestion: `在第 ${prev.chapter}–${cur.chapter} 章之间补一句它怎么回来的，或把它改成与之前一致的状态。`,
+          evidence: [],
+        }),
+      );
+    }
+  }
+  return out;
+}
+
 export function auditFacts(projectId: string, db: Db = ensureMigrated(), opts: { from?: number; to?: number } = {}): AuditIssue[] {
   const from = opts.from ?? 1;
   const to = opts.to ?? 99999;
   const states = loadStates(projectId, db);
-  return [...auditItems(projectId, states, db, from, to), ...auditTasks(projectId, db, from, to), ...auditPeople(projectId, db)];
+  const merged = [
+    ...auditItems(projectId, states, db, from, to),
+    ...auditInventory(projectId, db, from, to),
+    ...auditTasks(projectId, db, from, to),
+    ...auditPeople(projectId, db),
+  ];
+  // 同一件物品/同一个任务/同一个人只留一条（取最早报出的那条）
+  const seen = new Set<string>();
+  const nameOf = (i: AuditIssue): string => {
+    const m = /(?:物品|任务)「(.+?)」/.exec(i.description);
+    if (m) return `${i.type}|${m[1]}`;
+    const p = /「(.+?)」同时被登记/.exec(i.description);
+    if (p) return `人物|${p[1]}`;
+    return `${i.type}|${i.id ?? i.description}`;
+  };
+  return merged.filter((i) => {
+    const k = nameOf(i);
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
 }

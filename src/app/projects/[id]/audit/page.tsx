@@ -29,6 +29,7 @@ interface AuditDiff {
 
 interface AuditReport {
   createdAt: number;
+  mode?: "full" | "facts";
   range: { from: number; to: number };
   stats: {
     chapters: number;
@@ -135,6 +136,7 @@ export default function AuditPage() {
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
   const [mode, setMode] = useState<RunMode>("audit");
+  const [auditMode, setAuditMode] = useState<"full" | "facts">("full");
   const [progress, setProgress] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -301,7 +303,11 @@ export default function AuditPage() {
     setFixQueue([]);
     setProgress("已提交检测任务…");
     try {
-      const res = await fetch(`/api/projects/${id}/audit`, { method: "POST" });
+      const res = await fetch(`/api/projects/${id}/audit`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ mode: auditMode }),
+      });
       const json = (await res.json()) as { ok: boolean; data?: { taskId?: string }; error?: { message: string } };
       if (!json.ok || !json.data?.taskId) throw new Error(json.error?.message ?? "启动失败");
       await follow(json.data.taskId, "audit");
@@ -435,6 +441,16 @@ export default function AuditPage() {
               >
                 自动修复全书
               </button>
+              <select
+                className="input text-2xs"
+                value={auditMode}
+                onChange={(e) => setAuditMode(e.target.value === "facts" ? "facts" : "full")}
+                disabled={loading}
+                title="完整检测逐段读正文，准确但调用多；快速事实检测先看摘要/状态卡找候选，调用少但可能漏报"
+              >
+                <option value="full">完整检测</option>
+                <option value="facts">快速（事实候选）</option>
+              </select>
               <button className="btn-ghost text-2xs" onClick={start} disabled={loading}>
                 {report ? "重新检测" : "开始检测"}
               </button>
@@ -520,6 +536,12 @@ export default function AuditPage() {
             <Stat label="章纲覆盖" value={`${report.stats.outlines}/${report.stats.chapters}`} />
             <Stat label="摘要覆盖" value={`${report.stats.summaries}/${report.stats.chapters}`} />
           </div>
+
+          {report.mode === "facts" && (
+            <div className="mb-3 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-2xs text-warn">
+              这份报告来自「快速（事实候选）」检测：调用少、速度快，但召回低于完整检测，且候选阶段可能偶发空返回。正式验收请用「完整检测」再跑一次。
+            </div>
+          )}
 
           {(report.stats.failedChunks ?? 0) > 0 && (
             <div className="mb-3 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-2xs text-warn">

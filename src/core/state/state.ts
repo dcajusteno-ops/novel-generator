@@ -38,7 +38,7 @@ const factSchema = z.object({
 
 export const extractSchema = z.object({
   numbers: z.array(numberSchema).max(6).default([]),
-  items: z.array(itemSchema).max(8).default([]),
+  items: z.array(itemSchema).max(12).default([]),
   rank: z.string().max(30).optional(),
   location: z.string().max(40).optional(),
   timeLeft: z.array(z.object({ what: z.string().min(1).max(30), at: z.string().min(1).max(60) })).max(3).default([]),
@@ -199,7 +199,7 @@ export async function extractChapterState(
 /** 把模型输出的状态字段逐条对照正文，只保留能落到原句上的 */
 export function groundState(content: string, value: z.infer<typeof extractSchema>): ChapterState {
   const numbers = (value.numbers ?? []).filter((n) => quoteOk(content, n.quote) && numberInQuote(n.value, n.quote)).slice(0, 6);
-  const items = (value.items ?? []).filter((i) => quoteOk(content, i.quote)).slice(0, 8);
+  const items = (value.items ?? []).filter((i) => quoteOk(content, i.quote)).slice(0, 12);
   const rank = value.rank && content.includes(value.rank.trim()) ? value.rank.trim().slice(0, 30) : undefined;
   const location = value.location && content.includes(value.location.trim()) ? value.location.trim().slice(0, 40) : undefined;
   const timeLeft = (value.timeLeft ?? []).filter((t) => content.includes(t.at.trim())).slice(0, 3);
@@ -237,6 +237,61 @@ function canonicalItemNames(projectId: string, state: ChapterState, db: Db): Cha
   return { ...state, items: state.items.map((it) => ({ ...it, name: resolve(it.name) })) };
 }
 
+/** 物品清单登记：不只记「本章变化」，把每章出现的物品都进 story_fact 的 history，供跨章对账 */
+function registerItems(projectId: string, chapterIdx: number, items: ChapterState["items"], db: Db): void {
+  try {
+    const ready = db.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name='story_fact'`).get();
+    if (!ready) return;
+    const t = now();
+    for (const it of items) {
+      const row = db
+        .prepare(`SELECT value_json FROM story_fact WHERE project_id = ? AND kind = 'item' AND key = ?`)
+        .get(projectId, it.name) as unknown as { value_json: string } | undefined;
+      let value: Record<string, unknown> = {};
+      if (row) {
+        try {
+          value = JSON.parse(row.value_json) as Record<string, unknown>;
+        } catch {
+          value = {};
+        }
+      }
+      const history = Array.isArray(value.history)
+        ? (value.history as { chapter: number; status: string; holder?: string | null }[])
+        : [];
+      const entry = { chapter: chapterIdx, status: it.status, holder: it.holder ?? null };
+      const at = history.findIndex((h) => h.chapter === chapterIdx);
+      if (at >= 0) history[at] = entry;
+      else history.push(entry);
+      history.sort((a, b) => a.chapter - b.chapter);
+      const trimmed = history.slice(-20);
+      db.prepare(
+        `INSERT INTO story_fact (id, project_id, kind, key, value_json, chapter_idx, locked, source, created_at, updated_at)
+         VALUES (?, ?, 'item', ?, ?, ?, 1, 'state', ?, ?)
+         ON CONFLICT(project_id, kind, key) DO UPDATE SET
+           value_json = excluded.value_json,
+           chapter_idx = max(story_fact.chapter_idx, excluded.chapter_idx),
+           updated_at = excluded.updated_at`,
+      ).run(
+        ulid(),
+        projectId,
+        it.name,
+        JSON.stringify({
+          ...value,
+          history: trimmed,
+          firstChapter: typeof value.firstChapter === "number" ? value.firstChapter : chapterIdx,
+          lastChapter: chapterIdx,
+          lastStatus: it.status,
+        }),
+        chapterIdx,
+        t,
+        t,
+      );
+    }
+  } catch {
+    /* 清单登记失败不影响正文派生 */
+  }
+}
+
 /** 状态卡与事实落库（摘要合并场景复用） */
 export function persistState(projectId: string, chapterIdx: number, state: ChapterState, content: string, db: Db): boolean {
   const chapterId = db
@@ -255,6 +310,7 @@ export function persistState(projectId: string, chapterIdx: number, state: Chapt
        ON CONFLICT(chapter_id) DO UPDATE SET
          state_json = excluded.state_json, text_hash = excluded.text_hash, created_at = excluded.created_at`,
     ).run(chapterId.id, projectId, chapterIdx, JSON.stringify(canonical), textHash, t);
+    registerItems(projectId, chapterIdx, canonical.items, db);
     for (const f of state.facts) {
       db.prepare(
         `INSERT INTO chapter_fact (id, project_id, chapter_idx, kind, key, value_json, quote, created_at)

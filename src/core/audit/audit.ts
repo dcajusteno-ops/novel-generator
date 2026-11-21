@@ -7,6 +7,7 @@ import { callJson } from "../llm/callJson.ts";
 import { now, ulid } from "../util/id.ts";
 import { genreContract } from "../recipes/context.ts";
 import type { JobProgress } from "../jobs/runner.ts";
+import { reviewFactsByCandidates } from "../continuity/factReview.ts";
 
 const evidenceSchema = z.object({
   chapter: z.number().int().min(1),
@@ -67,6 +68,8 @@ export interface AuditIssue {
 
 export interface AuditReport {
   createdAt: number;
+  /** full=逐段读正文；facts=事实候选快速检测（召回有限，UI 需标注） */
+  mode?: "full" | "facts";
   range: { from: number; to: number };
   stats: {
     chapters: number;
@@ -108,6 +111,8 @@ export interface AuditOptions {
   to?: number;
   /** 修复后的定向复检：只返回结果，不覆盖整本报告 */
   persist?: boolean;
+  /** full=逐段读正文（默认）；facts=先看摘要/状态卡找候选，再只读相关章正文（调用少、依赖事实卡质量） */
+  mode?: "full" | "facts";
 }
 
 export interface AuditContext {
@@ -787,6 +792,45 @@ export async function runAudit(
     .join("\n");
 
   const local = collectLocalIssues(projectId, from, to, db, rows, scope, outlines, volumeRows);
+
+  if (opts.mode === "facts") {
+    ctx.setProgress({ message: "本地结构检查完成，开始事实候选核对…", done: 0, total: 1 });
+    const r = await reviewFactsByCandidates(projectId, { from, to }, { signal: ctx.signal, setProgress: ctx.setProgress }, db);
+    const grounded = groundAuditIssues(projectId, [...local, ...r.issues], db);
+    const issues = dedupeAuditIssues(grounded.issues)
+      .filter((i) => i.chapters.length > 0 || i.source === "local")
+      .sort(auditIssueOrder);
+    const previous = opts.persist === false ? null : getAuditReport(projectId, db);
+    const report: AuditReport = {
+      createdAt: now(),
+      mode: "facts",
+      range: { from, to },
+      stats: {
+        chapters: scope.length,
+        words: scope.reduce((sum, c) => sum + c.word_count, 0),
+        outlines: scope.filter((c) => outlines.has(c.chapter_idx)).length,
+        summaries: scope.filter((c) => summaries.has(c.chapter_idx)).length,
+        failedChunks: 0,
+        unverified: grounded.unverified,
+        rawLlm: r.calls,
+      },
+      summary: {
+        errors: issues.filter((i) => i.severity === "error").length,
+        warnings: issues.filter((i) => i.severity === "warn").length,
+        infos: issues.filter((i) => i.severity === "info").length,
+      },
+      issues,
+      diff: previous ? diffAuditIssues(previous.issues, issues) : null,
+    };
+    if (opts.persist !== false) saveAuditReport(projectId, report, db);
+    ctx.setProgress({
+      message: `事实候选检测完成：${report.summary.errors} 个错误 / ${report.summary.warnings} 个警告（调用 ${r.calls} 次）`,
+      done: 1,
+      total: 1,
+    });
+    return report;
+  }
+
 
   ctx.setProgress({ message: `本地结构检查完成，发现 ${local.length} 个问题，开始连续性检测…`, done: 0, total: 1 });
 

@@ -9,6 +9,7 @@ process.env.NOVEL_DB = dbFile;
 const { openDb } = await import("../src/core/db/driver.ts");
 const { migrate } = await import("../src/core/db/migrate.ts");
 const { auditFacts } = await import("../src/core/continuity/factAudit.ts");
+const { persistState } = await import("../src/core/state/state.ts");
 
 const db = openDb();
 migrate(db);
@@ -91,4 +92,26 @@ test("people: 同一别名登记给两个人 → warn", () => {
   const hit = issues.find((i) => i.type === "人物" && i.description.includes("强哥"));
   assert.ok(hit, "应报别名冲突");
   assert.equal(hit!.severity, "warn");
+});
+
+test("inventory: 中间章没抽到物品，也能按 story_fact history 发现复得", () => {
+  // 第 5 章碎玉丢失，第 7 章又持有，第 6 章没有抽到碎玉——旧逻辑会漏
+  db.prepare(
+    `INSERT INTO chapter (id, project_id, chapter_idx, title, content, word_count, status, current_version, created_at, updated_at)
+     VALUES ('C5', ?, 5, '第5章', ?, 400, 'generated', 1, ?, ?)`,
+  ).run(P, "碎玉掉进河里，他空手离开。" + PAD, t, t);
+  db.prepare(
+    `INSERT INTO chapter (id, project_id, chapter_idx, title, content, word_count, status, current_version, created_at, updated_at)
+     VALUES ('C6', ?, 6, '第6章', ?, 400, 'generated', 1, ?, ?)`,
+  ).run(P, "他一夜没睡，天亮了继续走。" + PAD, t, t);
+  db.prepare(
+    `INSERT INTO chapter (id, project_id, chapter_idx, title, content, word_count, status, current_version, created_at, updated_at)
+     VALUES ('C7', ?, 7, '第7章', ?, 400, 'generated', 1, ?, ?)`,
+  ).run(P, "碎玉还在他手里，他掂了掂。" + PAD, t, t);
+  persistState(P, 5, { numbers: [], items: [{ name: "碎玉", status: "lost", quote: "碎玉掉进河里" }], threads: [], facts: [] } as never, "碎玉掉进河里，他空手离开。" + PAD, db);
+  persistState(P, 7, { numbers: [], items: [{ name: "碎玉", status: "held", quote: "碎玉还在他手里" }], threads: [], facts: [] } as never, "碎玉还在他手里，他掂了掂。" + PAD, db);
+  const issues = auditFacts(P, db, { from: 5, to: 7 });
+  const hit = issues.find((i) => i.type === "物品" && i.description.includes("碎玉"));
+  assert.ok(hit, "跨过第 6 章的复得也应报");
+  assert.deepEqual(hit!.chapters, [5, 7]);
 });
