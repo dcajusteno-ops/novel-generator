@@ -67,9 +67,63 @@ function quoteOk(content: string, quote: string): boolean {
   return q.length >= 2 && content.includes(q);
 }
 
-function numberInQuote(value: number, quote: string): boolean {
+export function numberInQuote(value: number, quote: string): boolean {
   const clean = quote.replace(/[,，\s]/g, "");
-  return clean.includes(String(value)) || clean.includes(String(Math.abs(value)));
+  if (clean.includes(String(value)) || clean.includes(String(Math.abs(value)))) return true;
+  // 中文数字：账户里还剩十二万积分 / 四百五 / 一千二
+  for (const run of clean.match(/[零一二三四五六七八九十百千万亿两]+/g) ?? []) {
+    for (const n of cnNumbers(run)) {
+      if (n === Math.abs(value)) return true;
+      if (value !== 0 && Math.abs(n - Math.abs(value)) / Math.abs(value) <= 0.01) return true;
+    }
+  }
+  return false;
+}
+
+const CN_DIGIT: Record<string, number> = { 零: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+const CN_UNIT: Record<string, number> = { 十: 10, 百: 100, 千: 1000 };
+
+/** 解析中文数字，返回「书面读法」和「口语省略读法」两种可能值 */
+function cnNumbers(run: string): number[] {
+  const out = new Set<number>();
+  const standard = parseCnStandard(run);
+  if (standard !== null) out.add(standard);
+
+  // 口语：四百五 = 450、一千二 = 1200、两万五 = 25000
+  const last = run.at(-1) ?? "";
+  const prev = run.at(-2) ?? "";
+  const tailMult = prev === "万" ? 1000 : prev === "亿" ? 10000000 : CN_UNIT[prev] !== undefined ? CN_UNIT[prev] / 10 : undefined;
+  if (CN_DIGIT[last] !== undefined && tailMult !== undefined && run.length >= 3) {
+    const base = parseCnStandard(run.slice(0, -1));
+    if (base !== null) out.add(base + CN_DIGIT[last] * tailMult);
+  }
+  return [...out];
+}
+
+function parseCnStandard(s: string): number | null {
+  let total = 0;
+  let section = 0;
+  let num = 0;
+  let seen = false;
+  for (const ch of s) {
+    if (CN_DIGIT[ch] !== undefined) {
+      num = CN_DIGIT[ch];
+      seen = true;
+    } else if (CN_UNIT[ch] !== undefined) {
+      section += (num || 1) * CN_UNIT[ch];
+      num = 0;
+      seen = true;
+    } else if (ch === "万" || ch === "亿") {
+      const base = (section + num) * (ch === "万" ? 10000 : 100000000);
+      total += base;
+      section = 0;
+      num = 0;
+      seen = true;
+    } else {
+      return null;
+    }
+  }
+  return seen ? total + section + num : null;
 }
 
 /** 从一章正文抽取状态并落库；同一 hash 不重复抽 */
@@ -117,7 +171,7 @@ export async function extractChapterState(
     system: [
       "你是这本书的状态记录员。从这一章正文里抽取「写下一章时必须延续的硬事实」。",
       "只记录本章明确写出、已经发生的事实；不要推测、不要补全、不要写计划。",
-      "numbers：关键数值（积分/余额/寿命/融合度/清醒度/意识稳定性/完整度/污染率/修正值等），value 必须是正文里明确出现的当前余额，不是变化量。",
+      "numbers：关键数值（积分/余额/寿命/融合度/清醒度/意识稳定性/完整度/污染率/修正值等），value 必须是正文里明确出现的当前余额，不是变化量；正文用中文数字（十二万 / 四百五 / 一千二）时也要换算成阿拉伯数字填进 value，quote 保留原文。",
       "items：重要物品/道具/凭证的当前状态：held（在某人手里）/lost（遗失）/used（已消耗）/destroyed（已损毁）/unknown。",
       "rank：主角当前阶位/等级（本章明确写出的）；location：本章结束时的位置。",
       "timeLeft：有明确期限的倒计时（what=事件，at=剩余时间/截止点）。",

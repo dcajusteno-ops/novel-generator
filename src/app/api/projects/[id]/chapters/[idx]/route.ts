@@ -160,6 +160,20 @@ export async function PATCH(req: Request, ctx: Ctx) {
 
     const text = body.content.trim();
     const cjk = countCjk(text);
+    if (cjk < 200) {
+      return fail("INVALID", "正文太短（不足 200 字），请确认内容后再保存", 422);
+    }
+    const beforeCjk = Number(
+      (db.prepare(`SELECT word_count FROM chapter WHERE id = ?`).get(ch.id) as { word_count?: number } | undefined)
+        ?.word_count ?? 0,
+    );
+    if (beforeCjk > 400 && cjk < beforeCjk * 0.4) {
+      return fail(
+        "INVALID",
+        `正文从 ${beforeCjk} 字删到 ${cjk} 字，幅度过大。如确实要大幅删改，请直接在这一章里删减并保留完整段落，或使用重新生成。`,
+        422,
+      );
+    }
     const version = created ? 1 : ch.current_version + 1;
     const t = now();
 

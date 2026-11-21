@@ -104,6 +104,19 @@ export function evaluateGates(m: Metrics, ctx: GateContext): GateResult[] {
     expected: `不超过目标 ${targetWords} 字的 135%（约 ${softMax} 字）；超过 160%（约 ${hardMax} 字）视为异常膨胀`,
   });
 
+  // 14 完整度：结尾没有收束标点，多半是流式截断/生成中断
+  const tailPara = m.paragraphs.length ? m.paragraphs[m.paragraphs.length - 1].text.trim() : "";
+  const closed = /[。！？…”’」』）)\]】]$/.test(tailPara) || /(完|待续)$/.test(tailPara);
+  results.push({
+    id: 14,
+    key: "complete",
+    name: "章节完整度",
+    level: "error",
+    status: closed ? "pass" : "fail",
+    value: closed ? "结尾完整" : `结尾片段：${tailPara.slice(-24)}`,
+    expected: "结尾有收束标点（。！？…”」），不是中途截断",
+  });
+
   // 2 前 100 字进冲突
   const head = m.paragraphs.slice(0, 3).map((p) => p.text).join("").slice(0, 100);
   const headHits = CONFLICT_SIGNALS.filter((s) => head.includes(s));
