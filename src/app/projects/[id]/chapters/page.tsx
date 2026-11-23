@@ -1,4 +1,5 @@
 "use client";
+import { dialogAlert, dialogConfirm, dialogPrompt } from "@/components/ui/AppDialog.tsx";
 
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -24,6 +25,16 @@ interface Item {
   payoffType: string | null;
   wordCount: number;
   settleStatus: string | null;
+}
+interface AlignIssue {
+  level: "error" | "warn" | "info";
+  code: string;
+  message: string;
+  chapterIdx: number;
+}
+interface ChaptersAlignment {
+  chapters: { chapterIdx: number; ok: boolean; issues: AlignIssue[] }[];
+  summary: { chapters: number; warn: number; error: number };
 }
 interface State {
   total: number;
@@ -92,9 +103,11 @@ export default function ChaptersPage() {
   const params = useParams<{ id: string }>();
   const id = params.id;
   const [state, setState] = useState<State | null>(null);
+  const [alignment, setAlignment] = useState<ChaptersAlignment | null>(null);
   const [from, setFrom] = useState(4);
   const [to, setTo] = useState(13);
   const [busy, setBusy] = useState(false);
+  const [fixBusy, setFixBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [openIdx, setOpenIdx] = useState<number | null>(null);
@@ -133,9 +146,14 @@ export default function ChaptersPage() {
 
   const load = useCallback(async () => {
     const res = await fetch(`/api/projects/${id}/outline/chapters`, { cache: "no-store" });
-    const json = (await res.json()) as { ok: boolean; data?: { state: State }; error?: { message: string } };
+    const json = (await res.json()) as {
+      ok: boolean;
+      data?: { state: State; alignment?: ChaptersAlignment };
+      error?: { message: string };
+    };
     if (json.ok && json.data) {
       setState(json.data.state);
+      setAlignment(json.data.alignment ?? null);
       if (!rangeTouched.current) {
         const r = nextRange(json.data.state);
         setFrom(r.from);
@@ -351,13 +369,16 @@ export default function ChaptersPage() {
       let res = await post(false);
       let json = (await res.json()) as {
         ok: boolean;
-        data?: { taskId?: string; generated?: number; state?: State };
+        data?: { taskId?: string; generated?: number; state?: State; alignment?: ChaptersAlignment };
         error?: { code: string; message: string };
       };
       if (!json.ok && json.error?.code === "CONTRACT_UNBALANCED") {
-        const go = window.confirm(
-          `${json.error.message}\n\n仍要按当前契约生成章纲吗？（建议先去「大纲」页重新生成该卷卷纲，或确认后继续）`,
-        );
+        const go = await dialogConfirm({
+          title: "契约还没对平",
+          message: `${json.error.message}\n\n仍要按当前契约生成章纲吗？先去「大纲」页重新生成该卷卷纲更稳。`,
+          confirmText: "仍然生成",
+          danger: true,
+        });
         if (!go) {
           setNotice(null);
           setBusy(false);
@@ -371,6 +392,7 @@ export default function ChaptersPage() {
         await followOutlineTask(json.data.taskId);
       } else {
         if (json.data?.state) setState(json.data.state);
+        if (json.data?.alignment) setAlignment(json.data.alignment);
         setNotice(`已生成 ${json.data?.generated ?? 0} 章`);
         setBusy(false);
       }
@@ -391,9 +413,11 @@ export default function ChaptersPage() {
 
   async function settleUnresolved() {
     if (settlePending <= 0) return;
-    const go = window.confirm(
-      `对 ${settlePending} 章待结算正文执行章末结算？\n包含「上次未对平」和「从未结算」的章；每章最多 3 次模型调用，对不平会自动回滚并保持待处理。`,
-    );
+    const go = await dialogConfirm({
+      title: "开始章末结算",
+      message: `对 ${settlePending} 章待结算正文执行章末结算？\n包含「上次未对平」和「从未结算」的章；每章最多 3 次模型调用，对不平会自动回滚并保持待处理。`,
+      confirmText: "开始结算",
+    });
     if (!go) return;
     setSettleBusy(true);
     setSettleNotice(null);
@@ -629,6 +653,40 @@ export default function ChaptersPage() {
     };
   }, [id]);
 
+  const fixAlignment = useCallback(async () => {
+    setFixBusy(true);
+    try {
+      const res = await fetch(`/api/projects/${id}/outline/chapters/fix`, { method: "POST" });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        data?: { patched: number; replanted: number; dropped: number; details: string[]; alignment: ChaptersAlignment };
+        error?: { message?: string };
+      };
+      if (!json.ok || !json.data) {
+        setNotice(`修复失败：${json.error?.message ?? "未知错误"}`);
+        return;
+      }
+      const { patched, replanted, dropped, details, alignment: next } = json.data;
+      setAlignment(next);
+      const parts = [
+        patched ? `补进 ${patched} 条伏笔操作` : "",
+        replanted ? `顺延 ${replanted} 条` : "",
+        dropped ? `作废 ${dropped} 条` : "",
+      ].filter(Boolean);
+      const left = next.summary.error;
+      setNotice(
+        parts.length
+          ? `已修复：${parts.join("、")}${left ? `；还剩 ${left} 章有硬伤` : "；现在没有硬伤了"}${details.length ? `（${details[0]}${details.length > 1 ? ` 等 ${details.length} 处` : ""}）` : ""}`
+          : "没有需要修的伏笔错位（节拍类提醒是提示，不会被改动）",
+      );
+      await load();
+    } catch (err) {
+      setNotice(`修复失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setFixBusy(false);
+    }
+  }, [id, load]);
+
   const items = state?.items ?? [];
   const total = state?.total ?? 60;
   const totalWords = items.reduce((sum, i) => sum + (i.wordCount ?? 0), 0);
@@ -650,6 +708,10 @@ export default function ChaptersPage() {
           每 10 章一批，按卷自动切批。连续 3 章无爽点、连续 3 章断章同式、到期伏笔没回收、目标重复——任一命中整批打回。
         </p>
       </div>
+
+      {alignment ? (
+        <AlignPanel data={alignment} onFix={fixAlignment} busy={fixBusy} onRefresh={load} />
+      ) : null}
 
       <div className="mb-3 flex flex-wrap items-end gap-3 rounded-lg border border-line bg-elevated px-4 py-3">
         <div>
@@ -1050,6 +1112,87 @@ function OutlineField({ label, value }: { label: string; value: string | null | 
     <div>
       <div className="text-2xs text-muted">{label}</div>
       <div className="mt-0.5 text-2xs leading-relaxed text-ink">{value?.trim() || "—"}</div>
+    </div>
+  );
+}
+
+function AlignPanel({
+  data,
+  onFix,
+  busy,
+  onRefresh,
+}: {
+  data: ChaptersAlignment;
+  onFix?: () => void | Promise<void>;
+  busy?: boolean;
+  onRefresh?: () => void | Promise<void>;
+}) {
+  const [open, setOpen] = useState(false);
+  const bad = data.chapters.filter((c) => c.issues.length > 0);
+  const { error, warn, chapters } = data.summary;
+  const clean = bad.length === 0;
+  return (
+    <div
+      className={`mb-3 rounded-lg border px-4 py-3 ${
+        clean ? "border-ok/30 bg-ok/5" : error > 0 ? "border-danger/40 bg-danger/5" : "border-warn/40 bg-warn/5"
+      }`}
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-2xs font-medium">与卷纲 / 伏笔计划对齐</span>
+        {clean ? (
+          <span className="text-2xs text-ok">✓ {chapters} 章都对齐了</span>
+        ) : (
+          <span className={`text-2xs ${error > 0 ? "text-danger" : "text-warn"}`}>
+            {error > 0 ? `${error} 章有硬伤` : ""}
+            {error > 0 && warn > 0 ? " · " : ""}
+            {warn > 0 ? `${warn} 章待留意` : ""}
+          </span>
+        )}
+        <div className="ml-auto flex items-center gap-2">
+          {onRefresh ? (
+            <button
+              className="btn-quiet text-2xs"
+              onClick={() => void onRefresh()}
+              disabled={busy}
+              title="重新读一遍章纲与伏笔计划，重新算偏差"
+            >
+              一键检测偏差
+            </button>
+          ) : null}
+          {onFix ? (
+            <button
+              className={`text-2xs ${error > 0 ? "btn-primary" : "btn-quiet"}`}
+              onClick={() => void onFix()}
+              disabled={busy}
+              title="只修伏笔错位：没写正文的章直接补上缺的 plant/payoff；正文已定稿的章顺延到后面可写的章"
+            >
+              {busy ? "修复中…" : error > 0 ? `一键修复（${error} 章）` : "一键修复"}
+            </button>
+          ) : null}
+          {!clean ? (
+            <button className="btn-quiet text-2xs" onClick={() => setOpen((v) => !v)}>
+              {open ? "收起" : "看是哪几章"}
+            </button>
+          ) : null}
+        </div>
+      </div>
+      {open && !clean ? (
+        <div className="mt-2 space-y-1.5">
+          {bad.slice(0, 20).map((c) => (
+            <div key={c.chapterIdx} className="text-2xs leading-relaxed">
+              <span className={`font-medium ${c.ok ? "text-warn" : "text-danger"}`}>第 {c.chapterIdx} 章</span>
+              <span className="ml-1 text-muted">·</span>{" "} 
+              {c.issues.map((i, k) => (
+                <span key={k} className={i.level === "error" ? "text-danger" : "text-warn"}>
+                  {k > 0 ? "；" : ""}
+                  {i.message}
+                </span>
+              ))}
+            </div>
+          ))}
+          {bad.length > 20 ? <div className="text-2xs text-muted">…另有 {bad.length - 20} 章</div> : null}
+        </div>
+      ) : null}
     </div>
   );
 }

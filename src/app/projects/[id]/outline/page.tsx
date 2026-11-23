@@ -1,4 +1,5 @@
 "use client";
+import { dialogAlert, dialogConfirm, dialogPrompt } from "@/components/ui/AppDialog.tsx";
 
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -49,6 +50,45 @@ interface OutlineState {
   legacy: boolean;
 }
 
+interface VAlignVolume {
+  volumeIdx: number;
+  ok: boolean;
+  checked: number;
+  issues: { level: string; message: string; code: string }[];
+}
+
+interface VerifyIssue {
+  level: string;
+  message: string;
+  chapterIdx?: number;
+  volumeIdx?: number;
+}
+
+interface TaskRow {
+  id: string;
+  stage: string;
+  status: string;
+  progress?: { message?: string; current?: number; done?: number; total?: number };
+  error?: { message?: string };
+}
+
+interface VerifyView {
+  book: VerifyIssue[];
+  volumes: VAlignVolume[];
+  chapters: { chapterIdx: number; ok: boolean; issues: VerifyIssue[] }[];
+  summary: {
+    volumes: number;
+    volumeWarn: number;
+    volumeError: number;
+    chapters: number;
+    chapterWarn: number;
+    chapterError: number;
+    bookError: number;
+    bookWarn: number;
+    ok: boolean;
+  };
+}
+
 export default function OutlinePage() {
   const params = useParams<{ id: string }>();
   const id = params.id;
@@ -59,6 +99,11 @@ export default function OutlinePage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [issues, setIssues] = useState<{ level: string; message: string }[]>([]);
+  const [alignment, setAlignment] = useState<
+    { volumes: VAlignVolume[]; summary: { volumes: number; warn: number; error: number } } | null
+  >(null);
+  const [verify, setVerify] = useState<VerifyView | null>(null);
+  const [verifyBusy, setVerifyBusy] = useState(false);
   const [fsRows, setFsRows] = useState<
     { key: string; status: string; due_chapter: number | null; payoff_chapter: number | null; note: string | null }[]
   >([]);
@@ -136,16 +181,75 @@ export default function OutlinePage() {
     const res = await fetch(`/api/projects/${id}/outline`, { cache: "no-store" });
     const json = (await res.json()) as {
       ok: boolean;
-      data?: { outline: OutlineState; project: { title: string; targetChapters: number } };
+      data?: {
+        outline: OutlineState;
+        alignment?: {
+          volumes: { volumeIdx: number; ok: boolean; checked: number; issues: { level: string; message: string; code: string }[] }[];
+          summary: { volumes: number; warn: number; error: number };
+        };
+        project: { title: string; targetChapters: number };
+      };
       error?: { message: string };
     };
     if (json.ok && json.data) {
       setOutline(json.data.outline);
+      setAlignment(json.data.alignment ?? null);
       setTitle(json.data.project.title);
       setTarget(json.data.project.targetChapters);
     } else setError(json.error?.message ?? "加载失败");
     setLoading(false);
   }, [id]);
+
+  // 一键重算数值链：卷初接上一卷卷末，卷末由本卷收支算出，顺带夹掉倒计时倒流/阶位倒退
+  const [rebalanceBusy, setRebalanceBusy] = useState(false);
+  const [rebalanceNote, setRebalanceNote] = useState("");
+  const rebalanceChain = useCallback(async () => {
+    setRebalanceBusy(true);
+    setRebalanceNote("");
+    try {
+      const res = await fetch(`/api/projects/${id}/outline/contracts/rebalance`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ includeChapters: true }),
+      });
+      const json = (await res.json()) as {
+        ok: boolean;
+        data?: {
+          rebuild: {
+            volumes: number;
+            changedVolumes: number;
+            chapterRows: number;
+            metricsAdjusted: number;
+            clamped: number;
+            notes: { volumeIdx: number; message: string }[];
+          };
+          rebalance?: { changedVolumes: number; volumes: number };
+        };
+        error?: { message?: string };
+      };
+      if (!res.ok || !json.ok) throw new Error(json.error?.message ?? "重算失败");
+      const r = json.data!.rebuild;
+      if (r) {
+        setRebalanceNote(
+          r.changedVolumes === 0 && r.chapterRows === 0
+            ? "数值链本来就是自洽的，没有改动"
+            : `已重算 ${r.changedVolumes}/${r.volumes} 卷、${r.chapterRows} 章：调整 ${r.metricsAdjusted} 项数值` +
+                (r.clamped ? `、夹回上下限 ${r.clamped} 处` : ""),
+        );
+      } else {
+        const rb = json.data!.rebalance;
+        setRebalanceNote(rb && rb.changedVolumes > 0 ? `已重算 ${rb.changedVolumes}/${rb.volumes} 卷` : "没有需要改的卷");
+      }
+      await revalidateContracts();
+      await load();
+      if (verify) await runVerify();
+    } catch (e) {
+      setRebalanceNote((e as Error).message);
+    } finally {
+      setRebalanceBusy(false);
+    }
+  }, [id, revalidateContracts, load, verify, runVerify]);
+
 
   useEffect(() => {
     void load();
@@ -153,9 +257,181 @@ export default function OutlinePage() {
     void loadContracts();
   }, [load, loadForeshadows, loadContracts]);
 
+  async function runVerify() {
+    setVerifyBusy(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/projects/${id}/outline/verify`, { method: "POST" });
+      const json = (await res.json()) as { ok: boolean; data?: VerifyView; error?: { message: string } };
+      if (!json.ok || !json.data) throw new Error(json.error?.message ?? "核验失败");
+      setVerify(json.data);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setVerifyBusy(false);
+    }
+  }
+
+  // 一键生成卷纲：后台按卷号顺序一卷一卷生成，页面只负责起任务和显示进度
+  const [vbBusy, setVbBusy] = useState(false);
+  const [vbNote, setVbNote] = useState("");
+  const [vbCount, setVbCount] = useState(0);
+
+  async function startVolumeBatch() {
+    setVbBusy(true);
+    setVbNote("正在提交…");
+    try {
+      const res = await fetch(`/api/projects/${id}/outline/volumes/batch`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(vbCount > 0 ? { count: vbCount } : {}),
+      });
+      const json = (await res.json()) as {
+        ok: boolean;
+        data?: { taskId: string; plan: number[] };
+        error?: { message: string };
+      };
+      if (!json.ok || !json.data) throw new Error(json.error?.message ?? "启动失败");
+      setVbNote(`已开始：第 ${json.data.plan[0]}–${json.data.plan[json.data.plan.length - 1]} 卷，共 ${json.data.plan.length} 卷`);
+      await followVolumeBatch(json.data.taskId);
+    } catch (e) {
+      setVbNote("");
+      setError((e as Error).message);
+    } finally {
+      setVbBusy(false);
+    }
+  }
+
+  async function followVolumeBatch(taskId: string) {
+    for (let i = 0; i < 2000; i++) {
+      const res = await fetch(`/api/projects/${id}/tasks`, { cache: "no-store" });
+      const json = (await res.json()) as {
+        ok: boolean;
+        data?: { active: TaskRow[]; recent: TaskRow[] };
+      };
+      const task = [...(json.data?.active ?? []), ...(json.data?.recent ?? [])].find((t) => t.id === taskId);
+      if (task) {
+        if (task.progress?.message) setVbNote(task.progress.message);
+        if (task.status !== "queued" && task.status !== "running") {
+          if (task.status === "failed") throw new Error(task.error?.message ?? "生成失败");
+          await load();
+          if (verify) await runVerify();
+          setVbNote(task.status === "cancelled" ? "已停止" : (task.progress?.message ?? "完成"));
+          return;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+    throw new Error("任务超时，未拿到结果");
+  }
+
+  async function stopVolumeBatch() {
+    try {
+      await fetch(`/api/projects/${id}/outline/volumes/batch`, { method: "DELETE" });
+      setVbNote("正在停止…");
+    } catch {
+      /* 取消失败就等它自己结束 */
+    }
+  }
+
+  // 一键检测偏差：只读，按「能不能自动修」把每卷偏差分类
+  interface DetectVolume {
+    volumeIdx: number;
+    ok: boolean;
+    checked: number;
+    issues: { level: string; code: string; message: string }[];
+    fixable: number;
+    skipped: number;
+    regenerate: number;
+  }
+  interface DetectView {
+    volumes: DetectVolume[];
+    summary: {
+      volumes: number;
+      dirty: number;
+      fixableIssues: number;
+      fixableVolumes: number;
+      skippedIssues: number;
+      regenerateIssues: number;
+      regenerateVolumes: number;
+      issueCount: number;
+    };
+  }
+  const [detect, setDetect] = useState<DetectView | null>(null);
+  const [detectBusy, setDetectBusy] = useState(false);
+  async function detectDeviations() {
+    setDetectBusy(true);
+    setError("");
+    try {
+      const res = await fetch(`/api/projects/${id}/outline/volumes/detect`, { cache: "no-store" });
+      const json = (await res.json()) as { ok: boolean; data?: DetectView; error?: { message: string } };
+      if (!json.ok || !json.data) throw new Error(json.error?.message ?? "检测失败");
+      setDetect(json.data);
+      const s2 = json.data.summary;
+      setVbNote(
+        s2.dirty === 0
+          ? `检测完成：${s2.volumes} 卷都没有偏差`
+          : `检测完成：${s2.dirty}/${s2.volumes} 卷有偏差，共 ${s2.issueCount} 处（可自动修 ${s2.fixableIssues} 处 / 需重新生成 ${s2.regenerateIssues} 处）`,
+      );
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setDetectBusy(false);
+    }
+  }
+
+  // 一键修复偏差：只做程序能确定改对的那几类（补伏笔操作、对齐卷初数值、补支线）
+  const [vfBusy, setVfBusy] = useState(false);
+  const [fixResult, setFixResult] = useState<
+    { fixed: number; opsAdded: number; numbersAligned: number; numbersSkipped: number; threadsAdded: number; detailSynced: number; remaining: number; details: { volumeIdx: number; changes: string[] }[]; notes: { volumeIdx: number; message: string }[] } | null
+  >(null);
+  async function fixVolumeIssues(force = false) {
+    setVfBusy(true);
+    setError("");
+    try {
+      const res = await fetch(`/api/projects/${id}/outline/volumes/fix`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(force ? { forceNumbers: true } : {}),
+      });
+      const json = (await res.json()) as {
+        ok: boolean;
+        data?: {
+          fixed: number;
+          opsAdded: number;
+          numbersAligned: number;
+          numbersSkipped: number;
+          threadsAdded: number;
+          detailSynced: number;
+          remaining: number;
+          details: { volumeIdx: number; changes: string[] }[];
+          notes: { volumeIdx: number; message: string }[];
+        };
+        error?: { message: string };
+      };
+      if (!json.ok || !json.data) throw new Error(json.error?.message ?? "修复失败");
+      const d = json.data;
+      setFixResult(d);
+      await load();
+      if (verify) await runVerify();
+      if (detect) await detectDeviations();
+      setVbNote(
+        d.fixed === 0
+          ? d.numbersSkipped > 0
+            ? `没有自动改动：${d.numbersSkipped} 项数值差太多，按保护规则没动（见下方明细）`
+            : "没有可自动修的偏差（剩下的需要重新生成该卷）"
+          : `已修 ${d.fixed} 卷：补伏笔操作 ${d.opsAdded} 条、对齐卷初数值 ${d.numbersAligned} 项、补支线 ${d.threadsAdded} 条${d.detailSynced > 0 ? `、卷详情按契约回写 ${d.detailSynced} 卷` : ""}；还剩 ${d.remaining} 卷有偏差`,
+      );
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setVfBusy(false);
+    }
+  }
+
   async function generate() {
     if ((outline?.volumes.length ?? 0) > 0) {
-      const ok = window.confirm(
+      const ok = await dialogConfirm(
         "重新生成全书大纲会清空现有卷纲和卷骨架，之后需要逐卷重新生成卷纲。确定继续？",
       );
       if (!ok) return;
@@ -174,6 +450,7 @@ export default function OutlinePage() {
       if (json.data) {
         setOutline(json.data.state);
         setIssues(json.data.issues);
+        if (verify) await runVerify();
       }
     } catch (e) {
       setError((e as Error).message);
@@ -184,6 +461,7 @@ export default function OutlinePage() {
 
   const vols = outline?.volumes ?? [];
   const detailCount = vols.filter((v) => v.hasDetail).length;
+  const missingVolumes = vols.filter((v) => !v.hasDetail);
   const missing = vols.filter((v) => !v.hasDetail);
   const single = vols.length === 1 ? vols[0] : null;
   const singleDetail = single
@@ -215,6 +493,10 @@ export default function OutlinePage() {
             书级内容：一句话故事、主题、三幕、卷骨架、伏笔计划。单卷细节在每卷单独生成「卷纲」，不再和全书大纲混在一起。
           </p>
         </div>
+        <div className="flex shrink-0 items-center gap-2">
+        <button className="btn-ghost" onClick={runVerify} disabled={verifyBusy || loading}>
+          {verifyBusy ? "核验中…" : "核验全书大纲"}
+        </button>
         <button className="btn-primary" onClick={generate} disabled={busy || loading}>
           {busy
             ? "生成中…"
@@ -224,11 +506,68 @@ export default function OutlinePage() {
                 : "重新生成全书大纲"
               : "生成全书大纲"}
         </button>
+        </div>
       </div>
 
       {error && (
         <div className="mb-4 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger">
           {error}
+        </div>
+      )}
+      {verify && (
+        <div
+          className={`mb-4 rounded-xl2 border px-4 py-3 text-xs ${
+            verify.summary.ok
+              ? "border-ok/40 bg-ok/10 text-ok"
+              : verify.summary.bookError + verify.summary.volumeError + verify.summary.chapterError > 0
+                ? "border-danger/40 bg-danger/10"
+                : "border-warn/40 bg-warn/10"
+          }`}
+        >
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            <span className="font-medium">
+              {verify.summary.ok ? "✓ 三层都对齐了" : "核验结果"}
+            </span>
+            <span className="text-muted">
+              总纲 {verify.summary.bookError} 错 / {verify.summary.bookWarn} 警
+            </span>
+            <span className="text-muted">
+              卷纲 {verify.summary.volumes} 卷，{verify.summary.volumeWarn} 卷有偏差
+            </span>
+            <span className="text-muted">
+              章纲 {verify.summary.chapters} 章，{verify.summary.chapterWarn} 章待留意
+            </span>
+          </div>
+          {verify.book.length > 0 && (
+            <ul className="mt-2 space-y-1">
+              {verify.book.slice(0, 6).map((i, k) => (
+                <li key={k} className={i.level === "error" ? "text-danger" : "text-warn"}>
+                  · {i.message}
+                </li>
+              ))}
+            </ul>
+          )}
+          {verify.chapters.length > 0 && (
+            <ul className="mt-2 space-y-1">
+              {verify.chapters
+                .filter((c) => !c.ok)
+                .slice(0, 6)
+                .map((c) => (
+                  <li key={c.chapterIdx} className="text-warn">
+                    · 第 {c.chapterIdx} 章：{c.issues[0]?.message ?? "有待留意的问题"}
+                    {c.issues.length > 1 ? `（还有 ${c.issues.length - 1} 条）` : ""}
+                  </li>
+                ))}
+            </ul>
+          )}
+          <div className="mt-2 flex flex-wrap items-center gap-3 text-muted">
+            <Link href={`/projects/${id}/chapters`} className="underline decoration-dotted">
+              去章纲页看逐章原因
+            </Link>
+            <button className="underline decoration-dotted" onClick={runVerify} disabled={verifyBusy}>
+              重新核验
+            </button>
+          </div>
         </div>
       )}
       {issues.map((i, k) => (
@@ -458,10 +797,159 @@ export default function OutlinePage() {
                   单卷细节在「卷纲」里生成。
                 </p>
               </div>
-              <span className="text-2xs text-muted">
+              <span className="flex items-center gap-2 text-2xs text-muted">
+                {alignment && alignment.summary.volumes > 0 && (
+                  <span
+                    className={`rounded-full border px-2 py-0.5 ${
+                      alignment.summary.error > 0
+                        ? "border-danger/40 bg-danger/10 text-danger"
+                        : alignment.summary.warn > 0
+                          ? "border-warn/40 bg-warn/10 text-warn"
+                          : "border-ok/40 bg-ok/10 text-ok"
+                    }`}
+                  >
+                    与总纲偏差 {alignment.summary.warn + alignment.summary.error} 卷
+                  </span>
+                )}
                 卷纲进度 {detailCount}/{vols.length}
               </span>
             </div>
+            <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-line bg-elevated px-3 py-2">
+              <span className="text-2xs text-muted">缺 {missingVolumes.length} 卷卷纲</span>
+              <select
+                className="rounded border border-line bg-base px-2 py-1 text-2xs text-ink"
+                value={vbCount}
+                onChange={(e) => setVbCount(Number(e.target.value))}
+                disabled={vbBusy}
+              >
+                <option value={0}>本次全部（{missingVolumes.length} 卷）</option>
+                <option value={1}>本次 1 卷</option>
+                <option value={3}>本次 3 卷</option>
+                <option value={5}>本次 5 卷</option>
+              </select>
+              {vbBusy ? (
+                <button className="btn-ghost text-2xs" onClick={stopVolumeBatch}>
+                  停止
+                </button>
+              ) : (
+                <button
+                  className="btn-primary text-2xs"
+                  onClick={startVolumeBatch}
+                  disabled={missingVolumes.length === 0 || loading}
+                  title="按卷号顺序一卷一卷生成，不会一次全跑"
+                >
+                  一键生成卷纲
+                </button>
+              )}
+              <button
+                className="btn-ghost text-2xs"
+                onClick={detectDeviations}
+                disabled={detectBusy || loading}
+                title="只读检测：列出每卷偏差，并按「能否自动修」分类"
+              >
+                {detectBusy ? "检测中…" : "一键检测偏差"}
+              </button>
+              <button
+                className="btn-ghost text-2xs"
+                onClick={() => void fixVolumeIssues(false)}
+                disabled={vfBusy || loading}
+                title="补伏笔操作、对齐卷初数值、补登记总纲点名的支线；转折点与叙事衔接需要重新生成"
+              >
+                {vfBusy ? "修复中…" : "一键修复偏差"}
+              </button>
+              <span className="text-2xs text-muted/70">
+                {vbNote || "按卷号顺序逐卷生成；每卷会先对齐总纲，再把偏差一起修"}
+              </span>
+            </div>
+            {detect && detect.summary.dirty > 0 && (
+              <div className="rounded-lg border border-warn/40 bg-warn/10 px-4 py-3 text-2xs text-warn">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <b className="font-medium">
+                    {detect.summary.dirty}/{detect.summary.volumes} 卷有偏差 · 共 {detect.summary.issueCount} 处
+                  </b>
+                  <span>
+                    现在能修 {detect.summary.fixableIssues} 处（{detect.summary.fixableVolumes} 卷）
+                    {detect.summary.skippedIssues > 0 ? ` · 差太多不敢修 ${detect.summary.skippedIssues} 处` : ""} ·
+                    需重新生成 {detect.summary.regenerateIssues} 处（{detect.summary.regenerateVolumes} 卷）
+                  </span>
+                </div>
+                <ul className="mt-1.5 space-y-0.5">
+                  {detect.volumes
+                    .filter((v) => v.issues.length > 0)
+                    .slice(0, 8)
+                    .map((v) => (
+                      <li key={`d-${v.volumeIdx}`} className="leading-relaxed">
+                        · 第 {v.volumeIdx} 卷：现在能修 {v.fixable} 处
+                        {v.skipped > 0 ? `、差太多不敢修 ${v.skipped} 处` : ""}、需重新生成 {v.regenerate} 处 ——{" "}
+                        {v.issues[0]?.message}
+                      </li>
+                    ))}
+                  {detect.volumes.filter((v) => v.issues.length > 0).length > 8 && (
+                    <li>…还有 {detect.volumes.filter((v) => v.issues.length > 0).length - 8} 卷</li>
+                  )}
+                </ul>
+                <div className="mt-1.5 flex items-center gap-2">
+                  <button className="btn-ghost text-2xs" onClick={() => void fixVolumeIssues(false)} disabled={vfBusy}>
+                    {vfBusy ? "修复中…" : "把能修的修掉"}
+                  </button>
+                  <button className="btn-quiet text-2xs" onClick={() => setDetect(null)}>
+                    关闭
+                  </button>
+                </div>
+              </div>
+            )}
+            {fixResult && (
+              <div className="rounded-lg border border-line bg-elevated px-4 py-3 text-2xs">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <b className="font-medium">
+                    {fixResult.fixed === 0
+                      ? "本次没有自动改动"
+                      : `已修 ${fixResult.fixed} 卷：补伏笔操作 ${fixResult.opsAdded} 条、对齐卷初数值 ${fixResult.numbersAligned} 项、补支线 ${fixResult.threadsAdded} 条${fixResult.detailSynced > 0 ? `、卷详情按契约回写 ${fixResult.detailSynced} 卷` : ""}`}
+                  </b>
+                  <span className="text-muted">还剩 {fixResult.remaining} 卷有偏差</span>
+                  <button className="btn-quiet text-2xs" onClick={() => setFixResult(null)}>
+                    关闭
+                  </button>
+                </div>
+                {fixResult.details.length > 0 && (
+                  <ul className="mt-1.5 space-y-0.5 text-muted">
+                    {fixResult.details.slice(0, 6).map((d) => (
+                      <li key={`fx-${d.volumeIdx}`}>
+                        · 第 {d.volumeIdx} 卷：{d.changes.slice(0, 4).join("；")}
+                        {d.changes.length > 4 ? "…" : ""}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {fixResult.numbersSkipped > 0 && (
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <span className="text-warn">有 {fixResult.numbersSkipped} 项数值差太多，按保护规则没动。</span>
+                    <button
+                      className="btn-ghost text-2xs"
+                      onClick={() => void fixVolumeIssues(true)}
+                      disabled={vfBusy}
+                      title="明知上一卷卷末可能是错的，仍然把本卷卷初改成那个值"
+                    >
+                      强制对齐这 {fixResult.numbersSkipped} 项
+                    </button>
+                  </div>
+                )}
+                {fixResult.notes.length > 0 && (
+                  <ul className="mt-1.5 space-y-0.5 text-warn">
+                    {fixResult.notes.slice(0, 6).map((n, k) => (
+                      <li key={`fn-${k}`}>
+                        · 第 {n.volumeIdx} 卷：{n.message}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {fixResult.fixed === 0 && fixResult.notes.length === 0 && (
+                  <p className="mt-1.5 text-muted">
+                    剩下的偏差属于「转折点对不上 / 卷间叙事衔接」，只能重新生成对应卷。
+                  </p>
+                )}
+              </div>
+            )}
             <div className="space-y-2">
               {vols.map((v) => (
                 <div key={v.idx} className="card p-4">
@@ -474,6 +962,25 @@ export default function OutlinePage() {
                         </span>
                       </h3>
                       <p className="mt-1 text-xs leading-relaxed text-muted">骨架目标：{v.goal}</p>
+                      {(() => {
+                        const a = alignment?.volumes.find((x) => x.volumeIdx === v.idx);
+                        if (!a || a.issues.length === 0) return null;
+                        return (
+                          <ul className="mt-1.5 space-y-0.5">
+                            {a.issues.slice(0, 3).map((i, k) => (
+                              <li
+                                key={`${v.idx}-${k}`}
+                                className={`text-2xs leading-relaxed ${i.level === "error" ? "text-danger" : "text-warn"}`}
+                              >
+                                · {i.message}
+                              </li>
+                            ))}
+                            {a.issues.length > 3 && (
+                              <li className="text-2xs text-muted/60">…还有 {a.issues.length - 3} 条，点「查看卷纲」</li>
+                            )}
+                          </ul>
+                        );
+                      })()}
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
                       <span
@@ -542,6 +1049,15 @@ export default function OutlinePage() {
                 <button className="btn-ghost" disabled={contractsBusy} onClick={() => void revalidateContracts()}>
                   {contractsBusy ? "校验中…" : "按当前大纲重新校验"}
                 </button>
+                <button
+                  className="btn-primary"
+                  disabled={rebalanceBusy || contractsBusy}
+                  onClick={() => void rebalanceChain()}
+                  title="按顺序重算：卷初 = 上一卷卷末，卷末 = 卷初 + 收入 − 支出；章纲里的每章数值也按同一张计划推平，并夹进全书上下限"
+                >
+                  {rebalanceBusy ? "重算中…" : "一键重算数值链（含章纲）"}
+                </button>
+                {rebalanceNote ? <span className="text-2xs text-muted">{rebalanceNote}</span> : null}
               </div>
               <div className="space-y-1">
                 {contracts.map((c) => {

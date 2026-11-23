@@ -1,4 +1,5 @@
 "use client";
+import { dialogAlert, dialogConfirm, dialogPrompt } from "@/components/ui/AppDialog.tsx";
 
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -141,7 +142,7 @@ export default function ExtrasPage() {
   }
 
   async function remove(item: ExtraItem) {
-    if (!window.confirm(`删除番外《${item.title}》？删除后不可恢复。`)) return;
+    if (!(await dialogConfirm(`删除番外《${item.title}》？删除后不可恢复。`))) return;
     try {
       const res = await fetch(`/api/projects/${id}/extras/${item.id}`, { method: "DELETE" });
       const json = (await res.json()) as { ok: boolean; error?: { message: string } };

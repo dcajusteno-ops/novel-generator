@@ -1,4 +1,5 @@
 "use client";
+import { dialogAlert, dialogConfirm, dialogPrompt } from "@/components/ui/AppDialog.tsx";
 
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -30,9 +31,23 @@ interface VolumeSkeleton {
   detailStatus: string | null;
 }
 
+interface AlignIssue {
+  level: string;
+  code: string;
+  message: string;
+}
+
+interface VolumeAlignmentView {
+  volumeIdx: number;
+  ok: boolean;
+  checked: number;
+  issues: AlignIssue[];
+}
+
 interface PageState {
   book: BookState | null;
   volume: VolumeSkeleton;
+  alignment?: VolumeAlignmentView;
   detail: VolumeDetailData | null;
   volumes: VolumeSkeleton[];
   legacy: boolean;
@@ -48,6 +63,7 @@ export default function VolumeOutlinePage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [issues, setIssues] = useState<{ level: string; message: string }[]>([]);
+  const [priorIssues, setPriorIssues] = useState<string[]>([]);
 
   const load = useCallback(async () => {
     const res = await fetch(`/api/projects/${id}/outline/volume/${volumeIdx}`, { cache: "no-store" });
@@ -63,26 +79,73 @@ export default function VolumeOutlinePage() {
 
   async function generate() {
     if (data?.detail) {
-      const ok = window.confirm(`重新生成第 ${volumeIdx} 卷卷纲会覆盖当前内容，确定继续？`);
+      const ok = await dialogConfirm(`重新生成第 ${volumeIdx} 卷卷纲会覆盖当前内容，确定继续？`);
       if (!ok) return;
     }
     setBusy(true);
     setError(null);
     setIssues([]);
+    setPriorIssues([]);
     try {
       const res = await fetch(`/api/projects/${id}/outline/volume/${volumeIdx}`, { method: "POST" });
       const json = (await res.json()) as {
         ok: boolean;
-        data?: { state: unknown; detail: VolumeDetailData | null; issues: { level: string; message: string }[] };
+        data?: {
+          state: unknown;
+          detail: VolumeDetailData | null;
+          issues: { level: string; message: string }[];
+          priorIssues?: string[];
+          alignment?: VolumeAlignmentView;
+        };
         error?: { message: string };
       };
       if (!json.ok) throw new Error(json.error?.message ?? "生成失败");
       setIssues(json.data?.issues ?? []);
+      setPriorIssues(json.data?.priorIssues ?? []);
       await load();
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setBusy(false);
+    }
+  }
+
+  const [fixBusy, setFixBusy] = useState(false);
+  async function fixIssues() {
+    setFixBusy(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/projects/${id}/outline/volumes/fix`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ volumeIdx }),
+      });
+      const json = (await res.json()) as {
+        ok: boolean;
+        data?: {
+          details: { volumeIdx: number; changes: string[] }[];
+          notes: { volumeIdx: number; message: string }[];
+          remaining: number;
+        };
+        error?: { message: string };
+      };
+      if (!json.ok) throw new Error(json.error?.message ?? "修复失败");
+      const changes = json.data?.details?.[0]?.changes ?? [];
+      const notes = (json.data?.notes ?? []).filter((n) => n.volumeIdx === volumeIdx).map((n) => n.message);
+      setIssues([
+        ...(changes.length
+          ? [{ level: "warn", message: `已自动修复 ${changes.length} 处：${changes.slice(0, 4).join("；")}${changes.length > 4 ? "…" : ""}` }]
+          : []),
+        ...notes.map((m) => ({ level: "warn", message: `没有自动改动 —— ${m}` })),
+        ...(!changes.length && !notes.length
+          ? [{ level: "warn", message: "没有可自动修的偏差；转折点与叙事衔接需要重新生成本卷" }]
+          : []),
+      ]);
+      await load();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setFixBusy(false);
     }
   }
 
@@ -153,6 +216,57 @@ export default function VolumeOutlinePage() {
           {i.message}
         </div>
       ))}
+
+      {priorIssues.length > 0 && (
+        <section className="mb-4 rounded-lg border border-line bg-elevated px-4 py-2 text-2xs text-muted">
+          本次重新生成已把 {priorIssues.length} 条已知偏差一并交给模型修：
+          {priorIssues.slice(0, 3).map((m) => `「${m}」`).join("")}
+          {priorIssues.length > 3 ? "…" : ""}
+        </section>
+      )}
+
+      {data?.alignment && data.volume && (
+        <section
+          className={`mb-4 rounded-lg border px-4 py-3 ${
+            data.alignment.issues.some((i) => i.level === "error")
+              ? "border-danger/40 bg-danger/10"
+              : data.alignment.issues.length > 0
+                ? "border-warn/40 bg-warn/10"
+                : "border-ok/40 bg-ok/10"
+          }`}
+        >
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="text-xs font-medium text-muted">与总纲对齐</h2>
+            <span className="text-2xs text-muted/70">
+              {data.alignment.issues.length === 0
+                ? `✓ 检查了 ${data.alignment.checked} 项，没有偏差`
+                : `${data.alignment.issues.length} 处偏差 · 共检查 ${data.alignment.checked} 项`}
+            </span>
+            {data.alignment.issues.length > 0 && (
+              <button
+                className="btn-ghost ml-auto text-2xs"
+                onClick={fixIssues}
+                disabled={fixBusy || busy}
+                title="补伏笔操作、对齐卷初数值、补登记总纲点名的支线；转折点与叙事衔接需要重新生成"
+              >
+                {fixBusy ? "修复中…" : "一键修复本卷"}
+              </button>
+            )}
+          </div>
+          {data.alignment.issues.length > 0 && (
+            <ul className="mt-2 space-y-1">
+              {data.alignment.issues.map((i, k) => (
+                <li
+                  key={`${i.code}-${k}`}
+                  className={`text-2xs leading-relaxed ${i.level === "error" ? "text-danger" : "text-warn"}`}
+                >
+                  · {i.message}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
 
       {loading ? (
         <div className="card px-6 py-20 text-center text-sm text-muted">加载中…</div>

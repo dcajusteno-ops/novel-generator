@@ -6,6 +6,13 @@ import { now, ulid } from "../util/id.ts";
 import { requireLlm } from "../config/store.ts";
 import { callJson } from "../llm/callJson.ts";
 import { renderStageSkills } from "../skills/loader.ts";
+import {
+  foreshadowActionSchema,
+  paceSchema,
+  settingTypeSchema,
+} from "../schema/tolerant.ts";
+import { renderCraftForProject } from "../craft/retrieval.ts";
+import { renderVolumeBridge } from "./bridge.ts";
 import { getProject } from "../db/repos/project.ts";
 import { getProtagonistName } from "../db/repos/brief.ts";
 import { genreContract } from "../recipes/context.ts";
@@ -15,12 +22,54 @@ import {
   getContract,
   persistContract,
   renderBookContract,
+  renderVolumeContractEnd,
   validateBookContract,
   validateVolumeContract,
   volumeContractSchema,
   type BookContract,
+  type VolumeContract,
 } from "./contract.ts";
 import { syncStoryFacts } from "../story/facts.ts";
+import {
+  opMatchesKey,
+  requiredForeshadowOps,
+  writtenChaptersOf,
+  validateVolumeAgainstBook,
+  validateVolumeCandidate,
+} from "./align.ts";
+
+/** 把对齐偏差整理成「重新生成时要交给模型的问题清单」；没有卷纲这类提示不算问题 */
+export function formatPriorIssues(issues: { level: string; message: string }[], max = 8): string[] {
+  return issues
+    .filter((i) => i.level === "warn" || i.level === "error")
+    .map((i) => i.message)
+    .filter((m) => !m.includes("还没有卷纲"))
+    .slice(0, max);
+}
+
+/**
+ * 全书卷数上限。按约 15 章/卷折算，120 卷 ≈ 1800 章。
+ * 提高到 120 是因为 60 卷只能覆盖 900 章，想写千章以上的书会被卡在大纲这一步。
+ * 超过 1800 章建议拆成几本书（单本 JSON 大纲会大到影响模型输出质量）。
+ */
+export const MAX_VOLUMES = 120;
+
+/** 单本书可规划的最大章数（与 MAX_VOLUMES × 15 保持一致） */
+export const MAX_CHAPTERS = MAX_VOLUMES * 15;
+
+/**
+ * 单次规划时让模型给出的卷数上限。
+ * 卷数越多，一次返回的 JSON 越大；deepseek-chat 单次输出上限 8192 token，
+ * 120 卷的大纲会被截断。所以「schema 允许 120 卷」但「一次只规划到 60 卷」，
+ * 靠把每卷拉长到约 30 章来覆盖 1800 章。
+ */
+export const MAX_PLAN_VOLUMES = 60;
+
+/** 按目标章数折算卷数：约 15 章一卷，最多一次规划 MAX_PLAN_VOLUMES 卷（500 章 → 33 卷，1800 章 → 60 卷 × 30 章） */
+export function volumePlanFor(targetChapters: number): number {
+  const t = Number.isFinite(targetChapters) && targetChapters > 0 ? targetChapters : 1;
+  return Math.min(MAX_PLAN_VOLUMES, Math.max(1, Math.round(t / 15)));
+}
 
 const actSchema = z.object({
   name: z.string().min(2).max(20),
@@ -47,24 +96,24 @@ const subplotSchema = z.object({
   name: z.string().min(2).max(20),
   setup: z.string().min(4).max(80),
   payoff: z.string().min(4).max(80),
-  volumes: z.array(z.number().int().min(1).max(20)).max(6).optional(),
+  volumes: z.array(z.number().int().min(1).max(MAX_VOLUMES)).max(MAX_VOLUMES).optional(),
 });
 
 const turningPointSchema = z.object({
-  volumeIdx: z.number().int().min(1).max(20),
+  volumeIdx: z.number().int().min(1).max(MAX_VOLUMES),
   event: z.string().min(4).max(100),
   impact: z.string().min(4).max(100),
 });
 
 const powerProgressionSchema = z.object({
-  volumeIdx: z.number().int().min(1).max(20),
+  volumeIdx: z.number().int().min(1).max(MAX_VOLUMES),
   gain: z.string().min(2).max(60),
   cost: z.string().min(2).max(60),
 });
 
 const pacingSchema = z.object({
-  volumeIdx: z.number().int().min(1).max(20),
-  pace: z.enum(["slow", "medium", "fast"]),
+  volumeIdx: z.number().int().min(1).max(MAX_VOLUMES),
+  pace: paceSchema,
   note: z.string().min(2).max(80),
 });
 
@@ -82,9 +131,10 @@ export const bookDetailSchema = z.object({
   characterArcs: z.array(characterArcSchema).max(8),
   factions: z.array(factionSchema).max(8),
   subplots: z.array(subplotSchema).max(8),
-  turningPoints: z.array(turningPointSchema).max(10),
-  powerProgression: z.array(powerProgressionSchema).max(10),
-  pacingPlan: z.array(pacingSchema).max(10),
+  // 卷越多，这三张表越会按卷展开：上限必须跟着卷数走，不然 33 卷的书会被 10 条卡死
+  turningPoints: z.array(turningPointSchema).max(MAX_VOLUMES),
+  powerProgression: z.array(powerProgressionSchema).max(MAX_VOLUMES),
+  pacingPlan: z.array(pacingSchema).max(MAX_VOLUMES),
   taboos: z.array(z.string().min(2).max(60)).max(8),
   /** 全书设定契约：数值基线、阶位阶梯、关键物品、倒计时、主角名 */
   contract: bookContractSchema.optional(),
@@ -94,7 +144,7 @@ export type BookOutlineDetail = z.infer<typeof bookDetailSchema>;
 
 const subplotThreadSchema = z.object({
   name: z.string().min(2).max(20),
-  action: z.enum(["plant", "advance", "payoff"]),
+  action: foreshadowActionSchema,
   note: z.string().min(2).max(120).optional(),
 });
 
@@ -105,7 +155,7 @@ const relationshipChangeSchema = z.object({
 
 const newSettingSchema = z.object({
   name: z.string().min(2).max(20),
-  type: z.enum(["地点", "势力", "物品", "规则", "人物"]),
+  type: settingTypeSchema,
   constraint: z.string().min(4).max(80),
 });
 
@@ -134,7 +184,7 @@ export const bookOutlineSchema = z.object({
   volumes: z
     .array(
       z.object({
-        idx: z.number().int().min(1).max(20),
+        idx: z.number().int().min(1).max(MAX_VOLUMES),
         title: z.string().min(2).max(20),
         fromChapter: z.number().int().min(1),
         toChapter: z.number().int().min(1),
@@ -142,7 +192,7 @@ export const bookOutlineSchema = z.object({
       }),
     )
     .min(1)
-    .max(10),
+    .max(MAX_VOLUMES),
   foreshadowPlan: z
     .array(
       z.object({
@@ -179,9 +229,11 @@ export const volumeOutlineSchema = z.object({
   climax: z.string().min(8).max(160),
   escalation: z.string().min(4).max(200),
   cast: z.array(z.string().min(1).max(12)).max(8),
+  // 上限要够大：卷内可能同时要 plant 多条、再给几条 payoff/advance。
+  // 卡上限时模型会静默丢条，表现为「按计划该埋的伏笔没有 plant」，所以给到 40。
   foreshadowOps: z
-    .array(z.object({ key: z.string().min(2).max(30), action: z.enum(["plant", "advance", "payoff"]) }))
-    .max(12)
+    .array(z.object({ key: z.string().min(2).max(30), action: foreshadowActionSchema }))
+    .max(40)
     .optional(),
   endingState: z.string().min(4).max(240),
   detail: volumeDetailSchema,
@@ -518,13 +570,26 @@ export async function generateBookOutline(
     .get(projectId) as unknown as { c: number };
   if (commits.c === 0) throw new Error("总览还没提交，先完成 13 块并提交");
 
+  // 写作知识库：全书大纲阶段取结构类方法论（三幕、卷骨架、伏笔）
+  const craftText = await renderCraftForProject(
+    projectId,
+    "outline",
+    [project.genre, project.channel, arcText.slice(0, 200)].filter(Boolean).join(" "),
+    db,
+    700,
+  );
+
+  // 卷数按 15 章/卷折中，但不超过 MAX_VOLUMES（500 章 → 33 卷）
+  const volumePlan = volumePlanFor(project.target_chapters);
+
   const systemPrompt = [
     "你是这本书的总策划。只做全书大纲：一句话故事、主题、结局方向、三幕结构、卷骨架（卷名/章节区间/一句话目标）、伏笔计划。",
     "不要写单卷细节（卷内节拍、人物调度、卷末高潮的具体执行），那是下一步「卷纲」的工作。",
     "只输出 JSON，不要解释。",
     "",
     "【硬规则】",
-    `1. 卷区间必须从第 1 章连续覆盖到第 ${project.target_chapters} 章，不能有空档或重叠；每卷至少 3 章（toChapter > fromChapter）。卷数按体量取 max(1, round(${project.target_chapters}/15))：${project.target_chapters} 章的书建议 ${Math.max(1, Math.round(project.target_chapters / 15))} 卷，不要一章一卷。`,
+    `1. 卷区间必须从第 1 章连续覆盖到第 ${project.target_chapters} 章，不能有空档或重叠；每卷至少 3 章（toChapter > fromChapter）。卷数按体量取 ${volumePlan}：${project.target_chapters} 章的书正好 ${volumePlan} 卷（约 ${Math.ceil(project.target_chapters / volumePlan)} 章/卷），不要一章一卷，也不要超过 ${volumePlan} 卷。`,
+    `1b. volumes 数组长度必须等于 ${volumePlan}，idx 从 1 连续递增到 ${volumePlan}；detail.turningPoints / powerProgression / pacingPlan 的 volumeIdx 只能取 1–${volumePlan}。`,
     "2. 每卷的一句话目标必须是「谁要什么、被什么挡住」，不能只写「成长」「逆袭」。",
     "3. 全书压力逐卷上升；每卷至少改变主角的实力/身份/势力/认知之一。",
     "4. 三幕结构必须对应卷：建置 / 对抗 / 解决，不能只列空标题。",
@@ -549,6 +614,7 @@ export async function generateBookOutline(
     "volumes 的每一项必须是对象，不能只写数字；idx 从 1 开始递增。",
     "",
     renderStageSkills("outline"),
+    ...(craftText ? ["", craftText] : []),
   ].join("\n");
 
   const userBase = [
@@ -697,7 +763,14 @@ export async function generateVolumeOutline(
   volumeIdx: number,
   db: Db = ensureMigrated(),
   signal?: AbortSignal,
-): Promise<{ state: OutlineState; detail: VolumeOutlineState | null; issues: OutlineIssue[] }> {
+): Promise<{
+  state: OutlineState;
+  detail: VolumeOutlineState | null;
+  issues: OutlineIssue[];
+  priorIssues: string[];
+  /** 模型漏写、由程序补上的伏笔操作条数（>0 说明这版是靠兜底补齐的） */
+  autoAddedOps: number;
+}> {
   const cfg = requireLlm(db);
   const { project, canonText, arcText, contract, protagonistName } = projectContext(projectId, db);
 
@@ -709,6 +782,15 @@ export async function generateVolumeOutline(
     )
     .get(projectId, volumeIdx) as unknown as VolumeRow | undefined;
   if (!vol) throw new Error("还没有这一卷的骨架，先生成全书大纲");
+
+  // 写作知识库：卷纲阶段取节奏/节拍/卷末高潮相关方法论
+  const craftText = renderCraftForProject(
+    projectId,
+    "volume",
+    [project.genre, vol.title, vol.goal].filter(Boolean).join(" "),
+    db,
+    700,
+  );
 
   const allVols = db
     .prepare(`SELECT idx, title, from_chapter, to_chapter, goal FROM outline_volume WHERE project_id = ? ORDER BY idx`)
@@ -782,13 +864,71 @@ export async function generateVolumeOutline(
     "10. detail.subplotThreads 只推进本卷涉及的支线；newSettings 只列本卷首次出现且后文要用的设定；handoffToNext 必须能被下一卷直接接住。",
     "11. detail.resourcePlan 必填：本卷数值起止与收支必须自洽（start + income - spend = end），章号必须落在本卷；物品变化、阶位、倒计时也要写。",
     "12. 数值指标与阶位名只能来自【全书设定契约】；倒计时只能减少，除非明确写明重置。",
+    "13. resourcePlan.items[].change 只能取 gain / lose / use / destroy / repair / keep（keep 表示这一卷一直持有、状态没变）；不要写别的词。",
+    "14. foreshadowOps.key 必须原样照抄【伏笔计划】里的 key，不得改写；标了「本卷要埋」的必须有 plant，标了「本卷到期」的必须有 payoff。",
+    "15. resourcePlan 的起点必须接上【上一卷卷末状态】：数值 start = 上一卷 end，阶位从上一卷末阶位继续，倒计时接着减少。",
+    "16. 本卷前 1–2 章的节拍必须接住【上一卷怎么收的】里的卷末状态与「留给下一卷的钩子」；上一卷埋下没收回的伏笔，本卷要么 advance/payoff，要么在节拍里交代为什么先放着。",
+    "17. 如果本书是换世界型（快穿/无限流），本卷开头必须先交代三件事：原主身份与处境、本轮任务与世界规则、上个世界带过来的遗留（资源/道具/因果/承诺）；不能直接从新世界的中段写起。",
     "",
     "【输出格式 · 九个键：goal/coreConflict/beats/climax/escalation/cast/foreshadowOps/endingState/detail】",
-    `{"goal":"本卷目标","coreConflict":"核心冲突","beats":[{"title":"节拍名","summary":"发生什么、改变了什么","chapterHint":${vol.from_chapter}}],"climax":"卷末高潮与代价","escalation":"压力如何比上一卷上升","cast":["已登记人物"],"foreshadowOps":[{"key":"线索短语","action":"plant|advance|payoff"}],"endingState":"卷末主角处于什么状态","detail":{"stakes":"本卷失败会失去什么","subplotThreads":[{"name":"支线名","action":"plant|advance|payoff","note":"..."}],"relationshipChanges":[{"characters":["主角","师兄"],"change":"从...变成..."}],"powerChange":"本卷获得/失去的力量、身份、资源","newSettings":[{"name":"...","type":"地点|势力|物品|规则|人物","constraint":"..."}],"pacingPlan":"本卷节奏：前...中...后...","mustNotHappen":["本卷不能发生的事"],"handoffToNext":"下一卷必须接住的钩子","resourcePlan":{"numbers":[{"metric":"积分","start":1200,"end":3000,"income":[{"chapter":${vol.from_chapter},"amount":2000,"why":"完成首单"}],"spends":[{"chapter":${vol.from_chapter + 1},"amount":200,"why":"买情报"}]}],"items":[{"name":"关键物品","change":"gain","chapter":${vol.from_chapter}}],"rank":{"start":"外门","end":"内门","breakthroughAt":${vol.from_chapter + 2}},"countdown":{"start":30,"end":25}}}}`,
+    `{"goal":"本卷目标","coreConflict":"核心冲突","beats":[{"title":"节拍名","summary":"发生什么、改变了什么","chapterHint":${vol.from_chapter}}],"climax":"卷末高潮与代价","escalation":"压力如何比上一卷上升","cast":["已登记人物"],"foreshadowOps":[{"key":"线索短语","action":"plant|advance|payoff"}],"endingState":"卷末主角处于什么状态","detail":{"stakes":"本卷失败会失去什么","subplotThreads":[{"name":"支线名","action":"plant|advance|payoff","note":"..."}],"relationshipChanges":[{"characters":["主角","师兄"],"change":"从...变成..."}],"powerChange":"本卷获得/失去的力量、身份、资源","newSettings":[{"name":"...","type":"地点|势力|物品|规则|人物","constraint":"..."}],"pacingPlan":"本卷节奏：前...中...后...","mustNotHappen":["本卷不能发生的事"],"handoffToNext":"下一卷必须接住的钩子","resourcePlan":{"numbers":[{"metric":"积分","start":1200,"end":3000,"income":[{"chapter":${vol.from_chapter},"amount":2000,"why":"完成首单"}],"spends":[{"chapter":${vol.from_chapter + 1},"amount":200,"why":"买情报"}]}],"items":[{"name":"关键物品","change":"gain|lose|use|destroy|repair|keep","chapter":${vol.from_chapter}}],"rank":{"start":"外门","end":"内门","breakthroughAt":${vol.from_chapter + 2}},"countdown":{"start":30,"end":25}}}}`,
     "beats 的每一项必须是对象，不能只写标题；至少 3 个。detail 与 detail.resourcePlan 都是必填对象，不能省略。",
     "",
     renderStageSkills("volume"),
+    ...(craftText ? ["", craftText] : []),
   ].join("\n");
+
+  // 把「伏笔计划」和「上一卷卷末状态」喂进提示词：
+  // 不喂的话模型只能自己编 key，校验时对不上，写出来的数值也接不上。
+  const fsPlan = db
+    .prepare(
+      `SELECT key, title, plant_chapter, due_chapter FROM foreshadow
+       WHERE project_id = ? AND (due_chapter IS NULL OR due_chapter >= ?)
+       ORDER BY plant_chapter LIMIT 40`,
+    )
+    .all(projectId, vol.from_chapter) as {
+    key: string;
+    title: string;
+    plant_chapter: number;
+    due_chapter: number | null;
+  }[];
+  // 已经出版正文的章节不再要求「本卷要埋」：它们已经写进正文了，重复要求会让模型写出矛盾的卷纲
+  const writtenSet = writtenChaptersOf(projectId, db);
+  const fsInRange = (c: number | null) =>
+    c != null && c >= vol.from_chapter && c <= vol.to_chapter && !writtenSet.has(c);
+  const foreshadowText = fsPlan.length
+    ? [
+        "【伏笔计划 · foreshadowOps.key 必须原样照抄这里的 key，不要改写措辞】",
+        ...fsPlan.map((f) => {
+          const mark = [fsInRange(f.plant_chapter) ? "本卷要埋" : "", fsInRange(f.due_chapter) ? "本卷到期" : ""]
+            .filter(Boolean)
+            .join("、");
+          return `- ${f.key}：第 ${f.plant_chapter} 章埋${f.due_chapter != null ? ` → 第 ${f.due_chapter} 章收` : "（暂无回收章）"}${mark ? `（${mark}）` : ""}`;
+        }),
+      ].join("\n")
+    : "【伏笔计划】全书还没有伏笔计划，本卷可以只写 advance，不要凭空 payoff。";
+
+  // 章节级「本卷必须完成」清单：比在伏笔计划里标「本卷要埋」更好执行
+  const mustLines = fsPlan.flatMap((f) => {
+    const out: string[] = [];
+    if (fsInRange(f.plant_chapter)) out.push(`- 第 ${f.plant_chapter} 章：plant「${f.key}」`);
+    if (fsInRange(f.due_chapter)) out.push(`- 第 ${f.due_chapter} 章：payoff「${f.key}」`);
+    return out;
+  });
+  const mustText = mustLines.length
+    ? `【本卷必须完成 · 逐条落进 foreshadowOps，key 原样照抄】\n${mustLines.join("\n")}`
+    : "";
+
+  const prevContract =
+    volumeIdx > 1 ? (getContract<VolumeContract>(projectId, "volume", volumeIdx - 1, db)?.value ?? null) : null;
+  const prevEndText =
+    volumeIdx > 1
+      ? prevContract
+        ? renderVolumeContractEnd(prevContract, volumeIdx - 1)
+        : "【上一卷卷末状态】上一卷还没有卷末契约：本卷起点请与【全书设定契约】的初始值一致，并保证下一卷能接上。"
+      : "";
+
+  const bridgeText = renderVolumeBridge(projectId, volumeIdx, db);
 
   const volumeUser = (feedback: string) =>
     [
@@ -803,6 +943,14 @@ export async function generateVolumeOutline(
       bookText,
       "",
       bookContractText,
+      "",
+      foreshadowText,
+      "",
+      mustText,
+      "",
+      prevEndText,
+      "",
+      bridgeText,
       "",
       contract,
       "",
@@ -821,6 +969,14 @@ export async function generateVolumeOutline(
       .filter(Boolean)
       .join("\n");
 
+  // 重新生成时，把「现有卷纲与总纲的偏差」一并交给模型：
+  // 否则它从零开始写，上一版被打回的问题会原样再犯一次。
+  const aligned = validateVolumeAgainstBook(projectId, volumeIdx, db);
+  const priorIssues = formatPriorIssues(aligned.issues);
+  const priorFeedback = priorIssues.length
+    ? `\n【上一版卷纲与总纲的偏差 · 请逐条修掉，不要原样再来】\n${priorIssues.map((m) => `- ${m}`).join("\n")}`
+    : "";
+
   const bookContract = getContract<BookContract>(projectId, "book", 0, db)?.value ?? null;
   const bookContractText = bookContract
     ? renderBookContract(bookContract).replace("生成时必须遵守", "本卷必须对齐")
@@ -829,7 +985,10 @@ export async function generateVolumeOutline(
   let value: z.infer<typeof volumeOutlineSchema> | null = null;
   let lastErr = "";
   let lastContractErrors: string[] = [];
-  for (let attempt = 0; attempt < 3; attempt++) {
+  // 对齐问题（伏笔该埋没埋、支线漏写）多给一轮：它不影响契约合法性，但会影响后文可写性
+  const MAX_ATTEMPTS = 4;
+  let autoAddedOps = 0;
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     const r = await callJson({
       cfg,
       schema: volumeOutlineSchema,
@@ -840,11 +999,51 @@ export async function generateVolumeOutline(
       signal,
       system: volumeSystem,
       user: volumeUser(
-        lastErr ? `\n【上一版不合格原因 · 必须全部修掉】\n${lastErr}\n请重新输出完整 JSON。` : "",
+        [
+          priorFeedback,
+          lastErr ? `\n【上一版不合格原因 · 必须全部修掉】\n${lastErr}\n请重新输出完整 JSON。` : "",
+        ]
+          .filter(Boolean)
+          .join(""),
       ),
       onUsage: (u) => logUsage(db, projectId, `volume.outline.${volumeIdx}`, u),
     });
     value = r.value;
+
+    // 模型漏写的伏笔操作，直接补上（不靠再问一轮）：卷纲与伏笔计划必须始终对得上，
+    // 否则后面写正文时这些线索就断了。已写正文的章节不计（那部分伏笔已经落地）。
+    const required = requiredForeshadowOps(projectId, volumeIdx, db);
+    if (required.length) {
+      const ops = value.foreshadowOps ?? [];
+      const missing = required.filter(
+        (req) => !ops.some((o) => o.action === req.action && opMatchesKey(o.key, req.key)),
+      );
+      if (missing.length) {
+        value.foreshadowOps = [
+          ...ops,
+          ...missing.slice(0, Math.max(0, 40 - ops.length)).map((m) => ({ key: m.key, action: m.action })),
+        ];
+        autoAddedOps += missing.length;
+      }
+    }
+
+    // 这一版（还没落库）与总纲的对齐：伏笔该埋没埋、该收没收、支线/转折点漏写，
+    // 都当成重排理由回喂，而不是写完再报一句「没有 plant」。
+    const candAlign = validateVolumeCandidate(
+      projectId,
+      volumeIdx,
+      {
+        goal: value.goal,
+        coreConflict: value.coreConflict,
+        beats: value.beats,
+        climax: value.climax,
+        foreshadowOps: value.foreshadowOps ?? [],
+        cast: value.cast,
+        detail: value.detail,
+      },
+      db,
+    );
+    const planIssues = candAlign.issues.map((i) => i.message);
 
     const vIssues = validateVolumeOutline(value, {
       idx: vol.idx,
@@ -855,13 +1054,13 @@ export async function generateVolumeOutline(
     const cErrors = value.detail.resourcePlan
       ? validateVolumeContract(value.detail.resourcePlan, { idx: vol.idx, fromChapter: vol.from_chapter, toChapter: vol.to_chapter }, bookContract)
       : ["卷纲缺少 detail.resourcePlan（设定契约）"];
-    if (vErrors.length === 0 && cErrors.length === 0) {
+    if (vErrors.length === 0 && cErrors.length === 0 && planIssues.length === 0) {
       lastErr = "";
       break;
     }
-    lastErr = [...vErrors, ...cErrors].slice(0, 8).join("；");
+    lastErr = [...vErrors, ...cErrors, ...planIssues].slice(0, 8).join("；");
     lastContractErrors = cErrors;
-    if (attempt === 2) {
+    if (attempt === MAX_ATTEMPTS - 1) {
       // 只有契约语义不通过（收支不平、阶位倒退）时不再整卷判死：
       // 卷纲正文仍可用，契约标 error 让作者在大纲页回改，避免卡住整本书。
       if (vErrors.length === 0) break;
@@ -914,9 +1113,7 @@ export async function generateVolumeOutline(
     ).run(projectId, volumeIdx, JSON.stringify(value.detail), t, t);
 
     if (value.detail.resourcePlan) {
-      if (value.detail.resourcePlan) {
       persistContract(projectId, "volume", volumeIdx, value.detail.resourcePlan, lastContractErrors, db);
-    }
     }
 
     // 同步回旧字段，保证章纲/导出等已有消费方不用等改版
@@ -948,9 +1145,19 @@ export async function generateVolumeOutline(
   recordWatchHashes(projectId, "volume", db);
 
   const state = getOutline(projectId, db);
+  if (autoAddedOps > 0) {
+    issues.push({
+      level: "warn",
+      volumeIdx,
+      message: `模型漏写了 ${autoAddedOps} 条伏笔操作，已按伏笔计划自动补上（plant/payoff 都在本卷范围内）`,
+    });
+  }
+
   return {
     state,
     detail: state.volumeOutlines.find((v) => v.volumeIdx === volumeIdx) ?? null,
     issues,
+    priorIssues,
+    autoAddedOps,
   };
 }

@@ -27,6 +27,14 @@ export function handleError(err: unknown): NextResponse<ApiError> {
       hint: e.hint,
     });
   }
+  if ((err as { name?: string })?.name === "KbError") {
+    const code = (err as { code?: string }).code ?? "KB_ERROR";
+    return fail(code, (err as Error).message, 400);
+  }
+  if ((err as { name?: string })?.name === "CraftError") {
+    const code = (err as { code?: string }).code ?? "CRAFT_ERROR";
+    return fail(code, (err as Error).message, code === "CRAFT_DUPLICATE" ? 409 : 400);
+  }
   const msg = (err as Error)?.message ?? String(err);
   if (/GATE_BLOCKED/.test(msg)) return fail("GATE_BLOCKED", msg, 409);
   if (/还缺：/.test(msg)) return fail("BRIEF_INCOMPLETE", msg, 422);

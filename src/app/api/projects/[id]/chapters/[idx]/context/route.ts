@@ -16,7 +16,7 @@ export async function GET(_req: Request, ctx: Ctx) {
     const chapterIdx = Number(idx);
     if (!Number.isInteger(chapterIdx) || chapterIdx < 1) return fail("INVALID", "章节号不合法", 422);
 
-    const built = buildChapterContext(id, chapterIdx);
+    const built = await buildChapterContext(id, chapterIdx);
     return ok({
       segments: built.segments,
       estTokens: built.estTokens,

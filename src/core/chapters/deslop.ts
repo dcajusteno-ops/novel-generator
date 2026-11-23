@@ -4,6 +4,7 @@ import { now, ulid } from "../util/id.ts";
 import { requireLlm } from "../config/store.ts";
 import { chat } from "../llm/client.ts";
 import { renderStageSkills } from "../skills/loader.ts";
+import { renderCraftForProject } from "../craft/retrieval.ts";
 import { computeMetrics, type Metrics } from "../quality/metrics.ts";
 import { evaluateGates, judge } from "../quality/gates.ts";
 import { buildGateContext } from "../quality/context.ts";
@@ -67,6 +68,36 @@ function diagnose(m: Metrics): string {
 }
 
 /**
+ * 润色用的系统提示：技能小节 + 写作知识库（导出便于测试「知识库是否真的拼进了提示」）。
+ * 只做字符串拼接，不碰模型。
+ */
+export function deslopSystemPrompt(skills: string, craft = ""): string {
+  return [
+  "你是这部小说的润色编辑。你的任务是把 AI 味洗掉，但**不能改变任何情节、信息与人物设定**。",
+    "",
+    "【必须保留】",
+    "1. 所有事件、因果、对话内容、专有名词一字不改。",
+    "2. 人物口癖与说话方式（那是辨识度，不是 AI 味）。",
+    "3. 用户手写的句子，除非明显是 AI 腔，默认原样保留。",
+    "4. 章末最后一句的悬念必须还在。",
+    "5. 对话占比按用户消息里的指令处理：已在 30%–55% 内就禁止新增对话；偏低才补，且不要超过 55%。",
+    "6. 段落数只能小幅变化（±10%）；不得靠删叙述段、合并段来改变对话占比。",
+    "7. 改写后字数必须落在用户消息给出的区间内；只能删词句，不能删情节段落。",
+    "",
+    "【改写流程 · 四遍】",
+    "1. 删副词：缓缓/淡淡/微微/仿佛/一丝/不禁 这类，先删，再看要不要补动作。",
+    "2. 拆长句：超过 40 字的句子拆成两句。",
+    "3. 删解释：把「因为…所以…」「这意味着」改成动作或对话。",
+    "4. 加具体：每 500 字补一个只有这个世界才有的具体细节（物件、声音、气味、习惯动作）。",
+    "",
+    "【输出】只输出改写后的正文，不要任何说明、不要标题。",
+    "",
+    skills,
+    ...(craft ? ["", craft] : []),
+  ].join("\n");
+}
+
+/**
  * 去 AI 味：按技能里的四遍流程改写（删副词 → 拆长句 → 删解释 → 加具体）。
  * 最多两轮；改完必须复跑指标，三项同时改善才落库。
  */
@@ -105,6 +136,18 @@ export async function deslopChapter(
   }
 
   const skills = renderStageSkills("chapter.deslop");
+  const goal =
+    (db.prepare(`SELECT goal FROM outline_chapter WHERE project_id = ? AND chapter_idx = ?`).get(projectId, chapterIdx) as
+      | { goal: string }
+      | undefined)?.goal ?? "";
+  // 写作知识库：把「去 AI 味」相关的方法论一起给润色模型（预算 600 字）
+  const craft = await renderCraftForProject(
+    projectId,
+    "chapter.deslop",
+    [goal, "去 AI 味 口语 具体 细节 删解释"].filter(Boolean).join(" "),
+    db,
+    600,
+  );
   let current = ch.content;
   let attempts = 0;
   let lastReason = "";
@@ -126,28 +169,7 @@ export async function deslopChapter(
       messages: [
         {
           role: "system",
-          content: [
-            "你是这部小说的润色编辑。你的任务是把 AI 味洗掉，但**不能改变任何情节、信息与人物设定**。",
-            "",
-            "【必须保留】",
-            "1. 所有事件、因果、对话内容、专有名词一字不改。",
-            "2. 人物口癖与说话方式（那是辨识度，不是 AI 味）。",
-            "3. 用户手写的句子，除非明显是 AI 腔，默认原样保留。",
-            "4. 章末最后一句的悬念必须还在。",
-            "5. 对话占比按用户消息里的指令处理：已在 30%–55% 内就禁止新增对话；偏低才补，且不要超过 55%。",
-            "6. 段落数只能小幅变化（±10%）；不得靠删叙述段、合并段来改变对话占比。",
-            "7. 改写后字数必须落在用户消息给出的区间内；只能删词句，不能删情节段落。",
-            "",
-            "【改写流程 · 四遍】",
-            "1. 删副词：缓缓/淡淡/微微/仿佛/一丝/不禁 这类，先删，再看要不要补动作。",
-            "2. 拆长句：超过 40 字的句子拆成两句。",
-            "3. 删解释：把「因为…所以…」「这意味着」改成动作或对话。",
-            "4. 加具体：每 500 字补一个只有这个世界才有的具体细节（物件、声音、气味、习惯动作）。",
-            "",
-            "【输出】只输出改写后的正文，不要任何说明、不要标题。",
-            "",
-            skills,
-          ].join("\n"),
+          content: deslopSystemPrompt(skills, craft),
         },
         {
           role: "user",

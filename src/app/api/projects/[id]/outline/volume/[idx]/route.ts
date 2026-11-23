@@ -1,3 +1,4 @@
+import { validateVolumeAgainstBook } from "@/core/outline/align";
 import { generateVolumeOutline, getOutline } from "@/core/outline/generate";
 import { getProject } from "@/core/db/repos/project";
 import { fail, handleError, ok } from "@/server/http";
@@ -23,6 +24,7 @@ export async function GET(_req: Request, ctx: Ctx) {
       book: state.book,
       volume,
       detail: state.volumeOutlines.find((v) => v.volumeIdx === volumeIdx) ?? null,
+      alignment: validateVolumeAgainstBook(id, volumeIdx),
       volumes: state.volumes,
       legacy: state.legacy,
       project: { title: project.title, targetChapters: project.target_chapters },
@@ -40,7 +42,7 @@ export async function POST(_req: Request, ctx: Ctx) {
     const volumeIdx = Number(idx);
     if (!Number.isInteger(volumeIdx) || volumeIdx < 1) return fail("INVALID", "卷号不合法", 422);
     const result = await generateVolumeOutline(id, volumeIdx);
-    return ok(result);
+    return ok({ ...result, alignment: validateVolumeAgainstBook(id, volumeIdx) });
   } catch (e) {
     return handleError(e);
   }

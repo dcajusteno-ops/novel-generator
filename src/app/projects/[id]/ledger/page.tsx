@@ -1,4 +1,5 @@
 "use client";
+import { dialogAlert, dialogConfirm, dialogPrompt } from "@/components/ui/AppDialog.tsx";
 
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -292,7 +293,7 @@ export default function LedgerPage() {
   }
 
   async function rebuildStatesNow() {
-    const ok = window.confirm(
+    const ok = await dialogConfirm(
       "重建全书状态卡？\n\n每章调用一次小模型（120 章约 30–60 分钟），只读正文、不改剧情；已是最新的章会自动跳过，可随时停止。",
     );
     if (!ok) return;
@@ -346,7 +347,7 @@ export default function LedgerPage() {
 
   async function apply() {
     if (!data || !data.additive || data.stats.mismatches === 0) return;
-    const ok = window.confirm(
+    const ok = await dialogConfirm(
       `按台账替换 ${data.stats.mismatches} 处「${metric}」数字？\n\n请先确认表格里的收支事件已经覆盖所有实际收入/支出；漏抽收支时，修正会把余额改错。\n\n会保存为新的章节版本，不改剧情。`,
     );
     if (!ok) return;
@@ -414,7 +415,7 @@ export default function LedgerPage() {
   async function runChain(applyIt: boolean) {
     if (!chainable) return;
     if (applyIt) {
-      const ok = window.confirm(
+      const ok = await dialogConfirm(
         `按第 ${chainAnchor || chain?.defaultAnchor} 章为准对齐「${metric}」余额链？\n\n只改余额数字，不改剧情；每章会保存一个可回滚的修订版本。\n链在缺章处会断开、不跨缺口对齐，请在方案预览里确认后再应用。`,
       );
       if (!ok) return;

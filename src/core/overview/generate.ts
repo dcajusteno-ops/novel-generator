@@ -18,6 +18,7 @@ import {
   type BlockKey,
 } from "./schemas.ts";
 import { buildRepairPrompt, buildSystemPrompt, buildUserPrompt } from "./prompts.ts";
+import { renderCraftForProject } from "../craft/retrieval.ts";
 
 export interface BlockState {
   key: BlockKey;
@@ -231,6 +232,12 @@ export async function generateOverview(
   const state0 = getOverview(projectId, db);
   const existing = new Map(state0.blocks.filter((b) => b.content).map((b) => [b.key, b.content]));
 
+  // 写作知识库：立项阶段只取与本题材/卖点最相关的几条方法论，避免把 55 节技能全塞进来
+  const craftFocus = [brief.genre, brief.subGenre, brief.tone, ...brief.mustHave.slice(0, 3), brief.freeText.slice(0, 120)]
+    .filter(Boolean)
+    .join(" ");
+  const craftText = await renderCraftForProject(projectId, "brief", craftFocus, db, 700);
+
   const targets = opts.keys?.length
     ? [{ id: "single", label: "单块重生成", keys: opts.keys }]
     : (opts.batches?.length
@@ -258,7 +265,7 @@ export async function generateOverview(
 
     for (let attempt = 0; attempt < 2 && pending.length > 0; attempt++) {
       const messages: ChatMessage[] = [
-        { role: "system", content: buildSystemPrompt(brief, recipe, pending) },
+        { role: "system", content: buildSystemPrompt(brief, recipe, pending, craftText) },
         { role: "user", content: buildUserPrompt(pending, accepted) },
       ];
       try {

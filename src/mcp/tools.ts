@@ -17,6 +17,9 @@ import { generateChapterOutlines } from "../core/outline/chapters.ts";
 import { generateOverview } from "../core/overview/generate.ts";
 import { commitOverview } from "../core/overview/commit.ts";
 import { runExport, type ExportFormat } from "../core/export/index.ts";
+import { createEntry, findEntryByTerm, searchKnowledge, updateEntry } from "../core/knowledge/knowledge.ts";
+import { createCraftDoc, searchCraftDocs } from "../core/craft/store.ts";
+import { renderCraftBlock } from "../core/craft/retrieval.ts";
 import { now, ulid } from "../core/util/id.ts";
 
 export const VERSION = "0.5.0";
@@ -449,6 +452,157 @@ export const TOOLS: ToolDef[] = [
         return ok({ ok: true, ...r });
       } catch (e) {
         return err("EXPORT_FAILED", (e as Error).message);
+      }
+    },
+  },
+  {
+    name: "novel_kb_search",
+    title: "查本书知识库",
+    description: "按关键词搜这本书的词条（人物/地点/势力/物品/力量体系/术语/事件/规则），返回摘要与引用章节。",
+    input: {
+      projectId: z.string(),
+      query: z.string(),
+      kind: z.enum(["character", "location", "faction", "item", "power", "term", "event", "rule", "other"]).optional(),
+      limit: z.number().int().min(1).max(50).default(10),
+    },
+    handler: async (a) => {
+      try {
+        const db = ensureMigrated();
+        const rows = searchKnowledge(String(a.projectId), String(a.query), db, Number(a.limit ?? 10));
+        const kind = a.kind ? String(a.kind) : "";
+        const entries = (kind ? rows.filter((e) => e.kind === kind) : rows).map((e) => ({
+          id: e.id,
+          kind: e.kind,
+          name: e.name,
+          aliases: e.aliases,
+          status: e.status,
+          importance: e.importance,
+          summary: e.summary,
+          firstChapter: e.firstChapter,
+        }));
+        return ok({ ok: true, count: entries.length, entries });
+      } catch (e) {
+        return err("KB_SEARCH_FAILED", (e as Error).message);
+      }
+    },
+  },
+  {
+    name: "novel_kb_upsert",
+    title: "写本书词条",
+    description: "新建或更新一个词条：同名（或同别名）已存在则更新，不会造重复。写正文前把人物/设定先落库。",
+    input: {
+      projectId: z.string(),
+      kind: z.enum(["character", "location", "faction", "item", "power", "term", "event", "rule", "other"]),
+      name: z.string(),
+      aliases: z.array(z.string()).optional(),
+      summary: z.string().optional(),
+      detail: z.string().optional(),
+      tags: z.array(z.string()).optional(),
+      status: z.enum(["canon", "draft", "archived"]).optional(),
+      importance: z.number().int().min(1).max(5).optional(),
+    },
+    handler: async (a) => {
+      try {
+        const db = ensureMigrated();
+        const projectId = String(a.projectId);
+        const name = String(a.name).trim();
+        const input = {
+          kind: String(a.kind) as Parameters<typeof createEntry>[1]["kind"],
+          name,
+          aliases: Array.isArray(a.aliases) ? (a.aliases as string[]) : undefined,
+          summary: typeof a.summary === "string" ? a.summary : undefined,
+          detail: typeof a.detail === "string" ? a.detail : undefined,
+          tags: Array.isArray(a.tags) ? (a.tags as string[]) : undefined,
+          status: a.status ? (String(a.status) as "canon" | "draft" | "archived") : undefined,
+          importance: a.importance === undefined ? undefined : Number(a.importance),
+        };
+        const hit = findEntryByTerm(projectId, name, db)[0];
+        if (hit) {
+          const r = updateEntry(projectId, hit.id, input, db);
+          return ok({ ok: true, action: "updated", entry: r.entry, warnings: r.warnings });
+        }
+        const r = createEntry(projectId, input, db);
+        return ok({ ok: true, action: "created", entry: r.entry, warnings: r.warnings });
+      } catch (e) {
+        return err("KB_UPSERT_FAILED", (e as Error).message);
+      }
+    },
+  },
+  {
+    name: "novel_craft_search",
+    title: "查写作知识库",
+    description: "跨书通用的写作知识库检索：方法论、拆书案例、素材、设定资产、题材模板。可按阶段/频道/题材过滤，返回命中的条目与可直接注入 prompt 的参考段。",
+    input: {
+      query: z.string(),
+      stage: z.string().optional(),
+      channel: z.enum(["", "男频", "女频"]).optional(),
+      genre: z.string().optional(),
+      limit: z.number().int().min(1).max(20).default(5),
+    },
+    handler: async (a) => {
+      try {
+        const db = ensureMigrated();
+        const hits = searchCraftDocs(db, String(a.query), Number(a.limit ?? 5) * 3);
+        const channel = a.channel === undefined ? "" : String(a.channel);
+        const genre = a.genre ? String(a.genre) : "";
+        const docs = hits.slice(0, Number(a.limit ?? 5)).map((h) => ({
+          id: h.id,
+          kind: h.kind,
+          title: h.title,
+          stage: h.stage,
+          summary: h.summary,
+          score: h.score,
+        }));
+        const block = a.stage
+          ? await renderCraftBlock(db, {
+              stage: String(a.stage),
+              channel,
+              genre,
+              focus: String(a.query),
+              maxChars: 700,
+              limit: Number(a.limit ?? 5),
+              touch: false,
+            })
+          : "";
+        return ok({ ok: true, count: docs.length, docs, block });
+      } catch (e) {
+        return err("CRAFT_SEARCH_FAILED", (e as Error).message);
+      }
+    },
+  },
+  {
+    name: "novel_craft_add",
+    title: "写写作知识库",
+    description: "往全局写作知识库写一条：方法论/拆书案例/素材片段/设定资产/题材模板。标题+类型相同会合并更新。",
+    input: {
+      kind: z.enum(["methodology", "case", "fragment", "asset", "template"]).default("methodology"),
+      title: z.string(),
+      summary: z.string().optional(),
+      body: z.string().optional(),
+      stage: z.string().optional(),
+      channel: z.enum(["", "男频", "女频"]).optional(),
+      genre: z.string().optional(),
+      tags: z.array(z.string()).optional(),
+      importance: z.number().int().min(1).max(5).optional(),
+    },
+    handler: async (a) => {
+      try {
+        const db = ensureMigrated();
+        const r = createCraftDoc(db, {
+          kind: String(a.kind) as Parameters<typeof createCraftDoc>[1]["kind"],
+          title: String(a.title),
+          summary: typeof a.summary === "string" ? a.summary : "",
+          body: typeof a.body === "string" ? a.body : "",
+          stage: a.stage ? String(a.stage) : "any",
+          channel: a.channel === undefined ? "" : String(a.channel),
+          genre: a.genre ? String(a.genre) : "",
+          tags: Array.isArray(a.tags) ? (a.tags as string[]) : [],
+          importance: a.importance === undefined ? 3 : Number(a.importance),
+          source: "manual",
+        });
+        return ok({ ok: true, doc: r.doc, warning: r.warning });
+      } catch (e) {
+        return err("CRAFT_ADD_FAILED", (e as Error).message);
       }
     },
   },

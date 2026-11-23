@@ -1,3 +1,4 @@
+import { alignmentForProject } from "@/core/outline/align";
 import { generateOutline, getOutline } from "@/core/outline/generate";
 import { getProject } from "@/core/db/repos/project";
 import { fail, handleError, ok } from "@/server/http";
@@ -13,7 +14,11 @@ export async function GET(_req: Request, ctx: Ctx) {
     const { id } = await ctx.params;
     const project = getProject(id);
     if (!project) return fail("NOT_FOUND", "项目不存在", 404);
-    return ok({ outline: getOutline(id), project: { title: project.title, targetChapters: project.target_chapters } });
+    return ok({
+      outline: getOutline(id),
+      alignment: alignmentForProject(id),
+      project: { title: project.title, targetChapters: project.target_chapters },
+    });
   } catch (e) {
     return handleError(e);
   }

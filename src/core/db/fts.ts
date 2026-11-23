@@ -53,7 +53,15 @@ export function toMatchQuery(input: string): string {
   return parts.map((p) => `"${p.replace(/"/g, '""')}"`).join(" AND ");
 }
 
-export type DocKind = "setting" | "character" | "chapter" | "summary" | "outline" | "canon" | "note";
+export type DocKind =
+  | "setting"
+  | "character"
+  | "chapter"
+  | "summary"
+  | "outline"
+  | "canon"
+  | "note"
+  | "knowledge";
 
 export function indexDoc(
   db: Db,

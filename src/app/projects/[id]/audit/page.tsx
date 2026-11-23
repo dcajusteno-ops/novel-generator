@@ -1,4 +1,5 @@
 "use client";
+import { dialogAlert, dialogConfirm, dialogPrompt } from "@/components/ui/AppDialog.tsx";
 
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -428,14 +429,16 @@ export default function AuditPage() {
             <div className="flex items-center gap-2">
               <button
                 className="btn-primary text-2xs"
-                onClick={() => {
-                  if (
-                    !window.confirm(
-                      "全书自动修复会：重建状态卡 → 重新检测 → 逐批让模型定位并修复矛盾（每条修完立即复检，失败自动回滚）→ 修复后终检。\n\n" +
-                        "耗时通常 30–90 分钟（视问题数量），全程可停止；期间不要同时生成章节。开始？",
-                    )
-                  )
-                    return;
+                onClick={async () => {
+                  const go = await dialogConfirm({
+                    title: "全书自动修复",
+                    message:
+                      "会依次：重建状态卡 → 重新检测 → 逐批让模型定位并修复矛盾（每条修完立即复检，失败自动回滚）→ 修复后终检。\n\n" +
+                      "耗时通常 30–90 分钟（视问题数量），全程可停止；期间不要同时生成章节。",
+                    confirmText: "开始修复",
+                    danger: true,
+                  });
+                  if (!go) return;
                   void startRepair();
                 }}
                 disabled={loading}
@@ -466,13 +469,13 @@ export default function AuditPage() {
               {fixableCount > 0 && (
                 <button
                   className="btn-ghost text-2xs"
-                  onClick={() => {
-                    if (
-                      !window.confirm(
-                        `将逐条定点修复 ${fixableCount} 条问题。每条约 2 次模型调用，数值/物品类通常 1–2 分钟一条，可随时停止。继续？`,
-                      )
-                    )
-                      return;
+                  onClick={async () => {
+                    const go = await dialogConfirm({
+                      title: "逐条定点修复",
+                      message: `将逐条修复 ${fixableCount} 条问题。每条约 2 次模型调用，数值/物品类通常 1–2 分钟一条，可随时停止。`,
+                      confirmText: "开始修复",
+                    });
+                    if (!go) return;
                     void startFix();
                   }}
                   disabled={loading}
@@ -632,13 +635,15 @@ export default function AuditPage() {
                           needsRewrite(issue) ? (
                             <button
                               className={`rounded border bg-transparent px-1.5 py-0.5 text-2xs hover:bg-current/10 ${meta.btn}`}
-                              onClick={() => {
-                                if (
-                                  !window.confirm(
-                                    "跨章结构问题最小补丁修不干净，将整章重写较晚的一章并复检。可能膨胀字数、耗时 5–10 分钟，继续？",
-                                  )
-                                )
-                                  return;
+                              onClick={async () => {
+                                const go = await dialogConfirm({
+                                  title: "整章重写",
+                                  message:
+                                    "跨章结构问题用最小补丁修不干净，将整章重写较晚的一章并复检。可能膨胀字数、耗时 5–10 分钟。",
+                                  confirmText: "整章重写",
+                                  danger: true,
+                                });
+                                if (!go) return;
                                 void startFix([i], true);
                               }}
                               disabled={running}
@@ -664,7 +669,7 @@ export default function AuditPage() {
                             className="rounded border border-line bg-transparent px-1.5 py-0.5 text-2xs text-muted hover:text-ink"
                             onClick={async () => {
                               const fp = fpOf(issue);
-                              if (!window.confirm("标记为已人工处理？之后检测和修复队列都不再显示这一条。")) return;
+                              if (!(await dialogConfirm("标记为已人工处理？之后检测和修复队列都不再显示这一条。"))) return;
                               await fetch(`/api/projects/${id}/audit/ignore`, {
                                 method: "POST",
                                 headers: { "content-type": "application/json" },
@@ -689,24 +694,26 @@ export default function AuditPage() {
                                 let keyName: string;
                                 let value: unknown;
                                 if (info.kind === "item") {
-                                  const raw = window.prompt(
-                                    `以第 ${info.chapter} 章为准，「${info.key}」的状态是？（held 持有 / lost 已失去 / used 已用掉 / destroyed 已毁）`,
-                                    "held",
-                                  );
+                                  const raw = await dialogPrompt({
+                                    title: "锁定物品状态",
+                                    message: `以第 ${info.chapter} 章为准，「${info.key}」的状态是？（held 持有 / lost 已失去 / used 已用掉 / destroyed 已毁）`,
+                                    defaultValue: "held",
+                                  });
                                   if (raw == null) return;
                                   const t = raw.trim();
                                   if (!["held", "lost", "used", "destroyed"].includes(t)) {
-                                    window.alert("状态只能是 held / lost / used / destroyed");
+                                    dialogAlert("状态只能是 held / lost / used / destroyed");
                                     return;
                                   }
                                   kind = "item";
                                   keyName = info.key;
                                   value = t;
                                 } else {
-                                  const raw = window.prompt(
-                                    `以第 ${info.chapter} 章为准，把「${info.metric}」锁定为多少？（倒计时用 mm:ss）`,
-                                    info.pre,
-                                  );
+                                  const raw = await dialogPrompt({
+                                    title: "锁定数值",
+                                    message: `以第 ${info.chapter} 章为准，把「${info.metric}」锁定为多少？（倒计时用 mm:ss）`,
+                                    defaultValue: String(info.pre),
+                                  });
                                   if (raw == null) return;
                                   const t = raw.trim();
                                   let num: number;
@@ -717,7 +724,7 @@ export default function AuditPage() {
                                     num = Number(t.replace(/[,，\s]/g, ""));
                                   }
                                   if (!Number.isFinite(num)) {
-                                    window.alert("数值不合法");
+                                    dialogAlert("数值不合法");
                                     return;
                                   }
                                   kind = info.kind;
@@ -742,7 +749,7 @@ export default function AuditPage() {
                                   error?: { message?: string };
                                 };
                                 if (!res.ok || !json.ok) {
-                                  window.alert(json.error?.message ?? "锁定失败");
+                                  dialogAlert(json.error?.message ?? "锁定失败");
                                   return;
                                 }
                                 if (issue.id) setAdjudicated((v) => (v.includes(issue.id!) ? v : [...v, issue.id!]));

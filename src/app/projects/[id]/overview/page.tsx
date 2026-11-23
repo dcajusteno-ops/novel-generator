@@ -1,4 +1,5 @@
 "use client";
+import { dialogAlert, dialogConfirm, dialogPrompt } from "@/components/ui/AppDialog.tsx";
 
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
@@ -341,7 +342,7 @@ export default function OverviewPage() {
       if (!json.ok) throw new Error(json.error?.message ?? "提交失败");
       const warnings = json.data?.result.warnings ?? [];
       if (warnings.length > 0) {
-        window.alert(
+        dialogAlert(
           `提交成功，但有跨块一致性提示：\n${warnings.join("\n")}\n\n已写入设定提示，建议回到对应块补一句后再继续。`,
         );
       }

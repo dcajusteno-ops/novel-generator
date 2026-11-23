@@ -1,4 +1,5 @@
 "use client";
+import { dialogAlert, dialogConfirm, dialogPrompt } from "@/components/ui/AppDialog.tsx";
 
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -459,7 +460,7 @@ export default function ChapterEditor() {
       setError("先保存当前修改，再压缩");
       return;
     }
-    if (!window.confirm("让模型整章压缩到字数预算：不删情节、不动数字和专名，结尾必须收住。失败会保留原文。继续？")) return;
+    if (!(await dialogConfirm("让模型整章压缩到字数预算：不删情节、不动数字和专名，结尾必须收住。失败会保留原文。继续？"))) return;
     setTrimming(true);
     setError(null);
     setNotice(null);

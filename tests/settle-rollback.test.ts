@@ -23,7 +23,9 @@ db.prepare(
 ).run(P, t, t);
 
 const PAD = "风雪扑面，他继续赶路，脚下的石阶一节节向后退去。".repeat(20);
-const base = "他打开面板，当前总积分：1200。" + PAD;
+// 正文里故意不写「积分：1200」这种可被数值直改命中的句子（写成汉字读法），
+// 这样本用例才会走到「模型补丁对不平 → 回滚」的路径；数值直改的正向覆盖在 tests/settleSweep.test.ts。
+const base = "他把面板按灭，账上还剩一千二。" + PAD;
 for (const idx of [1, 2]) {
   db.prepare(
     `INSERT INTO chapter (id, project_id, chapter_idx, title, content, word_count, status, current_version, created_at, updated_at)

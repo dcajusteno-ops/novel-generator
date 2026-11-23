@@ -57,3 +57,67 @@ test.after(() => {
     /* ignore */
   }
 });
+
+test("倒计时按名字比对：不同倒计时不互相比较，同名增加才要求重置说明", async () => {
+  const { validateChapterContracts } = await import("../src/core/outline/contract.ts");
+  const base = {
+    book: null,
+    volume: null,
+    volumeRange: { fromChapter: 1, toChapter: 30 },
+  } as never;
+  const prev = {
+    numbersAfter: [],
+    itemsAfter: [],
+    rankAfter: null,
+    timeLeftAfter: [{ what: "联盟第二名快穿者介入倒计时", at: "24:00" }],
+    taskProgress: [],
+    chapterIdx: 3,
+    goal: "",
+    scenes: [],
+    conflict: "",
+    infoGain: "",
+    mustHit: [],
+  } as never;
+  // 第 7 章换成「隐藏任务」倒计时 72 小时：不是同一个计时器，不该报
+  const other = validateChapterContracts(
+    [
+      {
+        numbersAfter: [],
+        itemsAfter: [],
+        rankAfter: null,
+        timeLeftAfter: [{ what: "隐藏任务倒计时", at: "72:00" }],
+        taskProgress: [],
+        chapterIdx: 7,
+        goal: "林晚接到隐藏任务",
+        scenes: [],
+        conflict: "",
+        infoGain: "",
+        mustHit: [],
+      } as never,
+    ],
+    { ...(base as object), prev } as never,
+  );
+  assert.deepEqual(other, []);
+
+  // 同一个倒计时从 24:00 涨到 72:00，且正文没写重置 → 报错
+  const same = validateChapterContracts(
+    [
+      {
+        numbersAfter: [],
+        itemsAfter: [],
+        rankAfter: null,
+        timeLeftAfter: [{ what: "联盟第二名快穿者介入倒计时", at: "72:00" }],
+        taskProgress: [],
+        chapterIdx: 4,
+        goal: "林晚继续查档案",
+        scenes: [],
+        conflict: "",
+        infoGain: "",
+        mustHit: [],
+      } as never,
+    ],
+    { ...(base as object), prev } as never,
+  );
+  assert.equal(same.length, 1);
+  assert.match(same[0], /倒计时「联盟第二名快穿者介入倒计时」从 24:00 增加到 72:00/);
+});

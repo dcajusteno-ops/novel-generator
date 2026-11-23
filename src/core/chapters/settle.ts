@@ -5,6 +5,7 @@ import { verifyContinuity } from "../continuity/verify.ts";
 import { extractChapterState, renderStateBlock } from "../state/state.ts";
 import { fixIssueBySentence } from "../audit/sentenceFix.ts";
 import { applyArithmeticRepair } from "../continuity/settleArithmetic.ts";
+import { applyPatches, type PatchProposal } from "../audit/patch.ts";
 import { restoreChapters } from "../audit/patch.ts";
 import type { AuditIssue } from "../audit/audit.ts";
 
@@ -201,6 +202,65 @@ function markUnresolved(db: Db, projectId: string, chapterIdx: number): void {
  * 写后结算：抽状态 → 对契约/规则 → 有偏差就一次定点补写 → 复抽确认。
  * 补不平会回滚补丁并保留 needs_review，绝不带着未验证的修改往下走。
  */
+
+/**
+ * 数值直改：drift 里写着「积分：章纲写 500，正文为 -100」时，把本章所有显示这个错值的句子
+ * 一次性改对，不再交给模型逐句挑。
+ *
+ * 为什么需要它：模型补丁每轮只改一处，同一章里出现两次「当前积分：-100」时，
+ * 改完一处复抽仍读到另一处，于是每次都判「没对平」→ 回滚 → 永远卡在待处理。
+ * 这里只动「指标名 + 冒号 + 数字」这种余额显示句，收支句、剧情句一概不碰。
+ */
+export function directNumberSweep(
+  projectId: string,
+  chapterIdx: number,
+  drifts: SettleDrift[],
+  db: Db,
+): { applied: number; changed: boolean } {
+  const DRIFT_RE = /^(.+?)：章纲写 (-?[\d.]+)%?，正文为 (-?[\d.]+)%?$/;
+  // 同一章里「收支句写 91、余额句写 87」这种内部矛盾，也用同一套直改收掉。
+  const ARITH_RE = /^数值算术：(.+?)：第 \d+ 章的收支写 (-?[\d.]+)，但同一章另有余额句写 (-?[\d.]+)/;
+  const rows = drifts
+    .map((d) => DRIFT_RE.exec(d.message) ?? ARITH_RE.exec(d.message))
+    .filter((m): m is RegExpExecArray => !!m)
+    .map((m) => ({ metric: m[1]!.trim(), want: m[2]!, got: m[3]! }));
+  if (!rows.length) return { applied: 0, changed: false };
+
+  const row = db
+    .prepare(`SELECT content FROM chapter WHERE project_id = ? AND chapter_idx = ?`)
+    .get(projectId, chapterIdx) as unknown as { content: string } | undefined;
+  if (!row?.content) return { applied: 0, changed: false };
+
+  const lines = row.content.split("\n");
+  const patches: PatchProposal[] = [];
+  for (const target of rows) {
+    const valueRe = new RegExp(`(${escapeRe(target.metric)}[^0-9\-\n]{0,10}?)(-?${escapeRe(target.got)})(?![0-9])`);
+    for (const line of lines) {
+      if (!valueRe.test(line)) continue;
+      if (row.content.split(line).length - 1 !== 1) continue; // 整行不唯一就不猜位置
+      const next = line.replace(valueRe, (_all, head: string) => `${head}${target.want}`);
+      if (next === line) continue;
+      patches.push({
+        chapter: chapterIdx,
+        find: line,
+        replace: next,
+        reason: `${target.metric} 按章纲对齐为 ${target.want}`,
+      });
+    }
+  }
+  if (!patches.length) return { applied: 0, changed: false };
+  try {
+    const res = applyPatches(projectId, patches.slice(0, 8), db, { note: `结算：${rows.map((r) => r.metric).join("/")} 数值直改` });
+    return { applied: res.applied.length, changed: res.applied.length > 0 };
+  } catch {
+    return { applied: 0, changed: false };
+  }
+}
+
+function escapeRe(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 export async function settleChapter(
   projectId: string,
   chapterIdx: number,
@@ -255,6 +315,32 @@ export async function settleChapter(
       }
     } catch {
       // 复抽失败就保留算术修复，继续走模型补写
+    }
+  }
+
+  // 数值直改：把「指标：错值」这类余额句一次性改成章纲值，不劳模型逐句挑
+  if (remaining.length) {
+    const sweep = directNumberSweep(projectId, chapterIdx, remaining, db);
+    if (sweep.applied > 0) {
+      try {
+        const sweptState = await extractChapterState(projectId, chapterIdx, db, { signal: ctx.signal, force: true });
+        if (sweptState) {
+          remaining = collectSettleDrift(projectId, chapterIdx, db);
+          if (!remaining.length) {
+            markSettled(db, projectId, chapterIdx);
+            ctx.onProgress?.(`第 ${chapterIdx} 章数值直改：${sweep.applied} 处`);
+            return finish({
+              ...base,
+              after: [],
+              status: "settled",
+              changed: true,
+              note: `数值直改 ${sweep.applied} 处（按章纲契约值，未动剧情句）`,
+            });
+          }
+        }
+      } catch {
+        // 复抽失败就保留直改结果，继续走模型补写
+      }
     }
   }
 

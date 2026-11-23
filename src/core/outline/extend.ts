@@ -6,6 +6,7 @@ import { now, ulid } from "../util/id.ts";
 import { requireLlm } from "../config/store.ts";
 import { callJson } from "../llm/callJson.ts";
 import { getProject } from "../db/repos/project.ts";
+import { MAX_CHAPTERS, MAX_PLAN_VOLUMES, MAX_VOLUMES } from "./generate.ts";
 
 const planSchema = z.object({
   volumes: z
@@ -16,7 +17,7 @@ const planSchema = z.object({
       }),
     )
     .min(1)
-    .max(6),
+    .max(MAX_VOLUMES),
 });
 
 export interface ExtendResult {
@@ -38,7 +39,11 @@ export async function extendChapters(
   const project = getProject(projectId, db);
   if (!project) throw new Error("项目不存在");
 
-  const add = Math.max(1, Math.min(120, Math.floor(Number(addChapters) || 0)));
+  // 以前这里静默夹在 120 章：用户要追加 300 章只加 120，还不报错。改成明确拒绝。
+  const addRaw = Math.floor(Number(addChapters) || 0);
+  if (!Number.isFinite(addRaw) || addRaw < 1) throw new Error("追加章数必须是 ≥1 的整数");
+  const add = Math.min(addRaw, MAX_CHAPTERS);
+  if (addRaw > add) throw new Error(`一次最多追加 ${add} 章（约 ${MAX_VOLUMES} 卷），请分几次追加`);
   const oldTarget = project.target_chapters;
   const newTarget = oldTarget + add;
 
@@ -71,7 +76,15 @@ export async function extendChapters(
     /* 旧版大纲没有 detail，不影响追加 */
   }
 
-  const count = Math.max(1, Math.min(6, Math.ceil(add / 20)));
+  // 按这本书已有的卷密度折算（500 章 33 卷 ≈ 15 章/卷；1800 章 60 卷 ≈ 30 章/卷），
+  // 别用固定 15 章/卷，否则长篇追加出来的卷会比原书薄一半。
+  const density = Math.max(8, oldTarget / Math.max(1, vols.length));
+  const count = Math.max(1, Math.min(MAX_PLAN_VOLUMES, Math.ceil(add / density)));
+  if (nextIdx + count - 1 > MAX_VOLUMES) {
+    throw new Error(
+      `这本书已经有 ${vols.length} 卷，再追加 ${count} 卷会超过单本 ${MAX_VOLUMES} 卷上限；请减少追加章数或另开一本`,
+    );
+  }
   const chunk = Math.ceil(add / count);
   const ranges = Array.from({ length: count }, (_, i) => ({
     from: oldTarget + i * chunk + 1,

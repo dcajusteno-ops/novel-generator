@@ -7,6 +7,8 @@ import { renderStageSkills } from "../skills/loader.ts";
 import { policyOf } from "../skills/merge.ts";
 import { resolveChapterBudget } from "../chapters/budget.ts";
 import { renderStoryFacts } from "../story/facts.ts";
+import { renderKnowledgeBlock } from "../knowledge/knowledge.ts";
+import { renderCraftForProject } from "../craft/retrieval.ts";
 import { estimateTokens } from "../llm/tokens.ts";
 import type { BookOutlineDetail } from "../outline/generate.ts";
 import { renderStateBlock } from "../state/state.ts";
@@ -57,7 +59,13 @@ function seg(key: string, label: string, text: string, dropped = false, note?: s
  * 这里不做复杂压缩（那是长篇阶段的事），但把每一段的体积都记下来，
  * 供"上下文预览"原样展示——用户必须能看见 AI 到底读了什么。
  */
-export function buildChapterContext(projectId: string, chapterIdx: number, db: Db = ensureMigrated()): BuiltContext {
+export async function buildChapterContext(
+  projectId: string,
+  chapterIdx: number,
+  db: Db = ensureMigrated(),
+  /** 黄金三章起草时传 "opening.draft"，让开篇专门的方法论也能被检索到 */
+  opts: { craftStage?: string } = {},
+): Promise<BuiltContext> {
   const project = getProject(projectId, db);
   if (!project) throw new Error("项目不存在");
   const contract = genreContract(projectId, db);
@@ -304,7 +312,7 @@ export function buildChapterContext(projectId: string, chapterIdx: number, db: D
 
   // 开篇契约（第 1 章之后才有意义，但注入始终有效）
   const canonRows = db
-    .prepare(`SELECT kind, key, value_json FROM canon_constraint WHERE project_id = ? AND locked = 1 LIMIT 40`)
+    .prepare(`SELECT kind, key, value_json FROM canon_constraint WHERE project_id = ? AND locked = 1 ORDER BY kind, key LIMIT 80`)
     .all(projectId) as unknown as { kind: string; key: string; value_json: string }[];
   const canonText = canonRows
     .map((r) => {
@@ -398,6 +406,17 @@ export function buildChapterContext(projectId: string, chapterIdx: number, db: D
     .join("\n");
 
   const storyFactsText = renderStoryFacts(projectId, db, 700);
+  const knowledgeText = renderKnowledgeBlock(projectId, chapterIdx, db, 1100);
+  // 写作知识库：取与本章目标/场景最相关的写法参考（方法论、案例、素材片段）
+  const craftText = await renderCraftForProject(
+    projectId,
+    opts.craftStage ?? "chapter",
+    [oc?.goal ?? "", oc?.conflict ?? "", ...sceneNames.slice(0, 3), prevSummaryText.slice(0, 200)]
+      .filter(Boolean)
+      .join(" "),
+    db,
+    700,
+  );
 
   const S = [
     seg("genre", "题材契约", contract || "（无）"),
@@ -409,6 +428,7 @@ export function buildChapterContext(projectId: string, chapterIdx: number, db: D
     seg("state", "当前状态（数值/物品/阶位以这里为准）", stateBlock || "（暂无状态卡：从本章起按正文自己记录的状态推进，不要与最近几章冲突）"),
     seg("contract", "设定契约（本章必须落到这些值）", contractText || "（本章还没有契约：仍以状态卡与章纲为准，不要自造新的数值/物品）"),
     seg("facts", "全书事实（名字/物品/任务）", storyFactsText || "（还没有事实登记：人物名、物品与任务状态以状态卡与章纲为准）"),
+    seg("knowledge", "知识库（已确认设定：人物/势力/地点/物品/规则）", knowledgeText || "（知识库为空：可在「资料 / 小说知识库」一键同步或手动补）"),
     seg("recent", "近六章脉络", recentBlock || "（前情不足六章）"),
     seg("prevSummary", "上一章摘要", prevSummaryText || "（暂无摘要，使用上一章末尾）"),
     seg("prev", "上一章末尾", prevTail || "（第一章，无前文）"),
@@ -445,8 +465,11 @@ export function buildChapterContext(projectId: string, chapterIdx: number, db: D
     "20. 严格遵守【目标字数】区间：超出上限就是不合格稿；宁可少写一个过场，也不要靠堆描写凑字数。",
     "21. 输出前自检（不要写进正文）：①每个人名/称呼都能在【全书事实】里找到；②上一章已丢失/用尽的物品不能凭空出现；③每个数字与【当前状态】【设定契约】一致；④已结算的任务不能再次结算；⑤「次日/三日后/半个时辰后」等时间说法要与倒计时变化对得上。任一条过不了，先改到过为止。",
     "22. 正文是纯叙事文本：不要输出 markdown（# 标题、**加粗**、- 列表、~~~ 代码块、表格、链接），不要写章节标题、作者注、场景小标题或「本章完」。",
+    "23. 人物、地点、势力、物品、力量体系与规则以【知识库】为准：已确认词条的别名、归属、位置、代价与限制不得改写；知识库没写的核心设定可以新造，但不能与已确认词条矛盾。",
+    "24. 【写作知识库】是写法参考，不是本章设定：只借鉴结构与手法（节奏、钩子、对话写法、场景调度），不得照抄句子，也不得把参考案例里的人名、地名、势力名搬进本书。",
     "",
     renderStageSkills("chapter"),
+    ...(craftText ? ["", craftText] : []),
   ].join("\n");
 
   const user = [

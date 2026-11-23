@@ -191,10 +191,12 @@ export function commitOverview(projectId: string, db: Db = ensureMigrated()): Co
     }
 
     // 跨块缺口写成 canon 提示：名字没在世界/能力里出现，后续章节仍以登记名为准
+    // 注意 kind 必须落在 schema 的 CHECK 白名单里（name/place/item/gf_reveal/cast/
+    // foreshadow/voice/world_fact/power_level），用 'gap' 会让整次提交回滚。
     const insertGap = db.prepare(
       `INSERT INTO canon_constraint
         (id, project_id, kind, key, value_json, source, locked, from_chapter, evidence_quote, created_at)
-       VALUES (?, ?, 'gap', ?, ?, 'overview', 1, 1, NULL, ?)`,
+       VALUES (?, ?, 'world_fact', ?, ?, 'overview', 1, 1, NULL, ?)`,
     );
     crossIssues.forEach((msg, i) => {
       insertGap.run(ulid(), projectId, `overview_gap_${i + 1}`, JSON.stringify({ note: msg }), t);

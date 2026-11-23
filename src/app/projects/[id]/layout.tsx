@@ -61,8 +61,11 @@ const JOB_LABEL: Record<string, string> = {
   audit: "全文检测",
   "audit.fix": "一键修复",
   "ledger.extract": "数值台账",
+  "knowledge.extract": "知识库",
   extra: "番外",
   volume: "卷纲",
+  "volume.batch": "卷纲",
+  quick: "一键开书",
 };
 
 function formatWords(n: number | undefined): string {
@@ -179,7 +182,9 @@ export default function ProjectWorkspaceLayout({ children }: { children: React.R
     },
     {
       title: "开篇",
-      items: [{ id: "opening", label: "开篇方案 · 黄金三章", href: `/projects/${id}/opening` }],
+      items: [
+        { id: "opening", label: "开篇方案 · 黄金三章", href: `/projects/${id}/opening`, hint: "可选" },
+      ],
     },
     {
       title: "骨架",
@@ -187,6 +192,13 @@ export default function ProjectWorkspaceLayout({ children }: { children: React.R
         { id: "outline", label: "全书大纲", href: `/projects/${id}/outline` },
         { id: "volume", label: "卷纲", href: `/projects/${id}/outline` },
         { id: "chapter.outline", label: "章纲", href: `/projects/${id}/chapters` },
+      ],
+    },
+    {
+      title: "资料",
+      items: [
+        { id: "knowledge", label: "小说知识库", href: `/projects/${id}/knowledge`, hint: "本书词条" },
+        { id: "craft", label: "写作知识库", href: "/knowledge", hint: "全局" },
       ],
     },
     {
@@ -302,6 +314,8 @@ export default function ProjectWorkspaceLayout({ children }: { children: React.R
                         ? `/projects/${id}/chapters/${j.scopeKey ?? nextIdx}`
                         : j.stage === "ledger.extract"
                           ? `/projects/${id}/ledger`
+                          : j.stage === "knowledge.extract"
+                            ? `/projects/${id}/knowledge`
                           : `/projects/${id}/chapters`
                   }
                   className="block rounded-lg border border-primary/30 bg-primary/10 px-2.5 py-1.5 transition-colors hover:border-primary/60"

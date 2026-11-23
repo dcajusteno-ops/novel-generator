@@ -16,7 +16,8 @@ export interface ChapterBudget {
 }
 
 const MIN_TARGET = 600;
-const MAX_TARGET = 8000;
+/** 单章字数上限：zod 的 wordBudget 上限必须跟着它走，否则 6000 字项目生成章纲会被 schema 挡下 */
+export const MAX_TARGET = 8000;
 
 export function clampChapterWords(n: number): number {
   if (!Number.isFinite(n) || n <= 0) return 0;

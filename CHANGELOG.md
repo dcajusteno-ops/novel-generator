@@ -1,5 +1,452 @@
 # Changelog
 
+## v0.0.34.0 - 2026-11-23
+
+### 章纲批次不再整批报废
+
+- `src/core/outline/chapters.ts`：漏章在最后一轮降级为警告（已排好的章照常落库）；最后一轮把剩余 error 全部降级为 warn 后落库，不再 `throw` 整批回滚。
+- 降级消息区分「伏笔未补上」与「其他未修好」，都保留在 `issues` 里展示。
+
+### 物品回退词表统一
+
+- `src/core/outline/contract.ts`：拉直与校验共用 `RECOVER_WORDS`（并集：拿回/取回/找回/捡回/修复/修好/赎/归还/重新获得/获得/得到/捡到/买到/重铸/再得/夺回），消除「拉直放过、校验报错」的自相矛盾。
+
+### 数值夹上下限 + 契约状态如实
+
+- `reconcileChapterStates` 增加 `book` 参数：数值按全书契约夹进 `min/max`，越界记警告。
+- `generateChapterOutlines` 落库后调用 `refreshContracts`，章纲契约状态按当前大纲重新判定。
+
+### 数值链重建（含章纲）
+
+- `src/core/outline/rebalance.ts` 新增 `rebuildNumberChain`：卷纲与章纲共用同一张收支计划推平，收支条目归一化（负数/非数字先修正），夹上限时削收入、夹下限时削支出，保持「卷初 + 收入 − 支出 = 卷末」。
+- 路由 `POST /api/projects/:id/outline/contracts/rebalance` 支持 `{includeChapters:true}`；大纲页按钮改「一键重算数值链（含章纲）」。
+- 实测：500 章项目重算 17 卷 / 220 章 → 卷契约 33/33 ok、章契约 218/220 ok、核验 0 硬伤。
+
+### 测试
+
+- `tests/chapterReconcile.test.ts`：新增「拿回物品的说法：拉直与校验用同一批词」「数值越界会被夹回全书上下限」。全量 **179/179**。
+
+## v0.0.33.0 - 2026-11-23
+
+### 章纲 schema：软字段兜底，硬字段照旧严格
+- `src/core/outline/chapters.ts`：`chapterSchema` 的 `wordBudget`（占位，落库前被项目单章字数覆盖）、`infoGain`、`hookText`、`hasPayoff`、`mustHit` 改为 `.catch()` 兜底；`scenes` 1–6 / `cast` ≤12 / `foreshadowOps` ≤32；解析后把空的 `mustHit` 用自己的 `goal` 补一条；提示词规则 7 改为「wordBudget 可以省略」。
+- 修掉的现场：`第 181–190 章批不合格（已自动重试 3 次）：chapters.9.wordBudget: Required` — 一个占位字段缺失让整批 10 章重试三次全废。
+- `tests/limits.test.ts`：新增「章纲缺字段不会整批报废」用例；原「wordBudget 8001 应报错」改为「回落到兜底值」。
+- 实测：第 181–190 章重新生成一次通过，章纲 190/500，对齐 190 章 0 偏离。测试 176 → 177。
+
+## v0.0.32.0 - 2026-11-23
+
+### 卷详情与卷契约的数值链同步
+- `src/core/outline/volumeFix.ts`：新增 `syncDetailFromContract()`，以卷契约为准回写卷详情 `resourcePlan` 的 `numbers / items / rank / countdown`；`applyVolumeFix` 开头先同步一次，结果新增 `detailSynced` 字段；`VolumeFixResult` 增加 `detailSynced`。
+- `src/app/projects/[id]/outline/page.tsx`：修复结果提示与结果面板显示「卷详情按契约回写 N 卷」。
+- 修复的现场：契约 `volume 3` 为 1300 → 1100，卷详情却还是 -100 → 1200，导致对齐检查报「差太多没法平移」，而契约校验说 ok。
+- 实测：真实项目 33 卷一次性回写；`detect` 可自动修 0 / 差太多 0 / 需重新生成 2（两条卷间叙事衔接）；`verify` `ok: true`。测试 175 → 176。
+
+## v0.0.31.0 - 2026-11-23
+
+### 章纲数值对账：生成时喂计划 + 生成后自动拉直
+- `src/core/outline/contract.ts`：新增 `mentionsChange()`、`chapterPlanOf()`、`renderChapterPlan()`、`reconcileChapterStates()`；`validateChapterContracts` 的本卷区间改为按收支经过值计算，收支计划登记过的变动不再报「没写明收支」，卷纲声明过的指标不再要求出现在全书 metrics；`checkStateDrift` 的未知物品状态（unknown）不再当冲突。
+- `src/core/outline/chapters.ts`：提示词新增【本卷收支计划】与硬规则 13b；落库前调用 `reconcileChapterStates` 拉直数值/物品链，改动记为警告。
+- `src/core/outline/contractRefresh.ts`：重校验整体覆盖章契约结果，修好的章不再残留旧 error。
+- `src/core/outline/rebalance.ts`：章纲已写满 60% 的卷跳过重算（以章纲数值链为准），避免重算卷纲把章纲全部拆散。
+- `src/core/chapters/settle.ts`：数值直改同时处理「收支句 vs 余额句」内部矛盾。
+- 实测：第 31–40 章一次生成成功；契约 book ok / volume ok 33 / chapter ok 40；`verify` 返回 `ok: true`。测试 170 → 175（新增 `tests/chapterReconcile.test.ts` 4 例、结算算术矛盾 1 例）。
+
+## v0.0.30.0 - 2026-11-23
+
+### 章末结算数值直改
+- `src/core/chapters/settle.ts`：新增 `directNumberSweep(projectId, chapterIdx, drifts, db)`，在算术对平之后、模型逐句补丁之前执行；把 drift 指出的错值在「指标：数字」句里一次性全部改成章纲契约值，正文中出现多处同一错值也能一次清掉。
+- 修复的问题：同一指标在正文出现两处时，模型补丁每轮只改一处，复抽仍判偏差 → 回滚 → 永远停在「结算待处理」。
+- 安全边界：只改数值显示句；整行在正文中重复出现时不猜位置；走 `applyPatches`，替换后正文 <300 字会被拒绝。
+- 实测：真实项目第 2 章 `积分：章纲写 500，正文为 -100`（正文两处）一次修好，`settled`，`pending 0 / unsettled 0 / unresolved 0`。
+- 测试：新增 `tests/settleSweep.test.ts`（2 例）；`tests/settle-rollback.test.ts` 正文改用汉字数值继续覆盖回滚路径；总数 168 → 170。
+
+## v0.0.29.0 - 2026-11-23
+
+### 倒计时校验按名字比对
+- `src/core/outline/contract.ts`：新增 `countdownKey()` / `sameCountdown()`；`validateChapterContracts` 的倒计时检查只与「同名倒计时」比较，名字不同视为另一个计时器（此前一个故事同时跑两三个倒计时就会误判为「倒流」）；报错文案带上倒计时名字。
+- 效果：真实项目章纲 4–13 从「重试 3 次全灭」变为一次通过（13 章 0 偏离），三条倒计时各自递减。
+- 补充：上一章已归零（`0:00`）的倒计时重新给期限 = 开新一期，不再判为倒流；`src/core/outline/chapters.ts` 把「倒计时 / 阶位」类契约问题降为警告（叙事层提醒，不该把整批章纲打回三次）。
+- 实测：第 4–13 章一次通过（13 章 0 偏离），第 14–15 章一次通过，第 1 卷章纲 15/15 齐、契约全书/卷纲/章全部 ok。
+- 新增测试「倒计时按名字比对：不同倒计时不互相比较，同名增加才要求重置说明」；总数 167 → 168。
+
+## v0.0.28.0 - 2026-11-23
+
+### 一键重算数值链（修掉「卷内收支不平」）
+- 新增 `src/core/outline/contractRefresh.ts`：`refreshContracts(projectId, db)`——把 `src/app/api/projects/[id]/contracts/route.ts` POST 里的 book/volume/chapter 三段校验抽到 core，路由改为转调。
+- 新增 `src/core/outline/rebalance.ts`：`rebalanceVolumeNumbers(projectId, db)`——按卷顺序把卷初接上上一卷卷末、卷末按 `start + Σincome − Σspends` 重算；倒计时倒流与阶位倒退夹回卷初；收支/物品章号夹进本卷区间；同步写 `outline_contract` 与 `volume_outline_detail.detail_json.resourcePlan`。
+- 新增 `src/app/api/projects/[id]/outline/contracts/rebalance/route.ts`（POST，404 NOT_FOUND），返回 `{rebalance}`。
+- `src/app/projects/[id]/outline/page.tsx`：设定契约面板新增「一键重算数值链」（`rebalanceChain()`，重算后自动重新校验契约 + 刷新大纲 + 重跑核验）。
+- 真实项目实测：volume 契约 error 5 卷 → 0；`changedVolumes 31 / metricsAdjusted 91 / countdownClamped 1 / rankClamped 1 / chaptersClamped 0`；`verify` 仍 `ok: true`。剩余唯一报错是第 3 章章契约「灵魂强度 100→99 未写收支」。
+- 新增 `tests/rebalance.test.ts`（3 例：收支与跨卷接续同时成立、倒计时/阶位被夹掉、收支章号越界夹回）；总数 164 → 167。
+
+## v0.0.27.0 - 2026-11-23
+
+### 卷初数值：新增「整卷平移」策略
+- `src/core/outline/volumeFix.ts` 新增 `export function safeRebase(prevEnd, start, end): number | null`：差值不超过 `max(20, |end-start| * 0.4)` 时返回平移量，否则 `null`。
+- `fixOneVolume` 的数值修复改为三级：①`force` 或 `safeToAlign` → 只改卷初；②否则 `safeRebase` → `start` 与 `end` 一起平移，保留本卷增量；③都不行 → 计 `numbersSkipped` 并给出「增量太小挪不动，建议重新生成」的提示。`outline_contract` 同步按同一规则修。
+- 效果：真实项目第 3 卷「积分 -100 → 650」一次修成「0 → 750」，该卷偏差清零。
+- 新增测试「差得太多但整卷能平移时，用平移而不是硬改起点」；总数 163 → 164。
+
+## v0.0.26.0 - 2026-11-22
+
+### 修复「一键修复点了没反应」
+- `src/core/outline/volumeFix.ts`：`fixOneVolume(projectId, volumeIdx, db, dryRun?, force?)` 支持 dry-run 试算与强制对齐；`VolumeFixResult` 增加 `notes`（没改的原因）；新增导出 `safeToAlign`；`applyVolumeFix`/`applyVolumeFixForOne` 接受 `{forceNumbers?: boolean}`。
+- `detectVolumeDeviations` 改用 dry-run：每卷给出 `fixable / skipped / regenerate` 三档，summary 增加 `skippedIssues`，检测结果与修复行为一致。
+- `src/app/api/projects/[id]/outline/volumes/fix/route.ts`：接受 `{volumeIdx?, forceNumbers?}`。
+- `src/app/projects/[id]/outline/page.tsx`：检测面板显示三档；修复后新增结果面板（列出每卷改动 + 未改原因 + `强制对齐这 N 项`）；`fixVolumeIssues(force)` 支持强制。`src/app/projects/[id]/outline/volume/[idx]/page.tsx`：把 `notes` 一并显示。
+- 新增测试「forceNumbers 会无视保护规则强行对齐」；总数 162 → 163。
+
+## v0.0.25.0 - 2026-11-22
+
+### 一键检测偏差
+- `src/core/outline/volumeFix.ts` 新增 `detectVolumeDeviations(projectId, db): DeviationReport`：逐卷跑 `validateVolumeAgainstBook`，按 `AUTO_FIXABLE = {foreshadow, metric-continuity, subplot}` 把偏差分成 `fixable` / `regenerate`，汇总 `dirty / fixableIssues / fixableVolumes / regenerateIssues / regenerateVolumes / issueCount`。
+- 新增 `src/app/api/projects/[id]/outline/volumes/detect/route.ts`（GET/POST，404 NOT_FOUND）。
+- `src/app/projects/[id]/outline/page.tsx`：卷骨架工具行加「一键检测偏差」，结果面板显示可自动修/需重新生成两栏 + 前 8 卷明细 + 「把能修的修掉」「关闭」。
+- `src/app/projects/[id]/chapters/page.tsx`：`AlignPanel` 新增 `onRefresh` 与「一键检测偏差」。
+
+### 修正偏差计数口径
+- `src/core/outline/align.ts`：`AlignIssue.code` 增加 `"no-outline"`，「第 N 卷还没有卷纲」不再借用 `turning-point`；`alignmentForProject` 统计 warn/error 时排除 `no-outline`（待办不算偏差）。
+- 效果：真实项目 volumeWarn 21 → 2（19 是尚未生成的卷）。
+
+### 测试
+- `tests/volumeFix.test.ts` 新增「一键检测」用例；总数 161 → 162。
+
+## v0.0.24.0 - 2026-11-22
+
+### 卷纲「一键修复」
+- 新增 `src/core/outline/volumeFix.ts`：`applyVolumeFix(projectId, db, {volumeIdx?})`、`applyVolumeFixForOne(projectId, volumeIdx, db)`；修复项＝补伏笔操作（复用 `requiredForeshadowOps`）、对齐卷初数值（卷纲细项 + 卷契约，`safeToAlign` 守卫：符号不同或差 >25% 不动）、补登记总纲点名的支线；结果含 `fixed/opsAdded/numbersAligned/numbersSkipped/threadsAdded/remaining/details`，只统计真的改了数据的卷。
+- 新增 `src/app/api/projects/[id]/outline/volumes/fix/route.ts`（POST，`{volumeIdx?}`）。
+- `src/app/projects/[id]/outline/page.tsx`：卷骨架工具行加「一键修复偏差」；`src/app/projects/[id]/outline/volume/[idx]/page.tsx`：对齐面板加「一键修复本卷」。
+- 新增 `tests/volumeFix.test.ts`（3 例）；测试总数 158 → 161。
+- 实测（33 卷项目）：21 卷有偏差 → 修后 20 卷，数值接续 2 条消失；第 3 卷因符号相反未自动对齐。
+
+## v0.0.23.0 - 2026-11-22
+
+### 一键生成卷纲（逐卷顺序）
+- 新增 `src/core/outline/volumeBatch.ts`：`volumeIndexes()`、`volumesWithOutline()`、`planVolumeBatch(projectId, {from,to,count,force})`（纯计划，不调模型）、`volumeBatchPreview()`、`runVolumeBatch(projectId, opts, ctx, db)`（逐卷 `generateVolumeOutline`，单卷失败不打断整批，支持 signal 停止，进度消息带「第 i/N 卷」）。
+- 新增 `src/app/api/projects/[id]/outline/volumes/batch/route.ts`：GET 预览、POST 起后台任务 `stage = "volume.batch"`（有 outline/volume/chapter.outline/chapter/autopilot/quick 在跑时 409 BUSY；没要补的卷 422 NOTHING_TO_DO）、DELETE 取消。
+- `src/app/projects/[id]/outline/page.tsx`：卷骨架工具行（缺 N 卷 + 本次数量 + 一键生成卷纲 + 停止 + 进度文案），任务通过 `/api/projects/:id/tasks` 轮询，完成后自动刷新并对齐核验。
+- `src/app/projects/[id]/layout.tsx`：`JOB_LABEL` 加 `"volume.batch": "卷纲"`。
+- 新增 `tests/volumeBatch.test.ts`（4 例）；测试总数 154 → 158。
+- 实测（500 章书副本）：预览 33 卷 / 已有 14 / 缺 19；第 15 卷 53.2 秒、0 偏差。
+
+## v0.0.22.0 - 2026-11-22
+
+### 开篇三阶段改为可选
+- `src/core/stages/registry.ts`：`opening.plan` 标签「开篇方案（可选）」、`opening.draft` 标签「黄金三章（可选）」；`opening.draft → opening.plan`、`opening.canon → opening.draft`、`outline → opening.canon` 三条依赖加 `soft: true`。
+- `src/core/stages/state.ts`：`nextAction` 改为 `brief → overview → overview.commit → outline → volume → chapter.outline → chapter`，开篇不再占「下一步」。
+- `src/app/projects/[id]/opening/page.tsx`、`src/app/projects/[id]/layout.tsx`：文案与「可选」提示。
+- `src/core/outline/chapters.ts`：章纲 upsert 的守卫从「不覆盖 source='opening'」改成「不覆盖**已写正文**的 opening 行」，`DO UPDATE` 时把 `source` 改回 `planned`——没写正文的前 3 章改由章纲统一出，伏笔 key 与全书大纲同源。
+
+### 章纲一键修复
+- 新增 `src/core/outline/chapterFix.ts`：`applyChapterFix(projectId, db)` → `{patched, replanted, dropped, details, alignment}`；`addOp` 只补已存在的章纲行；`nextUnwritten()` 找下一个没写正文的章；顺延不到标 `abandoned`。
+- 新增 `src/app/api/projects/[id]/outline/chapters/fix/route.ts`（POST，404 `NOT_FOUND`）。
+- `src/app/projects/[id]/chapters/page.tsx`：对齐面板加「一键修复（N 章）」，修完提示并刷新。
+- 新增 `tests/chapterFix.test.ts`（2 例）；测试总数 152 → 154。
+- 实测（500 章快穿书副本）：3 章硬伤 → 顺延 8 条、丢弃 0、对齐 0 硬伤、二次幂等。
+
+## v0.0.21.0 - 2026-11-22
+
+### 卷与卷之间的叙事衔接
+- 新增 `src/core/outline/bridge.ts`：`renderVolumeBridge()`（上一卷卷末状态/高潮/收尾两拍/留给下一卷的钩子/在场人物/未收伏笔 + 换世界提示）、`bridgeIssues()`（钩子未接住、卷末状态未承接、换世界未交代原主·任务·遗留、上一卷伏笔既不推进也不回收、在场人物消失）、`unresolvedFromPrevious()`（只算上一卷区间内埋的，避免 33 卷反复报同一批）、`isWorldSwitchStory()`（快穿/综穿/穿书/无限流/末世/轮回…）。
+- `src/core/outline/align.ts`：`AlignIssue.code` 增加 `"bridge"`；`checkVolume` 末尾接上衔接检查；`VolumeCandidate` 增加可选 `cast`。
+- `src/core/outline/generate.ts`：卷纲 user 消息插入【上一卷怎么收的】；硬规则 16/17（承接卷末状态与钩子、换世界先交代三件事）；候选校验带上 `cast`。
+- `src/core/outline/chapters.ts`：本批第一章是新一卷开头时，把同一段衔接文本喂进章纲提示词；硬规则 14。
+- 换世界型题材跳过「在场人物必须延续」，避免每卷都误报。
+- 新增 `tests/outlineBridge.test.ts`（4 例）；测试总数 148 → 152。
+
+### 实测
+- 真实项目（500 章 / 33 卷）：衔接检查 1 卷命中（第 2 卷 19 条上一卷伏笔没接）；按新提示词重生成第 2 卷 21.6s、卷目标接住上一卷钩子、对齐 0 偏差。
+
+## v0.0.20.0 - 2026-11-22
+
+### 全书大纲核验（改完之后确认整体还对得上）
+- 新增 `src/core/outline/verify.ts`：`verifyOutline()` 把三层校验一次跑完——`validateBookOutline`（总纲结构）+ `alignmentForProject`（卷纲对总纲）+ `chaptersAlignmentForProject`（章纲对伏笔/节拍），返回各层明细与 `summary`；`ok` 只看 error。
+- 新增 `GET/POST /api/projects/[id]/outline/verify`。
+- `src/app/projects/[id]/outline/page.tsx`：头部「核验全书大纲」按钮 + 结果面板（总纲错警、多少卷有偏差、多少章待留意、前 6 条问题、重新核验、跳章纲页）；生成完成后若面板已打开会自动重跑。
+- `src/app/projects/[id]/outline/chapters/route.ts`：同步生成分支也返回 `alignment`；`src/app/projects/[id]/chapters/page.tsx` 生成后用返回值刷新对齐面板。
+- 新增 `tests/outlineVerify.test.ts`（2 例：空项目 ok、三层计数与硬伤归位）；测试总数 146 → 148。
+
+### 实测
+- 真实项目（500 章 / 33 卷）：总纲 0 问题；卷纲 25 卷有偏差（多为数值接续）；章纲 3 章硬伤（旧开篇方案写的前 3 章与 33 卷伏笔计划不同源）。
+
+## v0.0.19.0 - 2026-11-22
+
+### 卷纲重生成为什么不收敛（伏笔一直补不齐）
+- `src/core/outline/align.ts`：新增 `writtenChaptersOf()`（`chapter.word_count > 0` 的章）、`opMatchesKey()`（宽容匹配）、`requiredForeshadowOps()`（本卷必须出现的 plant/payoff，排除已写章节）；`checkVolume` 的伏笔检查跳过已写正文的章，匹配改用 `opMatchesKey`。
+- `src/core/outline/generate.ts`：`foreshadowOps` 上限 24 → 40；卷纲提示词的「本卷要埋/到期」清单也排除已写章节（不再自相矛盾）；解析后自动补齐缺失 ops，返回 `autoAddedOps` 并追加一条 warn 提示。
+- `src/core/opening/plan.ts` 之外无改动；`tests/outlineAlign.test.ts` 新增用例（已写章的伏笔不报偏差、`requiredForeshadowOps` 只列未写章节、补上后 0 偏差）。
+
+### 应用内对话框，不再用原生 confirm/alert/prompt
+- 新增 `src/components/ui/AppDialog.tsx`：`dialogConfirm/dialogAlert/dialogPrompt` + `DialogHost`（挂在 `src/app/layout.tsx`），危险操作红色主按钮、默认焦点在取消、Esc/Enter/遮罩行为齐全，`src/app/globals.css` 加了两段入场动画。
+- 替换了 `DeleteProjectButton`、`outline`（总纲/卷纲）、`ledger`、`knowledge`（项目内与全局）、`extras`、`chapters`（列表与单章）、`overview`、`audit` 里全部原生弹窗调用。
+- 验证：`npx tsc --noEmit` 0 错、`node --test tests/` 146/146；dev server 上 `/`、`/knowledge`、`/quick`、卷纲页均 200。
+
+## v0.0.18.0 - 2026-11-22
+
+### 清掉「一超上限就整批报废」的硬限制
+- 新增 `src/core/schema/tolerant.ts`：`tolerantEnum(values, {label, aliases, loose})` 把模型的同义/近义说法归一（认不出才报错并列合法值）；预置 `foreshadowActionSchema`（埋下/回收/推进…）、`itemStatusSchema`（持有/遗失/损毁…）、`settingTypeSchema`（location→地点…）、`paceSchema`（慢/中/快…）。
+- `src/core/opening/plan.ts`：`hookTypeSchema`（`HOOK_TYPES` 中文短语，宽松包含匹配）、`beatTypeSchema`（铺垫→setup 等）；`wordBudget` 数组改为 `600–8000`（`MAX_TARGET`）。
+- `src/core/outline/chapters.ts`：`chapterSchema` 导出；`hookType` 用宽容枚举、`foreshadowOps.action` 用宽容枚举且上限 16→24、`wordBudget` 600–8000。
+- `src/core/outline/generate.ts`：`turningPoints`/`powerProgression`/`pacingPlan` 上限 10 → `MAX_VOLUMES`；`subplots[].volumes` 上限 6 → `MAX_VOLUMES`；`newSettings[].type`、`pace`、`foreshadowOps.action` 改用宽容枚举。
+- `src/core/outline/contract.ts` / `src/core/state/state.ts`：物品 `status` 改用 `itemStatusSchema`。
+- `src/core/overview/schemas.ts`：`firstAppearEstimate`、`unlockAtChapter` 上限 300 → 3000。
+- `src/core/chapters/budget.ts`：导出 `MAX_TARGET`；章纲与开篇预算上限统一引用它。
+- `src/core/craft/deconstruct.ts`：`DECONSTRUCT_MAX_BLOCKS` 24 → 28（覆盖 `DECONSTRUCT_MAX_CHARS` 240k，原来最后 24k 被静默丢弃）。
+- `MAX_VOLUMES` 60 → 120（约 1800 章）；新增 `MAX_PLAN_VOLUMES = 60` 限制单次规划的卷数（deepseek-chat 单次输出 8192 token，120 卷 JSON 会被截断），`volumePlanFor(900) = 60`；实测 900 章 → 60 卷、覆盖第 1–900 章、`issues []`。
+- `src/core/outline/extend.ts`：去掉 `Math.min(120, ...)` 静默夹紧，改为超限报错；追加卷数按这本书已有卷密度折算（不再固定 15 章/卷），并守住 `MAX_VOLUMES`。
+- `src/core/context/chapterContext.ts`：locked canon 读取 40 → 80 条。
+- 新增 `tests/limits.test.ts`（8 例）；全量 `node --test tests/` 145/145。
+
+## v0.0.17.0 - 2026-11-22
+
+### 章纲 ↔ 伏笔/节拍对齐
+- `src/core/outline/align.ts`：新增 `chapterAlignmentIssues(items, {foreshadows, beats})`（该章要 plant / 到期的伏笔没有对应 ops → error；目标与卷节拍实词重合 < 2 → warn）、`chaptersAlignmentForProject(projectId, db)`（扫已落库章纲，含开篇方案的前 3 章）、`validateVolumeCandidate()`（卷纲落库前先对齐）、`matchedBigrams` + `GENERIC_BIGRAMS`（剔除「主角/众人」这类泛词，避免假通过）。
+- `src/core/outline/chapters.ts`：每批生成后逐章对齐，error 消息进 `alignErrorMsgs`；最后一轮把仍缺的降级为 warn（附「自动重排 3 次仍未补上」）；`foreshadowOps` `.max(12)` → `.max(16)`；每批提示词加【本区间必须埋下的伏笔】；落库后调用 `registerOutlineForeshadows`。
+- `src/core/outline/generate.ts`：循环内 `validateVolumeCandidate` 参与 break 判断，`MAX_ATTEMPTS` 3 → 4；`volumeOutlineSchema.foreshadowOps` `.max(12)` → `.max(24)`（第 1 卷 12 条必埋伏笔 + advance/payoff 会被上限挤掉，这才是「伏笔没设置完」的根因）；提示词加【本卷必须完成】逐条清单。
+- `src/core/outline/foreshadowSync.ts`：新增 `registerOutlineForeshadows(projectId, db)`——把章纲里 plant 了但计划表没有的 key 补登记（幂等，`plant_chapter` 取首次 plant 章），开篇方案与章纲生成落库后各调一次。
+- `src/core/opening/plan.ts`：提示词新增【开篇三章伏笔计划】+ 铁律 10（key 原样照抄），让开篇三章的 foreshadowOps 跟总纲计划同名。
+- API / UI：`GET /api/projects/:id/outline/chapters` 返回 `alignment`；章纲页新增「与卷纲 / 伏笔计划对齐」面板（硬伤红 / 待留意黄 / 全绿 ✓，可展开看具体章节原因）。
+- 测试 `tests/outlineAlign.test.ts` 扩到 8 例（章纲逐章对齐、落库整本扫描、自动补登记与幂等）；全量 `node --test tests/` 137/137。
+
+## v0.0.16.0 - 2026-11-22
+
+### 卷纲 ↔ 总纲对齐校验
+- 新增 `src/core/outline/align.ts`：`validateVolumeAgainstBook(projectId, volumeIdx, db)` 五项检查（转折点落在节拍里、总纲支线在本卷 `subplotThreads` 出现、伏笔计划与 `foreshadowOps` 对上、跨卷数值接续、卷/契约缺失），`alignmentForProject(projectId, db)` 汇总全书 `{volumes, warn, error}`；工具函数 `overlapRatio` / `sameName` / `bigrams`（本地比对，不调模型）。
+- API：`GET /api/projects/:id/outline` 返回 `alignment`；`GET|POST /api/projects/:id/outline/volume/:idx` 返回该卷 `alignment`。
+- UI：卷纲页「与总纲对齐」面板；全书大纲页「卷骨架」头部偏差徽章 + 每卷卡片前 3 条偏差。
+
+### 提示词补喂（修根因）
+- `src/core/outline/contract.ts`：新增 `renderVolumeContractEnd(vc, volIdx)`——卷末数值 / 物品 / 阶位 / 倒计时。
+- `src/core/outline/generate.ts`：`generateVolumeOutline` 现在查 `foreshadow` 计划拼 `【伏笔计划 · foreshadowOps.key 必须原样照抄】`、查上一卷 `outline_contract` 拼 `【上一卷卷末状态】`；硬规则新增 14（伏笔 key 照抄、本卷要埋/到期必须 plant/payoff）与 15（数值起点接上一卷卷末）。
+
+### 重新生成时同步偏差
+- `src/core/outline/generate.ts`：新增 `formatPriorIssues(issues, max = 8)`（只留 warn/error、过滤「还没有卷纲」、截断）；`generateVolumeOutline` 开跑前调 `validateVolumeAgainstBook` 收集现有偏差，作为【上一版卷纲与总纲的偏差 · 请逐条修掉】固定拼进每次尝试的 user message；返回值新增 `priorIssues: string[]`。
+- `src/app/projects/[id]/outline/volume/[idx]/page.tsx`：生成完成显示「本次重新生成已把 N 条已知偏差一并交给模型修」并列出前 3 条。
+- `tests/outlineAlign.test.ts` 新增 1 例（过滤规则）。
+
+### 验证
+- 副本库重跑第 3 卷：改前 2 条偏差（积分 1400 vs -100、灵魂强度 99 vs 90）→ 24.2s → 0 条偏差。
+- 真实项目 33 卷：对齐首跑 `{"volumes":33,"warn":33,"error":0}`（伏笔 key 自造 + 数值跳变）；补喂后重跑第 9 卷 58s，`foreshadowOps` 4 条 key 与计划逐字一致，`{"checked":3,"ok":true,"issues":[]}`。
+- `tests/outlineAlign.test.ts` 5 例；全量 `node --test tests/` 134/134；`npx tsc --noEmit` 0 错。
+
+---
+
+## v0.0.15.0 - 2026-11-22
+
+### 语义向量召回（可选）
+- 新增 `src/core/llm/embed.ts`：`hashEmbed`（FNV-1a 哈希桶 + 单/双字权重，L2 归一化）、`cosine`、`resolveEmbedder`（`NOVEL_EMBED_MODEL` 为空则关闭；`hash:<n>` 走本地；否则 OpenAI 兼容 `/embeddings`，批量 32、25s 超时）、`noteEmbedFailure`（失败冷却 5 分钟）、`embedderStatus`。
+- `src/core/db/schema.sql`：新增 `craft_vec(doc_id PK, model, dim, vec BLOB, updated_at)`；`SCHEMA_VERSION = 14`。
+- 新增 `src/core/craft/semantic.ts`：`semanticRows(db, {stage, channel?, genre?, kinds?, focus?}, limit)`，`MIN_SCORE = 0.35`、最多 200 条候选，按 model 缓存、文档更新后重算。
+
+### LLM 语义重排（默认开）
+- 新增 `src/core/craft/rerank.ts`：`rerankCraft(...)`（12 候选、`CRAFT_RERANK_STAGE = "craft.rerank"`、10 分钟内存缓存、异常静默返回 null）、`rerankEnabled()`（`CRAFT_RERANK=off` 关闭）、`clearRerankCache()`。
+
+### 检索链路
+- `src/core/craft/retrieval.ts`：`selectCraftDocs` 插入向量召回与重排两段；重排后若没有案例/素材，用 `stickyCaseRow` 补一条；模型只挑 1–2 条时按原顺序补到约 520 字；`renderCraftBlock` / `renderCraftForProject` 改 async。
+- `src/core/context/chapterContext.ts`：`buildChapterContext` 改 async；`src/core/opening/plan.ts` 的 `buildPrompt` 改 async。
+- 全部调用点加 `await`：立项、全书大纲、卷纲、章纲、开篇、正文（`writeChapter`）、去 AI 味、检测（两处）、MCP、`/api/craft/preview`、`/api/projects/[id]/craft`、`/api/projects/[id]/chapters/[idx]/context`。
+
+### UI
+- `src/app/knowledge/page.tsx`：注入预览显示「检索能力：字面 → 同义 → 向量召回（模型/未配置）→ 模型重排（开/关）」。
+- `src/app/api/craft/preview/route.ts`：响应新增 `semantic`、`rerank`。
+
+### 修复：500 章开书在第 4 步（全书大纲）失败
+- `src/core/outline/generate.ts`：`volumes` 数组 `max(10)` → `max(MAX_VOLUMES)`、`idx`/`volumeIdx`/`subplots.volumes[]` 的 `max(20)` → `max(MAX_VOLUMES)`；新增 `MAX_VOLUMES = 60` 与 `volumePlanFor(targetChapters)`（500 章 → 33 卷）；提示词硬规则 1/1b 要求「正好 N 卷、idx 连续 1..N、volumeIdx 只能取 1–N」。
+- `src/app/quick/page.tsx`：识别「结构上限」类报错并给出「进项目大纲页重试即可继续」的提示。
+- 新增 `tests/outlineSchema.test.ts`：卷数折算（500→33、2000→60）；33 卷 / 500 章大纲通过 schema 与区间校验；超过 60 卷仍被拦截。
+- 真实项目实测：`01M81RSPA84F3TKHTYWKHCH817`（女频快穿、500 章）重跑 `generateBookOutline` → 21.5s、33 卷、1–500 章连续、`issues: []`。
+
+### 修复：卷纲在「物品变化」一个词上整卷报废
+- `src/core/outline/contract.ts`：`resourcePlan.items[].change` 从 `z.enum(["gain","lose","use","destroy","repair"])` 改为 `itemChangeSchema`——新增 `keep`（本卷持有不变），并把模型常见的同义写法收敛到枚举：`keep/kept/hold/held/retain/maintain/unchanged/none/不变/保留/持有/维持`、`get/obtain/acquire/获得/得到/拾取/取得`、`lost/lose/失去/丢失`、`used/consume/使用/消耗/动用`、`destroyed/broken/销毁/损毁`、`repaired/fix/restore/修复/修好`；认不出的值仍报错「物品变化只接受 …」。
+- `src/core/outline/generate.ts`：卷纲提示词新增硬规则 13（change 只能取六个值），示例改为 `"change":"gain|lose|use|destroy|repair|keep"`。
+- `tests/outlineSchema.test.ts` 新增 2 例：`keep`/`持有`/`obtained`/`失去`/`修复` 归一化，以及完全未知的值仍报错。
+- 真实项目实测：`01M81RSPA84F3TKHTYWKHCH817` 第 7 卷卷纲重新生成成功（15.9s，契约 `status: ok`、`errors: []`）。
+
+### 验证
+- `npx tsc --noEmit` 0 错；`node --test tests/` 129/129；新增 3 例覆盖哈希向量、语义召回与 `craft_vec` 缓存、重排开关与 schema，另 2 例覆盖卷纲物品变化归一化。
+- 真实库副本 + DeepSeek：关重排 7ms/4 条；开重排 464–593ms，「首战小胜后立刻给羞辱」排第一，补位后仍是 4 条（196 字 → 319 字）；DeepSeek 无 `/embeddings` 时 132ms 软失败、0 命中、不抛错。
+
+## v0.0.14.0 - 2026-11-22
+
+### 本书知识库自动维护
+- `src/core/knowledge/knowledge.ts`：新增 `refreshMentionsForChapter(projectId, chapterIdx, db)`（无词条返回 null，否则只扫本章）、`confirmEntries(projectId, db, ids?)`、`countEntries(projectId, db, opts)`；`KbListOptions` 加 `offset`，`listEntries` 支持分页。
+- `src/core/chapters/write.ts`：章节版本落库后 `try { refreshMentionsForChapter(...) } catch {}`。
+- `src/core/knowledge/extract.ts`：模型抽取的新词条默认 `status: "draft"`。
+- `src/app/api/projects/[id]/knowledge/route.ts`：GET 支持 `offset` 并返回 `total`。
+- 新增 `src/app/api/projects/[id]/knowledge/bulk/route.ts`：`POST {action:"confirm", ids?}`。
+
+### 写作知识库分页与批量拆书
+- `src/core/craft/store.ts`：`CraftFilter` 加 `offset`，`listCraftDocs` 分页且 `total` 用真实 `COUNT(*)`。
+- `src/app/api/craft/route.ts`：GET 透传 `offset`。
+- `src/app/knowledge/page.tsx`：分页条（40 条/页）、多选 `.txt`/`.md` 批量拆书队列（最多 20 个，串行执行、可停止、逐项状态）。
+- `src/app/projects/[id]/knowledge/page.tsx`：分页条（60 条/页）、「待确认」筛选、「确认草稿 N」。
+
+### MCP 与新检索
+- `src/mcp/tools.ts`：新增 `novel_kb_search`、`novel_kb_upsert`、`novel_craft_search`、`novel_craft_add`。
+- 新增 `src/core/craft/synonyms.ts`（13 组同义说法，`expandFocusTerms`）。
+- `src/core/craft/retrieval.ts`：`selectCraftDocs` 改为字面 → 同义 → 标签 → 字形模糊 → 阶段兜底的分层检索。
+- `src/core/craft/store.ts`：`searchCraftDocs` 支持同义扩展。
+
+### 验证
+- `npx tsc --noEmit` 0 错；`node --test tests/` 121/121；`npm run build` 成功。
+- 副本库 API 实测分页/搜索/草稿确认；真实库未被验证改动。
+
+## v0.0.13.0 - 2026-11-22
+
+### 写作知识库接入全部生成环节
+
+- `src/core/context/chapterContext.ts`：`buildChapterContext(projectId, chapterIdx, db, opts?: { craftStage?: string })`，写作知识库注入阶段可指定（默认 `chapter`）。
+- `src/core/chapters/write.ts`：`WriteOptions.craftStage?: "chapter" | "opening.draft"`，透传给上下文构建。
+- `src/app/api/projects/[id]/opening/run/route.ts`：黄金三章起草传 `craftStage: "opening.draft"`。
+- `src/core/chapters/deslop.ts`：取本章章纲做焦点，`renderCraftForProject(projectId, "chapter.deslop", …, 600)` 注入润色提示；系统提示抽成导出函数 `deslopSystemPrompt(skills, craft)`。
+- `src/core/audit/audit.ts`：`runAudit` 注入 `chapter.audit`（600 字），检测范围等于全书时再加 `wholebook.audit`；新增导出 `appendAuditCraft(base, craft)`，三处系统提示（分段 / 跨段筛查 / 线索核对）统一追加。
+- `tests/craft.test.ts`：新增 4 例（四阶段播种覆盖、`deslopSystemPrompt` 拼接、`appendAuditCraft` 拼接、`opening.draft` 选到开篇专属条目）。
+
+### 验证
+
+- 真实库副本（DeepSeek `deepseek-chat`）：开篇、去 AI 味、单章检测、整书检测四处都真跑，对应阶段条目 `usage_count` 各 +1；去 AI 味 `changed: true / improved: true`；检测产出 3 条问题。
+- `npx tsc --noEmit` 0 错；`node --test tests/` 115/115。
+
+## v0.0.12.0 - 2026-11-22
+
+### 一键开书（傻瓜模式）
+
+- 新增 `src/core/quick/pipeline.ts`：
+  - `normalizeQuickOptions(input)`：频道缺省按男频、题材必填、先写章数夹在 1–10 且不超过规划章数、规划章数 4–500、每章字数 1200–4000、点子压成一行 300 字内。
+  - `createQuickProject(opts, db)`：建项目 + 填立项默认值（频道/题材/目标章数/每章字数/`tone` 取 `lush`（女频）或 `hot`（男频）/主角原型/金手指类型/爽点偏好/自由描述）+ `confirmBrief`，全程不调模型。
+  - `runQuickBook(projectId, opts, ctx, db)`：6 步后台流水线——总览 → 自动确认各块（校验不过的跳过）→ `commitOverview` → `generateBookOutline` → `generateChapterOutlines(1–3)`（自动巡航要求第 1–3 章先有章纲）→ `runAutopilot`（内部按需补卷纲与后续章纲）。`current` 固定为当前步号，章节进度放在 `done/total`。
+- 新增 `src/app/api/quick/route.ts`：`POST` 校验参数与 `requireLlm` → 建项目 → `startJob(stage="quick")` 返回 `{projectId, taskId, options}`；`DELETE ?projectId=` 取消任务。
+- 新增 `src/app/quick/page.tsx`：频道切换 + 题材家族 chips（来自 `GENRE_FAMILIES`）+ 一句话点子 + 先写几章（1/3/5）+ 规划章数与每章字数；6 步进度条、当前消息、`liveText` 预览、停止按钮、完成后显示书名/章数/字数与「打开项目」。
+- 入口：`src/app/page.tsx` 头部与首屏各加「一键开书」链接；`src/app/projects/[id]/layout.tsx` 的 `JOB_LABEL` 增加 `quick: "一键开书"`。
+
+### 修复
+
+- `src/core/overview/commit.ts`：跨块缺口 canon 的 `kind` 由非法值 `gap` 改为 `world_fact`（`canon_constraint` 有 CHECK 白名单），此前只要总览存在缺口，`commitOverview` 会整笔回滚，项目卡在「总览提交」这一步。
+
+### 测试
+
+- 新增 `tests/quick.test.ts`（3 例）：参数归一与夹紧、题缺失报错；`createQuickProject` 后立项为 confirmed 且 `briefMissing` 为空、默认点子非空；同参数可再开一本且 id 不同。
+- `node --test tests/` 111/111；`npx tsc --noEmit` 0 错；`npm run build` 通过（`/quick` 3.97 kB、`/api/quick` 在路由表）。
+
+## v0.0.11.0 - 2026-11-22
+
+### 题材细分方法论（15 个题材家族，51 条）
+
+- 新增 `src/core/craft/genres.ts`：
+  - `GenreFamily{family, channel, aliases}` 与 `GENRE_FAMILIES`（15 族：男频 玄幻 / 仙侠 / 都市 / 历史 / 科幻 / 悬疑 / 奇幻 / 游戏；女频 快穿 / 现言 / 古言 / 年代 / 豪门 / 青春 / 女频悬疑）。
+  - `genreFamilyOf(name)`：先全表精确匹配（`family` 或 `aliases` 命中），再做宽松包含匹配，未登记返回 `""`；精确优先是为了不让「玄幻言情」（古言别名）被「玄幻」抢先归到男频。
+  - `genreCandidatesOf(name)` 返回「原文 + 家族」（去重），`aliasesOfFamily(family)` 返回该族全部别名。
+- 新增 `src/core/craft/genreMethods.ts`：`GENRE_METHODS: CraftMethodSeed[]`（51 条，id 前缀 `g-<family>-*`，`genre` 存家族名，`channel` 与所属频道一致，body 同为四段式「做法 / 为什么有效 / 怎么迁移 / 自查」）。
+- `src/core/craft/methods.ts`：原 53 条改名为 `CORE_METHODS`，导出 `CRAFT_METHODS = [...CORE_METHODS, ...GENRE_METHODS]`（104 条）；`seedFromMethods` 无需改动，`sourceRef` 仍为 `method:<id>`，重复播种幂等。
+- `src/core/craft/seed.ts`：一键播种 150 → 201 条（技能 55 + 配方 8 + 分类 34 + 方法论 104）。
+
+### 检索收窄顺序：题材 → 阶段，频道与题材不再放松
+
+- `src/core/craft/retrieval.ts`：
+  - `genreWhere(query, enabled)` 用 `genreCandidatesOf` 生成 `(d.genre IN (原文, 家族) OR d.genre = '' OR d.genre = '通用')`，`strictRows` / `fallbackRows` / `stickyCaseRow` 三处统一使用。
+  - `strictRows` 新增 `opts.stage`，焦点命中不足时改为「放掉阶段、保留题材与频道」——此前会放掉题材，导致都市项目注入玄幻规则。
+  - 注释明确：频道与题材都不放松（女频拿到男频方法论、都市拿到玄幻规则，比少给一条更糟）。
+- `src/core/craft/store.ts`：`listCraftDocs` 的题材筛选改为家族 + 全别名匹配（`genreLibWhere`），选「快穿」也能看到按「幻言」入库的模板；空题材与「通用」始终包含。
+
+### UI
+
+- `/knowledge` 筛选条新增题材下拉（按频道分组显示），列表项在频道旁显示题材标签；注入预览新增题材下拉（默认「题材不限」），预览请求带上 `genre`。
+
+### 测试与验证
+
+- `tests/craft.test.ts` 新增 2 例：「题材家族归类（传统玄幻→玄幻、幻言→快穿、玄幻言情→古言、未登记→空、宽松匹配）」与「题材隔离（玄幻项目命中玄幻条目、都市项目拿不到玄幻条目、未登记题材只拿通用条目）」；播种断言改为 `total >= 200` 且方法论条数 = `CRAFT_METHODS.length`；全量 109/109 通过，`tsc` 0 错。
+- 真实库：`POST /api/craft/seed` → `created 51 / updated 150 / methods 104 / total 201`；库内 208 条（方法论 154 / 模板 47 / 案例 7）。男频玄幻项目 `opening.plan` 注入「玄幻开局：先把主角按到最低处」+ 黄金三章 + 读者耐心刻度 + 三国拆书案例；女频幻言项目同阶段注入「读者耐心刻度 / 女主强势独立 / 黄金三章」，无男频专属条目。
+
+## v0.0.10.0 - 2026-11-22
+
+### 内置网文方法论（男频 / 女频 / 通用）
+
+- 新增 `src/core/craft/methods.ts`：`CraftMethodSeed{id,title,summary,body,stage,channel,genre?,tags?,importance?}` 与 `CRAFT_METHODS`（53 条）+ `seedFromMethods(db)`。
+  - 男频 19 条（`male-*`）：期待感三层、爽点公式、还债节奏、打脸四拍、狠压式装逼、循环打脸升级、爽点释放、前置小无敌、信息差三层次、金手指与期待感、困境阶梯、反派分层、章末八钩、黄金三章、开篇先出事、世界观要漏不要砸、无敌流认知差、感情线极简、装逼舞台。
+  - 女频 19 条（`female-*`）：情绪即产品、安全感、代入感、女主主动性、深层需求、先抑后扬、误会拉扯、虐点剂量、追妻火葬场、重生复仇、团宠、霸总甜宠、男主人设细节、女主强而柔软、暧昧细节、感情五阶段、双轴咬合、梗不多于 2-3、体面打脸。
+  - 通用 15 条（`any-*`）：黄金三章体检、钩子必兑现、大钩套小钩、付费墙钩子、平台三指标、细纲四条、双线并行、承诺一致、读者耐心刻度、情绪大纲、每章波动、章末断章、水章自检、爽点升级、男女频差异。
+  - body 统一四段式「做法 / 为什么有效 / 怎么迁移 / 自查」；写入用 `source:"builtin"` + `sourceRef:"method:<id>"`，重复播种幂等。
+- `src/core/craft/seed.ts`：`SeedResult` 增加 `methods`，`seedCraftLibrary` 汇总「技能 55 + 配方 8 + 分类 34 + 方法论 53 = 150 条」；`/api/craft/seed` 返回值同步。
+
+### 频道隔离（检索修复）
+
+- `src/core/craft/retrieval.ts`：`strictRows` 的过滤开关从单一 `useChannelGenre` 拆成 `{channel, genre}`；焦点命中不足时只放松题材、**不放松频道**——女频项目不会再因为「题材太细一条没命中」而拿到男频专属方法论。
+- `fallbackRows` 的兜底同样保留频道约束（只放松阶段与题材），最后的极端兜底也带 `(channel = ? OR channel = '')`。
+- 测试：`tests/craft.test.ts` 播种断言改为按 `CRAFT_METHODS.length` 校验，新增「女频检索拿不到男频专属条目、男频项目能命中」1 例；全量 107/107 通过。
+
+### 文档
+
+- README 增加 v0.0.10.0 小节（条目分组、来源、频道隔离、真实库验证数字）；页面播种提示补充「网文方法论 N 条」。
+
+## v0.0.9.0 - 2026-11-22
+
+### 拆别人的书（只存方法，不存原文）
+
+- 新增 `craft_job` 表（`src/core/db/schema.sql`，STRICT）：`id / kind / title / status（running|done|failed|cancelled）/ progress_json / result_json / error_json / created_at / updated_at`，schema 版本 12 → 13；取消标记复用 `app_config` 的 `craft_job_cancel:<id>`。
+- 新增 `src/core/craft/deconstruct.ts`：
+  - `splitIntoBlocks(raw, {blockChars, maxBlocks})`：先按「第 N 章 / 第 N 回 / 第 N 卷 / Chapter N / 1. 标题」行切段（≥2 个标题才切，否则整篇「全文」），超长段再切片，最后合并成约 9000 字/块，最多 24 块 / 24 万字。
+  - 拆书契约 `ItemSchema{kind, title, summary, evidence, technique, effect, transfer, stage, dimensions, importance}`：**不存原文**（禁止输出原文句子/对白，证据只写位置描述），每条必须有证据位置、做法、为什么有效、怎么迁移。
+  - `runDeconstruct` 逐块 `callJson`（stage `craft.deconstruct`，每块重试 2 次，汉字过少的条目丢弃），按「类型:标题」合并进 `craft_doc`（locked 跳过，标签并集，重要度取大）；结尾用标题+机制清单再调一次模型，写一条 `拆书 ·《书名》` 十维总览。
+  - `startDeconstruct`：正文 <500 汉字 / >240000 字直接拒绝；建任务行后异步执行，完成写 done/cancelled，异常写 failed + 原因。
+- 新增 `src/app/api/craft/deconstruct/route.ts`：`GET`（任务列表 / 单任务）、`POST`（正文或公开 URL，HTML 去标签并解实体，抓取失败提示改用粘贴）、`DELETE`（请求取消）。
+- UI：`/knowledge` 页新增「拆别人的书」弹窗——书名 / 频道 / 题材、粘贴或读 `.txt` 或填链接、字数计数、后台进度（块数 + 当前块）、停止按钮、最近 6 次任务可点回看、结果汇总刷新列表。
+- 测试：`tests/craft.test.ts` 增加分块（章节标签 / 无标题切片 / 空文本）与任务生命周期（过短拒绝 / 建任务 / 查询 / 取消）2 例，并把迁移断言更新到 v13；另加网页文本清洗（去脚本样式 / 块级标签转换行 / 解实体）1 例，全量 105/105 通过。
+
+### 检索至少带一条案例
+
+- `src/core/craft/retrieval.ts` 新增 `stickyCaseRow(db, query)`：当注入参考里没有 case/asset 时，用同阶段、同频道（或通用）的最高重要度案例替换最后一条方法论。全方法论等于「正确的废话」，写作时需要至少一个能照着拆的样本；`kinds` 明确限定为 methodology 时不强插。
+- `renderCraftBlock` 的摘要先经 `trimTitlePrefix` 去掉与标题重复的前缀。
+- 测试新增「兜底至少带一个具体案例，不再全是通用方法论」1 例，全量 106/106 通过。
+
+### 验证
+
+- `npx tsc --noEmit` 0 错；`node --test tests/` 106/106；`next build` 通过（新增 `/api/craft/deconstruct`）。
+- 真实库副本端到端：提交一本参考书片段 → 自动切块 → 逐块拆解入库 → 页面列表出现「拆书案例」，`craft_doc` 使用次数与摘要正常；原文未写入任何表。
+- 真实库实拆《三国演义》第一回（维基文库页面 URL 抓取）：1 块 → 7 条（6 条手法 + 1 条总览），四段式完整；用「滚滚长江东逝水」等特征原文 LIKE 检索残留 0；章节上下文实测注入 4 条（3 条方法论 + 1 条拆书案例「首战小胜后立刻给羞辱」）。
+
+## v0.0.8.0 - 2026-11-22
+
+### 写作知识库（生成小说用的全局知识库）
+
+- 新增 `craft_doc` 表（`src/core/db/schema.sql`，STRICT）+ `craft_fts`（fts5，`content='craft_doc'`）与三个同步触发器，schema 版本 11 → 12。
+  - 字段：类型（methodology / case / fragment / asset / template）、标题、摘要、正文、标签、频道、题材、适用阶段、来源（manual / import / extract / skills / builtin / sync）、来源引用、状态（active / archived）、重要度 1–5、锁定、使用次数 / 最近使用时间。
+  - `UNIQUE INDEX idx_craft_source(source, source_ref) WHERE source_ref <> ''` 保证播种与批量导入幂等。
+- 新增 `src/core/craft/store.ts`：CRUD、重名检查、锁定删除保护、FTS 检索、统计、使用计数、`upsertCraftDoc`（按来源引用或「类型 + 标题」合并，归档条目也能对上，避免重复导入）、`novel-craft` v1 导入导出、`importCraftText`（`## 标题` 拆条 / 整段一条）。
+- 新增 `src/core/craft/retrieval.ts`：`selectCraftDocs` 用「焦点 FTS → 阶段/频道/题材过滤 → 同阶段兜底」三步选词；`renderCraftBlock` 输出「【写作知识库 · 本次参考】+ 标题：摘要」，预算内裁剪；`renderCraftForProject(projectId, stage, focus, db, maxChars)` 自动查项目频道题材。
+- 新增 `src/core/craft/seed.ts`：`seedFromSkills` / `seedFromRecipes` / `seedFromCategories` / `seedCraftLibrary`，把 55 个技能小节、8 个题材配方、34 个分类定义灌成 97 条；填空模板小节归 `template` 并降权。
+- 新增 `src/core/craft/extract.ts`：`extractCraftFromText` 从范文/笔记里抽方法论（zod 校验、12000 字分块、最多 3 块、每块重试 2 次、写 `llm_call_log`）。
+- 提示词注入：`src/core/overview/prompts.ts`（`buildSystemPrompt(..., craftText)`）、`src/core/overview/generate.ts`、`src/core/outline/generate.ts`（全书大纲 / 卷纲）、`src/core/outline/chapters.ts`（章纲）、`src/core/opening/plan.ts`（开篇方案）、`src/core/context/chapterContext.ts`（正文 + 铁律 24）。
+- API：`/api/craft`（列表 / 新建）、`/api/craft/[docId]`（详情 / 更新 / 删除）、`/api/craft/seed`、`/api/craft/export`、`/api/craft/import`（JSON Bundle 或纯文本）、`/api/craft/extract`、`/api/craft/preview`、`/api/projects/:id/craft`（按项目频道题材给注入预览）。
+- UI：新增 `/knowledge` 页面（搜索 / 类型 chips / 阶段与状态筛选 / 列表 + 编辑器 / 关系无关的 tags / 锁定与归档 / 粘贴导入 / 从范文提炼 / 导出 / 注入预览）；首页头部与项目侧栏「资料」分组新增入口。
+- 测试：`tests/craft.test.ts` 11 例（迁移 v12、播种幂等、重名与未知类型、FTS、阶段收窄、注入格式与使用计数、归档排除、锁定删除、粘贴导入拆条、导出回导幂等、上下文注入）。
+
+### 验证
+
+- 真实库副本：播种 97 条（55 + 8 + 34）；项目「快穿：清算系统欠我八条命」按 `chapter` 阶段注入 4 条方法论、712 字；`buildChapterContext` estTokens 6150，system 含【写作知识库】与铁律 24。
+- `tsc` 0 错、`node --test tests/` 102/102、`next build` 通过（`/knowledge` 7.09 kB，craft 全部路由在列），页面 SSR 200。
+
+## v0.0.7.0 - 2026-11-22
+
+### 小说知识库
+
+- 新增 `kb_entry` / `kb_relation` / `kb_mention` 三张 STRICT 表（`src/core/db/schema.sql`），schema 版本 10 → 11。
+  - `kb_entry`：类型（character / location / faction / item / power / term / event / rule / other）、名字、别名、摘要、详情、标签、状态（canon / draft / archived）、重要度 1–5、锁定、首次出场章、来源（manual / outline / chapter / sync / import）；`UNIQUE(project_id,kind,name)` 与 `idx_kb_source_ref` 保证同步幂等。
+  - `kb_relation`：from/to + 关系类型，`UNIQUE(project_id,from_id,to_id,kind)`，禁止自连。
+  - `kb_mention`：词条 × 章节的提及次数与首次引用句，`UNIQUE(entry_id,chapter_idx)`，随词条级联删除。
+- 新增 `src/core/knowledge/knowledge.ts`：CRUD、别名查重与冲突检测、关系增删、FTS 搜索（复用 `search_doc`，`docKind` 增加 `knowledge`）、统计、正文提及扫描（`scanMentions`）、既有设定确定性同步（`syncKnowledge`：角色 / 设定条目 / 金手指 / 全书事实 / 伏笔 / canon 约束；同名合并、locked 不覆盖）、章节选词与 `renderKnowledgeBlock` 预算渲染、导入导出（`novel-kb` v1）。
+- 新增 `src/core/knowledge/extract.ts`：后台从正文抽取词条与关系（`callJson`，每批 3 章、失败重试、写 `llm_call_log`、结束后自动扫引用），另有前 3 章预览。
+- 上下文注入：`buildChapterContext` 新增 `knowledge` 段（最多 1100 字，按本章焦点与出场人物选取）与铁律 23，明确人物 / 地点 / 势力 / 物品 / 规则以【知识库】为准。
+- API：`/api/projects/:id/knowledge`（列表 / 新建）、`/[entryId]`（详情 / 更新 / 删除）、`/relations`、`/sync`（sync / scan）、`/extract`（后台任务，busy 返回 409，DELETE 取消）、`/export`、`/import`。
+- UI：新增 `/projects/:id/knowledge` 页面，左侧类型 / 状态筛选 + 搜索 + 列表，右侧编辑表单、关系面板、引用章节、冲突提示、统计条；顶部提供同步、扫引用、后台抽取、导入导出。侧栏新增「资料 → 小说知识库」分组，活动任务显示「知识库」。
+- 测试：`tests/knowledge.test.ts` 12 例（迁移、重名 / 别名冲突、FTS、索引重建、关系、扫描、同步幂等、上下文注入、导入导出、级联删除）。
+
+### 验证
+
+- 真实库副本（120 章旧书）：同步 32 条词条、扫描 13 章得 56 处引用；知识库段 169 字 / 96 tokens，上下文总估算 3816 tokens。
+- `tsc` 0 错、`node --test tests/` 91/91、`next build` 通过，页面 SSR 200。
+
 ## v0.0.6.10 - 2026-11-21
 
 ### markdown 清理

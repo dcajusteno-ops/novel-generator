@@ -308,7 +308,11 @@ export default function OpeningPage() {
             开篇方案 <span className="ml-2 text-sm font-normal text-muted">{title}</span>
           </h1>
           <p className="mt-1 text-xs text-muted">
-            黄金三章的节拍表。这是进入正文的必经关口——方案不对，正文写再好也是白写。
+            黄金三章的节拍表。<span className="text-ink">这一步是可选的</span>：不写也能直接让「章纲」生成第 1–3 章，伏笔 key
+            天然和全书大纲同源，不会出现「前三章埋的伏笔大纲里没有」这种错位。
+          </p>
+          <p className="mt-1 text-2xs text-muted">
+            已经写过前三章正文的话，也可以用「章纲」页的「一键修复」把错位的伏笔顺延到后面可写的章。
           </p>
         </div>
         <div className="flex items-center gap-2">

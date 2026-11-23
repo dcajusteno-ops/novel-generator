@@ -127,7 +127,7 @@ export const factionsSchema = z.preprocess(
           name: z.string().min(2).max(20),
           stance: z.string().min(2).max(30),
           goal: z.string().min(4).max(60),
-          firstAppearEstimate: z.number().int().min(1).max(300),
+          firstAppearEstimate: z.number().int().min(1).max(3000), // 长篇（500 章以上）里势力可能几百章后才登场
         }),
       )
       .min(2)
@@ -175,7 +175,7 @@ export const goldenFingerSchema = z.object({
     .array(
       z.object({
         stage: z.string().min(1).max(8),
-        unlockAtChapter: z.number().int().min(1).max(300),
+        unlockAtChapter: z.number().int().min(1).max(3000), // 同上：跟目标章数走，别卡在 300
         ability: z.string().min(4).max(60),
       }),
     )

@@ -1,4 +1,5 @@
 "use client";
+import { dialogAlert, dialogConfirm, dialogPrompt } from "@/components/ui/AppDialog.tsx";
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
@@ -13,7 +14,7 @@ export default function DeleteProjectButton({ id, title }: { id: string; title: 
       disabled={busy}
       title="删除这个项目及其全部设定、大纲、正文"
       onClick={async () => {
-        const yes = window.confirm(
+        const yes = await dialogConfirm(
           `删除《${title}》？\n\n项目的设定、大纲、正文和全部版本历史都会一并删除，无法撤销。`,
         );
         if (!yes) return;
@@ -24,7 +25,7 @@ export default function DeleteProjectButton({ id, title }: { id: string; title: 
           if (!json.ok) throw new Error(json.error?.message ?? "删除失败");
           router.refresh();
         } catch (err) {
-          window.alert((err as Error).message);
+          dialogAlert((err as Error).message);
         } finally {
           setBusy(false);
         }

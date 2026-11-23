@@ -268,7 +268,9 @@ export function completeness(list: StageInfo[]): number {
 
 /** 全屏只给一条「下一步」 */
 export function nextAction(list: StageInfo[]): { stage: StageInfo; why: string } | null {
-  const order: StageId[] = ["brief", "overview", "overview.commit", "opening.plan", "opening.draft", "opening.canon", "outline", "volume", "chapter.outline", "chapter"];
+  // 开篇方案是可选支线：不放进「下一步」，否则每条新书都会被它拦住；
+  // 想写黄金三章的，自己从侧栏进去就行。
+  const order: StageId[] = ["brief", "overview", "overview.commit", "outline", "volume", "chapter.outline", "chapter"];
   for (const id of order) {
     const s = list.find((x) => x.id === id);
     if (!s) continue;

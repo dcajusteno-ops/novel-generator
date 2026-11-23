@@ -74,3 +74,13 @@ body {
     @apply font-prose text-[17px] leading-[1.9] text-ink;
   }
 }
+
+/* 应用内对话框的入场动画（短、克制，不做弹跳） */
+@keyframes dialogFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes dialogRiseIn {
+  from { opacity: 0; transform: translateY(6px) scale(0.985); }
+  to { opacity: 1; transform: none; }
+}

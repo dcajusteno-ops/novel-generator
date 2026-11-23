@@ -91,8 +91,8 @@ export const STAGES: StageDef[] = [
   },
   {
     id: "opening.plan",
-    label: "开篇方案",
-    desc: "黄金三章的节拍表（确认关）",
+    label: "开篇方案（可选）",
+    desc: "黄金三章的节拍表；不写也行，前 3 章可以直接由章纲出",
     group: "opening",
     deps: [{ stage: "overview.commit", why: "正文必须建立在已定稿的设定上" }],
     href: (id) => `/projects/${id}/opening`,
@@ -100,11 +100,11 @@ export const STAGES: StageDef[] = [
   },
   {
     id: "opening.draft",
-    label: "黄金三章",
-    desc: "前三章正文，决定读者留不留",
+    label: "黄金三章（可选）",
+    desc: "前三章正文；也可以跳过，直接按章纲写第 1–3 章",
     group: "opening",
     deps: [
-      { stage: "opening.plan", why: "没有节拍表，三章会各自为战" },
+      { stage: "opening.plan", why: "没有节拍表时三章容易各自为战", soft: true },
       { stage: "overview.commit", why: "缺世界硬约束就无从校验" },
     ],
     href: (id) => `/projects/${id}/opening`,
@@ -115,7 +115,7 @@ export const STAGES: StageDef[] = [
     label: "开篇契约",
     desc: "从正文抽取不可违背的设定",
     group: "opening",
-    deps: [{ stage: "opening.draft", why: "要先有正文才能抽", accept: ["done", "needs_review"] }],
+    deps: [{ stage: "opening.draft", why: "要先有正文才能抽", accept: ["done", "needs_review"], soft: true }],
     href: (id) => `/projects/${id}/opening`,
     cost: "cheap",
   },
@@ -126,7 +126,8 @@ export const STAGES: StageDef[] = [
     group: "spine",
     deps: [
       { stage: "overview.commit", why: "大纲必须遵守已定稿的设定" },
-      { stage: "opening.canon", why: "正文已经是既成事实，大纲要承接它" },
+      // 开篇方案是可选的：只有真的写过前 3 章正文时，才必须承接那些正文
+      { stage: "opening.canon", why: "已经写过前 3 章正文，大纲要承接它", soft: true },
     ],
     href: (id) => `/projects/${id}/outline`,
     cost: "std",

@@ -69,6 +69,7 @@ export function buildSystemPrompt(
   brief: BriefData,
   recipe: Recipe | null,
   batchKeys: BlockKey[],
+  craftText = "",
 ): string {
   const policy = policyOf(brief.commercialIntensity);
   const skills = renderStageSkills("brief");
@@ -93,6 +94,7 @@ export function buildSystemPrompt(
     "12. 如果用户指定了主角姓名，protagonist/supporting 等所有涉及该人物的块必须原样使用该姓名，不得另起名字。",
     "",
     skills,
+    ...(craftText ? ["", craftText] : []),
     "",
     "【输出格式】",
     "返回一个 JSON 对象，键必须正好是下面这些，值按给定形状：",

@@ -6,9 +6,13 @@ import { now, ulid } from "../util/id.ts";
 import { requireLlm } from "../config/store.ts";
 import { callJson } from "../llm/callJson.ts";
 import { renderStageSkills } from "../skills/loader.ts";
+import { renderCraftForProject } from "../craft/retrieval.ts";
 import { getProject } from "../db/repos/project.ts";
 import { getProtagonistName } from "../db/repos/brief.ts";
 import { genreContract } from "../recipes/context.ts";
+import { registerOutlineForeshadows } from "../outline/foreshadowSync.ts";
+import { MAX_TARGET } from "../chapters/budget.ts";
+import { foreshadowActionSchema, itemStatusSchema, tolerantEnum } from "../schema/tolerant.ts";
 
 export const HOOK_TYPES = [
   "话说一半",
@@ -20,6 +24,28 @@ export const HOOK_TYPES = [
 ] as const;
 
 export const BEAT_TYPES = ["hook", "setup", "turn", "payoff", "cliff", "reveal"] as const;
+
+/** 模型偶尔把钩子类型写长（「话说一半就停」），宽松匹配到最近的一类，别整批报废 */
+export const hookTypeSchema = tolerantEnum(HOOK_TYPES, { label: "章末钩子类型", loose: true });
+
+/** 节拍类型：允许模型写中文说法 */
+export const beatTypeSchema = tolerantEnum(BEAT_TYPES, {
+  label: "节拍类型",
+  aliases: {
+    钩子: "hook",
+    悬念: "hook",
+    铺垫: "setup",
+    伏笔: "setup",
+    转折: "turn",
+    反转: "turn",
+    回报: "payoff",
+    爽点: "payoff",
+    兑现: "payoff",
+    断章: "cliff",
+    卡点: "cliff",
+    揭秘: "reveal",
+  },
+});
 
 export const contractSchema = z.object({
   coreConflict: z.string().min(8).max(100),
@@ -36,12 +62,12 @@ export const contractSchema = z.object({
   stakes: z.string().min(6).max(120),
   protagonistDecision: z.string().min(6).max(100),
   forbidden: z.array(z.string().min(3).max(40)).min(1).max(6),
-  wordBudget: z.array(z.number().int().min(1500).max(4000)).length(3),
+  wordBudget: z.array(z.number().int().min(600).max(MAX_TARGET)).length(3),
 });
 
 /** 单拍结构。独立出来是因为章拍改成"一次只生成一章"，复用它 */
 export const beatItemSchema = z.object({
-  beatType: z.enum(BEAT_TYPES),
+  beatType: beatTypeSchema,
   goal: z.string().min(4).max(60),
   conflict: z.string().min(4).max(100),
   emotion: z.string().max(30).optional(),
@@ -67,7 +93,7 @@ export const beatsSchema = z.object({
     .array(
       z.object({
         chapterIdx: z.number().int().min(1).max(3),
-        hookType: z.enum(HOOK_TYPES),
+        hookType: hookTypeSchema,
         hookText: z.string().min(4).max(160),
         beats: z.array(beatItemSchema).min(3).max(6),
       }),
@@ -90,7 +116,7 @@ export const contractCallSchema = z.object({
     .array(
       z.object({
         chapterIdx: z.number().int().min(1).max(3),
-        hookType: z.enum(HOOK_TYPES),
+        hookType: hookTypeSchema,
         hookText: z.string().min(4).max(160),
       }),
     )
@@ -147,7 +173,7 @@ export function validatePlan(p: z.infer<typeof planResponseSchema>): ValidationI
   return out;
 }
 
-function buildPrompt(projectId: string, db: Db): { rules: string; user: string; chapterWords: number } {
+async function buildPrompt(projectId: string, db: Db): Promise<{ rules: string; user: string; chapterWords: number }> {
   const project = getProject(projectId, db);
   if (!project) throw new Error("项目不存在");
 
@@ -164,6 +190,23 @@ function buildPrompt(projectId: string, db: Db): { rules: string; user: string; 
   const logline = arcs.find((a) => a.kind === "logline");
   const contract = genreContract(projectId, db);
   const protagonistName = getProtagonistName(projectId, db);
+  // 总纲已经排过伏笔的话，前三章该埋/该收的 key 必须沿用，否则章纲对齐会一直报「计划里没有」
+  const fsPlan = db
+    .prepare(
+      `SELECT key, plant_chapter, due_chapter FROM foreshadow
+        WHERE project_id = ? AND (plant_chapter <= 3 OR (due_chapter IS NOT NULL AND due_chapter <= 3))
+        ORDER BY plant_chapter LIMIT 30`,
+    )
+    .all(projectId) as { key: string; plant_chapter: number; due_chapter: number | null }[];
+
+  // 写作知识库：开篇阶段取开篇钩子、前三章节奏相关方法论
+  const craftText = await renderCraftForProject(
+    projectId,
+    "opening.plan",
+    [project.genre, logline?.summary ?? "", hook?.summary ?? ""].filter(Boolean).join(" "),
+    db,
+    700,
+  );
 
   // 只保留铁律与上下文；输出格式由每次调用自己拼（现在是一章一次，格式不同）
   const rules = [
@@ -179,8 +222,10 @@ function buildPrompt(projectId: string, db: Db): { rules: string; user: string; 
     "7. 不得新增与设定冲突的势力、地名、人物。",
     "8. 必须遵守【题材契约】：开篇节拍不能把题材改成别的类型。",
     "9. 如果给了「主角姓名」，所有拍表、cast、mustHit 必须原样使用该姓名，不得改名或另起称呼。",
+    "10. 如果给了【开篇三章伏笔计划】，foreshadowOps.key 必须原样照抄，该章要埋的写 plant、该章到期的写 payoff；不要换措辞、不要另起同名伏笔。",
     "",
     renderStageSkills("opening.plan"),
+    ...(craftText ? ["", craftText] : []),
   ].join("\n");
 
   const profileLines = chars.map((c) => {
@@ -206,6 +251,15 @@ function buildPrompt(projectId: string, db: Db): { rules: string; user: string; 
     project.world_digest ?? "（未生成）",
     "",
     gf ? `【金手指】${gf.name}：${gf.summary}\n规则：${gf.rules_json}` : "",
+    fsPlan.length
+      ? [
+          "【开篇三章伏笔计划 · foreshadowOps.key 必须原样照抄】",
+          ...fsPlan.map(
+            (f) =>
+              `- 「${f.key}」：第 ${f.plant_chapter} 章埋${f.due_chapter ? `，第 ${f.due_chapter} 章回收` : ""}`,
+          ),
+        ].join("\n")
+      : "",
     "",
     "【人物】",
     profileLines.join("\n"),
@@ -335,7 +389,7 @@ export async function generatePlan(projectId: string, db: Db = ensureMigrated())
   if (!project) throw new Error("项目不存在");
   if (project.phase === "setup") throw new Error("立项还没确认，无法生成开篇方案");
 
-  const ctx = buildPrompt(projectId, db);
+  const ctx = await buildPrompt(projectId, db);
   const logUsage = (stage: string) => (u: { model: string; promptTokens: number; completionTokens: number; latencyMs: number }) => {
     db.prepare(
       `INSERT INTO llm_call_log (id, project_id, stage, model, kind, prompt_tokens, completion_tokens, latency_ms, ok, created_at)
@@ -548,6 +602,9 @@ export function confirmPlan(projectId: string, db: Db = ensureMigrated()): PlanS
         t,
       );
     }
+
+    // 开篇方案里模型自己起的伏笔 key 也登记进计划表，避免章纲对齐时报「计划里没有」
+    registerOutlineForeshadows(projectId, db);
 
     db.prepare(
       `INSERT INTO project_stage_state (project_id, stage, scope_key, status, confirmed_at, last_run_at, updated_at)

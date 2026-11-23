@@ -56,7 +56,7 @@ export async function POST(req: Request, ctx: Ctx) {
   if (!wantStream) {
     const out = [];
     for (const idx of list) {
-      const r = await writeChapter({ projectId: id, chapterIdx: idx });
+      const r = await writeChapter({ projectId: id, chapterIdx: idx, craftStage: "opening.draft" });
       await summarizeChapter(id, idx).catch(() => null);
       // 开篇三章也要有状态卡，否则第 4 章的【当前状态】是空的
       await extractChapterState(id, idx, db0).catch(() => null);
@@ -83,6 +83,7 @@ export async function POST(req: Request, ctx: Ctx) {
       const r = await writeChapter({
         projectId: id,
         chapterIdx: idx,
+        craftStage: "opening.draft",
         signal,
         onDelta: (delta, full) => emit("delta", { idx, delta, len: full.length }),
       });

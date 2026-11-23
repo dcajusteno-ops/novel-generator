@@ -150,6 +150,12 @@ export default function HomePage() {
               <span className={`h-1.5 w-1.5 rounded-full ${cfg ? "bg-ok" : "bg-warn"}`} />
               {cfg ? "模型已连接" : "模型未配置"}
             </span>
+            <Link href="/quick" className="btn-quiet text-2xs">
+              一键开书
+            </Link>
+            <Link href="/knowledge" className="btn-quiet text-2xs">
+              写作知识库
+            </Link>
             <Link href="/settings" className="btn-quiet text-2xs">
               设置
             </Link>
@@ -177,6 +183,10 @@ export default function HomePage() {
             <div className="mt-6 flex flex-wrap items-center gap-2">
               <Link href="/projects/new" className="btn-primary gap-1.5">
                 开始一本新书
+                <Chevron />
+              </Link>
+              <Link href="/quick" className="btn-ghost gap-1.5">
+                一键开书（不用管流程）
                 <Chevron />
               </Link>
               {featured && (

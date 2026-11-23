@@ -1,5 +1,6 @@
 import { generateChapterOutlines, getChapterOutlines } from "@/core/outline/chapters";
 import { volumeContractBlockers } from "@/core/outline/contract";
+import { chaptersAlignmentForProject } from "@/core/outline/align";
 import { findRunningJob, startJob } from "@/core/jobs/runner";
 import { getProject } from "@/core/db/repos/project";
 import { fail, handleError, ok, readJson } from "@/server/http";
@@ -15,7 +16,7 @@ export async function GET(_req: Request, ctx: Ctx) {
     const { id } = await ctx.params;
     const project = getProject(id);
     if (!project) return fail("NOT_FOUND", "项目不存在", 404);
-    return ok({ state: getChapterOutlines(id) });
+    return ok({ state: getChapterOutlines(id), alignment: chaptersAlignmentForProject(id) });
   } catch (e) {
     return handleError(e);
   }
@@ -58,7 +59,7 @@ export async function POST(req: Request, ctx: Ctx) {
 
     if (body.sync) {
       const result = await generateChapterOutlines(id, { from, to });
-      return ok({ ...result, state: getChapterOutlines(id) });
+      return ok({ ...result, state: getChapterOutlines(id), alignment: chaptersAlignmentForProject(id) });
     }
 
     const already = findRunningJob(id, "chapter.outline");

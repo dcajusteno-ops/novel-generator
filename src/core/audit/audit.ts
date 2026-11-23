@@ -8,6 +8,7 @@ import { now, ulid } from "../util/id.ts";
 import { genreContract } from "../recipes/context.ts";
 import type { JobProgress } from "../jobs/runner.ts";
 import { verifyContinuity } from "../continuity/verify.ts";
+import { renderCraftForProject } from "../craft/retrieval.ts";
 
 const evidenceSchema = z.object({
   chapter: z.number().int().min(1),
@@ -528,6 +529,11 @@ export function auditIssueOrder(a: AuditIssue, b: AuditIssue): number {
   return SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity];
 }
 
+/** 把写作知识库拼到审校系统提示后面（导出便于测试注入是否生效） */
+export function appendAuditCraft(base: string, craft: string): string {
+  return craft ? `${base}\n\n${craft}` : base;
+}
+
 const SYSTEM_CHUNK = [
   "你是这部小说的连续性审校。只找硬伤，不做文笔评价，不提剧情偏好。",
   "下面每章会给章纲、摘要和正文节选。摘要只用于定位，不能作为报错依据；必须按正文节选核对。",
@@ -813,6 +819,23 @@ export async function runAudit(
     .filter(Boolean)
     .join("\n");
 
+  // 写作知识库：单章检测取「章节质检」方法论；整本检测再叠上「全文检测」的方法论
+  const wholeBook = scope.length === written.length && from === minIdx && to === maxIdx;
+  const auditCraft = await renderCraftForProject(
+    projectId,
+    "chapter.audit",
+    [projectRow?.genre ?? "", projectRow?.channel ?? "", ...scope.slice(0, 4).map((c) => outlines.get(c.chapter_idx) ?? "")]
+      .filter(Boolean)
+      .join(" "),
+    db,
+    600,
+  );
+  const wholeCraft = wholeBook
+    ? await renderCraftForProject(projectId, "wholebook.audit", `${projectRow?.title ?? ""} ${projectRow?.genre ?? ""} 整书 一致性 体检 伏笔`, db, 600)
+    : "";
+  const craftText = [auditCraft, wholeCraft].filter(Boolean).join("\n\n");
+  const withCraft = (base: string): string => appendAuditCraft(base, craftText);
+
   const local = collectLocalIssues(projectId, from, to, db, rows, scope, outlines, volumeRows);
 
   if (opts.mode === "facts") {
@@ -911,7 +934,7 @@ export async function runAudit(
           timeoutMs: 240_000,
           repairs: attempt === 0 ? 1 : 0,
           signal: ctx.signal,
-          system: SYSTEM_CHUNK,
+          system: withCraft(SYSTEM_CHUNK),
           user: `${bookContext}\n\n以下是第 ${chunk.from}–${chunk.to} 章。请找出这些章节内部以及它们之间的连续性硬伤。每条问题都要引用正文原句作为证据。\n\n${text}`,
           onUsage: (u) => logUsage(db, projectId, `audit.chunk.${chunk.from}-${chunk.to}`, u),
         });
@@ -954,7 +977,7 @@ export async function runAudit(
           timeoutMs: 240_000,
           repairs: attempt === 0 ? 1 : 0,
           signal: ctx.signal,
-          system: SYSTEM_GLOBAL,
+          system: withCraft(SYSTEM_GLOBAL),
           user: `${bookContext}\n\n以下是全书的章节摘要。请只列出值得回正文核对的跨章可疑事实对，不要直接下结论。\n\n${lines}`,
           onUsage: (u) => logUsage(db, projectId, `audit.global.${from}-${to}`, u),
         });
@@ -1013,7 +1036,7 @@ export async function runAudit(
             timeoutMs: 240_000,
             repairs: attempt === 0 ? 1 : 0,
             signal: ctx.signal,
-            system: SYSTEM_VERIFY_GLOBAL,
+            system: withCraft(SYSTEM_VERIFY_GLOBAL),
             user: [
               bookContext,
               `【待核对线索】\n${list}`,

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { itemStatusSchema } from "../schema/tolerant.ts";
 import type { Db } from "../db/driver.ts";
 import { tx } from "../db/tx.ts";
 import { ensureMigrated } from "../db/migrate.ts";
@@ -66,6 +67,37 @@ export const bookContractSchema = z.object({
 
 export type BookContract = z.infer<typeof bookContractSchema>;
 
+export const ITEM_CHANGES = ["gain", "lose", "use", "destroy", "repair", "keep"] as const;
+export type ItemChange = (typeof ITEM_CHANGES)[number];
+
+/**
+ * 模型经常自己发挥成 keep / maintain / 持有 这类说法，直接删掉会让整卷卷纲报废。
+ * 这里把常见同义写法收敛到枚举上，认不出来的才算错。
+ */
+const ITEM_CHANGE_ALIASES: Record<string, ItemChange> = {
+  gain: "gain", get: "gain", got: "gain", obtain: "gain", obtained: "gain", acquire: "gain", acquired: "gain", pickup: "gain",
+  获得: "gain", 得到: "gain", 拾取: "gain", 取得: "gain", 收取: "gain",
+  lose: "lose", lost: "lose", loss: "lose", 失去: "lose", 丢失: "lose", 失手: "lose", 流失: "lose",
+  use: "use", used: "use", consume: "use", consumed: "use", 使用: "use", 消耗: "use", 动用: "use", 用掉: "use",
+  destroy: "destroy", destroyed: "destroy", break: "destroy", broken: "destroy", 销毁: "destroy", 损毁: "destroy", 毁掉: "destroy",
+  repair: "repair", repaired: "repair", fix: "repair", fixed: "repair", restore: "repair", restored: "repair", 修复: "repair", 修好: "repair",
+  keep: "keep", kept: "keep", hold: "keep", held: "keep", retain: "keep", retained: "keep", maintain: "keep", maintained: "keep",
+  unchanged: "keep", none: "keep", 不变: "keep", 保留: "keep", 持有: "keep", 维持: "keep",
+};
+
+export const itemChangeSchema = z.string().transform((raw, ctx) => {
+  const key = raw.trim().toLowerCase();
+  const hit = ITEM_CHANGE_ALIASES[key];
+  if (!hit) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: `物品变化只接受 ${ITEM_CHANGES.join(" / ")}，收到「${raw}」`,
+    });
+    return z.NEVER;
+  }
+  return hit;
+});
+
 export const volumeContractSchema = z.object({
   numbers: z
     .array(
@@ -82,7 +114,7 @@ export const volumeContractSchema = z.object({
     .array(
       z.object({
         name: z.string().min(1).max(20),
-        change: z.enum(["gain", "lose", "use", "destroy", "repair"]),
+        change: itemChangeSchema,
         chapter: z.number().int().min(1),
       }),
     )
@@ -97,7 +129,7 @@ export type VolumeContract = z.infer<typeof volumeContractSchema>;
 export const chapterContractSchema = z.object({
   numbersAfter: z.array(z.object({ metric: z.string().min(1).max(20), value: z.number() })).max(8),
   itemsAfter: z
-    .array(z.object({ name: z.string().min(1).max(30), status: z.enum(["held", "lost", "used", "destroyed", "unknown"]), holder: optStr(20) }))
+    .array(z.object({ name: z.string().min(1).max(30), status: itemStatusSchema, holder: optStr(20) }))
     .max(12)
     .optional(),
   rankAfter: optStr(20),
@@ -202,7 +234,28 @@ export function numbersIn(text: string): number[] {
 
 const CHANGE_WORDS = /收[入到]|得到|获得|奖励|进账|赚|领取|返还|退回|扣除|消耗|花费|支出|支付|付出|损失|失去|买|卖|兑换|充值|补偿|罚/;
 const RESET_WORDS = /重置|刷新|重新计时|重新开始|续命|清零|恢复|补满/;
-const REACQUIRE_WORDS = /拿回|找回|修复|重铸|再得|获得|捡回|赎回|夺回|取回/;
+
+/** 倒计时的身份：去掉「倒计时/剩余时间」这类后缀与标点，只留下真正的名字。
+ *  一个故事里常同时跑着两三个倒计时（隐藏任务 72 小时、联盟介入 24 小时），
+ *  名字不同的本来就不该放在一起比大小。 */
+function countdownKey(what: string): string {
+  return what
+    .replace(/倒计时|剩余时间|剩余|时限|期限|截止时间|时间/g, "")
+    .replace(/[\s「」『』（）()【】·:：,，、。.!！?？"']/g, "")
+    .toLowerCase();
+}
+
+function sameCountdown(a: string, b: string): boolean {
+  const ka = countdownKey(a);
+  const kb = countdownKey(b);
+  if (!ka || !kb) return true; // 没有名字时保守地当作同一个
+  return ka === kb || ka.includes(kb) || kb.includes(ka);
+}
+// 一处定义、两处使用：拉直（reconcile）与校验（validate）必须认同一批词，
+// 否则会出现「拉直时算合法拿回、校验时又说没写怎么拿回」的自相矛盾。
+export const RECOVER_WORDS =
+  /拿回|取回|找回|捡回|修复|修好|赎|归还|重新获得|获得|得到|捡到|买到|重铸|再得|夺回/;
+const REACQUIRE_WORDS = RECOVER_WORDS;
 const DOWNGRADE_WORDS = /跌落|降级|跌回|打落|废去|剥夺/;
 
 function textOf(item: { goal: string; scenes: string[]; conflict: string; infoGain: string; mustHit: string[]; hookText?: string; advances?: string }): string {
@@ -338,6 +391,22 @@ export function renderVolumeContract(vc: VolumeContract | null, volIdx: number):
   return lines.join("\n");
 }
 
+/**
+ * 上一卷卷末状态：下一卷的起点必须接在这里，否则数值会凭空跳变。
+ * 写卷纲时喂给模型，校验时用来核对跨卷接续。
+ */
+export function renderVolumeContractEnd(vc: VolumeContract | null, volIdx: number): string {
+  if (!vc) return "";
+  const lines: string[] = [`【第 ${volIdx} 卷卷末状态 · 本卷起点必须从这里接上】`];
+  for (const n of vc.numbers) lines.push(`${n.metric}：卷末 ${n.end}`);
+  if (vc.items?.length) {
+    lines.push(`物品：${vc.items.map((i) => `${i.name}（第 ${i.chapter} 章 ${i.change}）`).join("、")}`);
+  }
+  if (vc.rank) lines.push(`阶位：卷末 ${vc.rank.end}`);
+  if (vc.countdown?.end != null) lines.push(`倒计时：卷末 ${vc.countdown.end}`);
+  return lines.join("\n");
+}
+
 // ---------------------------------------------------------------- chapter
 
 export interface ChapterContractInput extends ChapterContract {
@@ -348,6 +417,180 @@ export interface ChapterContractInput extends ChapterContract {
   infoGain: string;
   mustHit: string[];
   hookText?: string;
+}
+
+// ------------------------------------------------- 章纲数值对账
+
+/** 文本里有没有「花钱/进账/扣除」这类说法：有就说明作者写过收支，数值可以按模型写的走。 */
+export function mentionsChange(text: string): boolean {
+  return numbersIn(text).length > 0 || CHANGE_WORDS.test(text);
+}
+
+/** 本卷每一章的数值收支计划（来自卷纲 resourcePlan 的 income/spends）。 */
+export function chapterPlanOf(
+  volume: VolumeContract | null,
+): Map<number, { metric: string; amount: number; why?: string }[]> {
+  const plan = new Map<number, { metric: string; amount: number; why?: string }[]>();
+  for (const n of volume?.numbers ?? []) {
+    for (const x of n.income ?? []) {
+      const list = plan.get(x.chapter) ?? [];
+      list.push({ metric: n.metric, amount: Math.abs(x.amount), why: x.why });
+      plan.set(x.chapter, list);
+    }
+    for (const x of n.spends ?? []) {
+      const list = plan.get(x.chapter) ?? [];
+      list.push({ metric: n.metric, amount: -Math.abs(x.amount), why: x.why });
+      plan.set(x.chapter, list);
+    }
+  }
+  return plan;
+}
+
+/** 给章纲提示词看的「哪一章该动数值」清单：模型只需要在这些章写收支。 */
+export function renderChapterPlan(
+  volume: VolumeContract | null,
+  from: number,
+  to: number,
+): string {
+  const plan = chapterPlanOf(volume);
+  const lines: string[] = [];
+  const chapters = [...plan.keys()].filter((c) => c >= from && c <= to).sort((a, b) => a - b);
+  for (const c of chapters) {
+    const list = plan.get(c)!;
+    lines.push(
+      `第 ${c} 章：` +
+        list
+          .map((d) => `${d.metric} ${d.amount >= 0 ? "+" : ""}${d.amount}${d.why ? `（${d.why}）` : ""}`)
+          .join("、"),
+    );
+  }
+  const items = (volume?.items ?? []).filter((i) => i.chapter >= from && i.chapter <= to);
+  for (const i of items) lines.push(`第 ${i.chapter} 章：物品「${i.name}」${i.change}`);
+  if (lines.length === 0) return "";
+  return [
+    "【本卷收支计划 · 数值只能在这些章变动】",
+    ...lines.map((l) => `- ${l}`),
+    "没列到的章：numbersAfter 里的数值必须与上一章相同，不要凭空加减；要写收支就必须在这一章的 mustHit/scenes 里写清来源。",
+  ].join("\n");
+}
+
+const ITEM_STATUS_OF_CHANGE: Record<string, string> = {
+  gain: "held",
+  repair: "held",
+  keep: "held",
+  lose: "lost",
+  use: "used",
+  destroy: "destroyed",
+};
+
+
+/**
+ * 章纲数值对账：模型常凭空加减数值、或把用掉的东西又写成「持有」。
+ * 卷纲已经有确定的收支计划，所以这里按计划把章纲里的数值链拉直：
+ * - 计划里这一章没有收支 → 该指标必须等于上一章值，改回计划值；
+ * - 计划里有收支 → 该章必须带上这个指标，缺了就补上计划值；
+ * - 物品：计划没写拿回/修复，就不能从 used/destroyed 变回 held。
+ * 作者真写了收支（文本里出现数字或收支词）时以模型为准，只把链条接到新值上。
+ */
+export function reconcileChapterStates(
+  items: ChapterContractInput[],
+  opts: {
+    volume: VolumeContract | null;
+    prev: ChapterContract | null;
+    from: number;
+    to: number;
+    /** 全书契约：只用来把数值夹进上下限（例如积分不能为负、怨气消散度不超过 100）。 */
+    book?: BookContract | null;
+  },
+): { items: ChapterContractInput[]; notes: string[] } {
+  const notes: string[] = [];
+  const plan = chapterPlanOf(opts.volume);
+  const sorted = [...items].sort((a, b) => a.chapterIdx - b.chapterIdx);
+  const chain = new Map<string, number>();
+  for (const n of opts.volume?.numbers ?? []) chain.set(n.metric, n.start);
+  for (const n of opts.prev?.numbersAfter ?? []) chain.set(n.metric, n.value);
+  const statuses = new Map<string, string>();
+  for (const i of opts.prev?.itemsAfter ?? []) statuses.set(i.name, i.status);
+  for (const i of opts.volume?.items ?? []) {
+    if (i.chapter < opts.from) statuses.set(i.name, ITEM_STATUS_OF_CHANGE[i.change] ?? "held");
+  }
+
+  const out: ChapterContractInput[] = sorted.map((c) => {
+    const text = textOf(c);
+    const deltas = plan.get(c.chapterIdx) ?? [];
+    for (const d of deltas) chain.set(d.metric, (chain.get(d.metric) ?? 0) + d.amount);
+    for (const i of opts.volume?.items ?? []) {
+      if (i.chapter === c.chapterIdx) statuses.set(i.name, ITEM_STATUS_OF_CHANGE[i.change] ?? "held");
+    }
+
+    const numbersAfter = [...(c.numbersAfter ?? [])];
+    for (let idx = 0; idx < numbersAfter.length; idx++) {
+      const n = numbersAfter[idx]!;
+      const expected = chain.get(n.metric);
+      if (expected == null) continue;
+      if (Math.abs(n.value - expected) < 0.001) continue;
+      if (mentionsChange(text)) {
+        // 作者在正文里写了收支，认可他的数值，后面的章从这里接着走
+        chain.set(n.metric, n.value);
+        continue;
+      }
+      notes.push(
+        `第${c.chapterIdx}章：${n.metric} ${n.value} 与卷纲收支计划不符，已按计划改成 ${expected}`,
+      );
+      numbersAfter[idx] = { ...n, value: expected };
+    }
+    // 计划要求这一章动、但模型没写这个指标 → 补上，否则下一章起点会跳
+    for (const d of deltas) {
+      if (numbersAfter.some((n) => n.metric === d.metric)) continue;
+      const value = chain.get(d.metric);
+      if (value == null) continue;
+      numbersAfter.push({ metric: d.metric, value });
+      notes.push(`第${c.chapterIdx}章：补齐 ${d.metric} = ${value}（卷纲收支计划里这一章有变动）`);
+    }
+
+    // 夹进全书上下限：模型会把「积分」写到 -100、「怨气消散度」写到 125，
+    // 这些是硬边界（负分/超上限读者一眼看出错），按全书契约夹回去。
+    for (let idx = 0; idx < numbersAfter.length; idx++) {
+      const n = numbersAfter[idx]!;
+      const bm = opts.book?.metrics.find((m) => m.name === n.metric);
+      if (!bm) continue;
+      let value = n.value;
+      if (bm.min != null && value < bm.min) value = bm.min;
+      if (bm.max != null && value > bm.max) value = bm.max;
+      if (value === n.value) continue;
+      notes.push(`第${c.chapterIdx}章：${n.metric} ${n.value} 超出全书上下限，已夹到 ${value}`);
+      numbersAfter[idx] = { ...n, value };
+      chain.set(n.metric, value);
+    }
+
+    const itemsAfter = [...(c.itemsAfter ?? [])];
+    for (let idx = 0; idx < itemsAfter.length; idx++) {
+      const it = itemsAfter[idx]!;
+      const expected = statuses.get(it.name);
+      if (!expected || expected === it.status) continue;
+      // 模型写「持有」而计划是 used/destroyed：只有本章写了拿回/修好，才算合法找回。
+      const recovering = it.status === "held" && expected !== "held" && RECOVER_WORDS.test(text);
+      if (recovering) {
+        statuses.set(it.name, "held");
+        continue;
+      }
+      notes.push(
+        `第${c.chapterIdx}章：物品「${it.name}」${it.status} 与卷纲计划（${expected}）不符，已改回 ${expected}`,
+      );
+      itemsAfter[idx] = { ...it, status: expected as typeof it.status };
+      statuses.set(it.name, expected);
+    }
+    for (const [name, status] of statuses) {
+      if (itemsAfter.some((i) => i.name === name)) continue;
+      const planChange = (opts.volume?.items ?? []).find((i) => i.name === name && i.chapter === c.chapterIdx);
+      if (!planChange) continue;
+      itemsAfter.push({ name, status: status as never });
+    }
+
+    return { ...c, numbersAfter, ...(itemsAfter.length ? { itemsAfter } : {}) };
+  });
+
+  return { items: out, notes };
 }
 
 export function validateChapterContracts(
@@ -373,13 +616,28 @@ export function validateChapterContracts(
     for (const n of c.numbersAfter) {
       nums.add(n.value);
       const bm = opts.book?.metrics.find((m) => m.name === n.metric);
-      if (opts.book && !bm) errors.push(`第${c.chapterIdx}章：数值「${n.metric}」不在全书契约里`);
+      // 卷纲里声明的指标（例如「现实世界锚点倒计时」这种只在某几卷里走的计时器）也算合法，
+      // 不必强求它出现在全书契约的 metrics 里。
+      const inVolume = opts.volume?.numbers.some((v) => v.metric === n.metric);
+      if (opts.book && !bm && !inVolume) errors.push(`第${c.chapterIdx}章：数值「${n.metric}」不在全书契约里`);
       if (bm?.min != null && n.value < bm.min) errors.push(`第${c.chapterIdx}章：${n.metric} ${n.value} 低于下限 ${bm.min}`);
       if (bm?.max != null && n.value > bm.max) errors.push(`第${c.chapterIdx}章：${n.metric} ${n.value} 高于上限 ${bm.max}`);
       const vc = opts.volume?.numbers.find((v) => v.metric === n.metric);
       if (vc) {
-        const lo = Math.min(vc.start, vc.end);
-        const hi = Math.max(vc.start, vc.end);
+        // 「本卷区间」是本卷真的会经过的范围：除了起止点，还要算上收入/支出的中间值。
+        // 只拿 start..end 比会把「卷中一度冲到 1500、卷末回落到 500」这种正常波动判成越界。
+        const passes = [vc.start, vc.end];
+        let run = vc.start;
+        const moves = [
+          ...(vc.income ?? []).map((x) => ({ chapter: x.chapter, amount: Math.abs(x.amount) })),
+          ...(vc.spends ?? []).map((x) => ({ chapter: x.chapter, amount: -Math.abs(x.amount) })),
+        ].sort((a, b) => a.chapter - b.chapter);
+        for (const mv of moves) {
+          run += mv.amount;
+          passes.push(run);
+        }
+        const lo = Math.min(...passes);
+        const hi = Math.max(...passes);
         const pad = Math.max(Math.abs(vc.end - vc.start) * 0.15, 1);
         if (n.value < lo - pad || n.value > hi + pad) {
           errors.push(`第${c.chapterIdx}章：${n.metric} ${n.value} 超出本卷区间 ${lo}–${hi}`);
@@ -390,17 +648,24 @@ export function validateChapterContracts(
       const now = c.numbersAfter.find((n) => n.metric === metric);
       if (!now) continue;
       if (now.value !== value) {
-        const mentioned = numbersIn(text).length > 0 || CHANGE_WORDS.test(text);
+        // 卷纲收支计划里这一章本来就有这一笔，就算章纲正文没出现「获得/扣除」这类词，
+        // 也不算凭空变化——计划本身就是收支说明。
+        const planned = (opts.volume?.numbers.find((v) => v.metric === metric)?.income ?? []).some((x) => x.chapter === c.chapterIdx) ||
+          (opts.volume?.numbers.find((v) => v.metric === metric)?.spends ?? []).some((x) => x.chapter === c.chapterIdx);
+        const mentioned = planned || numbersIn(text).length > 0 || CHANGE_WORDS.test(text);
         if (!mentioned) errors.push(`第${c.chapterIdx}章：${metric} 从 ${value} 变到 ${now.value}，但本章没有写明收支`);
       }
     }
-    const countdown = c.timeLeftAfter?.find((t) => /倒计时|剩余时间/.test(t.what));
+    const countdown = c.timeLeftAfter?.find((t) => /倒计时|剩余时间|时限|期限/.test(t.what));
     if (countdown && opts.prev?.timeLeftAfter) {
-      const prevT = opts.prev.timeLeftAfter.find((t) => /倒计时|剩余时间/.test(t.what));
+      // 只跟「同名的那个倒计时」比：一章里可能同时跑着隐藏任务 72 小时、联盟介入 24 小时，
+      // 名字不同不是增加，是另一个计时器。
+      const prevT = opts.prev.timeLeftAfter.find((t) => sameCountdown(t.what, countdown.what));
       const a = prevT ? toSeconds(prevT.at) : null;
       const b = toSeconds(countdown.at);
-      if (a != null && b != null && b > a && !RESET_WORDS.test(text)) {
-        errors.push(`第${c.chapterIdx}章：倒计时从 ${prevT!.at} 增加到 ${countdown.at}，但本章没有写明重置原因`);
+      // 上一章已经走完（0:00）的倒计时，本章重新给一个期限＝开了新一期，不是倒流。
+      if (prevT && a != null && a > 0 && b != null && b > a && !RESET_WORDS.test(text)) {
+        errors.push(`第${c.chapterIdx}章：倒计时「${countdown.what}」从 ${prevT.at} 增加到 ${countdown.at}，但本章没有写明重置原因`);
       }
     }
     for (const it of c.itemsAfter ?? []) {
@@ -539,6 +804,9 @@ export function checkStateDrift(projectId: string, chapterIdx: number, db: Db): 
     // 状态卡只登记「本章有明确状态变化」的物品（且上限 8 条）。没登记不等于正文写错，
     // 拿缺席当矛盾会让每章结算都报假偏差；只有状态卡明确记了不同状态才算冲突。
     if (!got) continue;
+    // 章纲写 unknown＝这一章没追踪该物品（或模型自己也不确定），不能当矛盾；
+    // 正文状态卡写 unknown 同理。只有两边都是明确状态、且不一致才算冲突。
+    if (want.status === "unknown" || got.status === "unknown") continue;
     if (got.status !== want.status) {
       drift.push(`物品「${want.name}」：章纲写 ${want.status}，正文为 ${got.status}`);
     }

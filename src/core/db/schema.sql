@@ -895,3 +895,135 @@ CREATE INDEX IF NOT EXISTS idx_volume_outline_detail_pid ON volume_outline_detai
 CREATE INDEX IF NOT EXISTS idx_ch_pid ON chapter(project_id, chapter_idx);
 CREATE INDEX IF NOT EXISTS idx_fs_pid ON foreshadow(project_id, status);
 CREATE INDEX IF NOT EXISTS idx_dir_pid ON directive(project_id, active);
+
+-- ---------------------------------------------------------------- 小说知识库
+-- 项目级「人物 / 地点 / 势力 / 物品 / 力量体系 / 术语 / 事件 / 规则」词条。
+-- 与 setting_entry（总览生成的结构化设定）、character（本书角色）、story_fact（全书事实）互补：
+-- 知识库是作者可编辑、可追溯、可注入写作上下文的统一资料层。
+CREATE TABLE IF NOT EXISTS kb_entry (
+  id            TEXT PRIMARY KEY,
+  project_id    TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+  kind          TEXT NOT NULL CHECK(kind IN ('character','location','faction','item','power','term','event','rule','other')),
+  name          TEXT NOT NULL,
+  aliases_json  TEXT NOT NULL DEFAULT '[]',
+  summary       TEXT NOT NULL DEFAULT '',
+  detail        TEXT NOT NULL DEFAULT '',
+  tags_json     TEXT NOT NULL DEFAULT '[]',
+  status        TEXT NOT NULL DEFAULT 'canon' CHECK(status IN ('canon','draft','archived')),
+  importance    INTEGER NOT NULL DEFAULT 3 CHECK(importance BETWEEN 1 AND 5),
+  locked        INTEGER NOT NULL DEFAULT 0,
+  first_chapter INTEGER,
+  source        TEXT NOT NULL DEFAULT 'manual' CHECK(source IN ('manual','outline','chapter','sync','import')),
+  source_ref    TEXT,
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL,
+  UNIQUE(project_id, kind, name)
+) STRICT;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_kb_source_ref ON kb_entry(project_id, source_ref);
+CREATE INDEX IF NOT EXISTS idx_kb_entry_pid ON kb_entry(project_id, kind, importance);
+CREATE INDEX IF NOT EXISTS idx_kb_entry_name ON kb_entry(project_id, name);
+
+CREATE TABLE IF NOT EXISTS kb_relation (
+  id         TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+  from_id    TEXT NOT NULL REFERENCES kb_entry(id) ON DELETE CASCADE,
+  to_id      TEXT NOT NULL REFERENCES kb_entry(id) ON DELETE CASCADE,
+  kind       TEXT NOT NULL CHECK(kind IN ('ally','rival','family','belongs','owns','located','causes','knows','other')),
+  note       TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  UNIQUE(project_id, from_id, to_id, kind)
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_kb_rel_pid ON kb_relation(project_id, from_id);
+CREATE INDEX IF NOT EXISTS idx_kb_rel_to ON kb_relation(project_id, to_id);
+
+CREATE TABLE IF NOT EXISTS kb_mention (
+  id          TEXT PRIMARY KEY,
+  project_id  TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+  entry_id    TEXT NOT NULL REFERENCES kb_entry(id) ON DELETE CASCADE,
+  chapter_idx INTEGER NOT NULL,
+  count       INTEGER NOT NULL DEFAULT 0,
+  first_quote TEXT NOT NULL DEFAULT '',
+  updated_at  INTEGER NOT NULL,
+  UNIQUE(entry_id, chapter_idx)
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_kb_mention_pid ON kb_mention(project_id, chapter_idx);
+
+-- ---------------------------------------------------------------- 写作知识库（全局）
+-- 供「生成小说」时检索注入：方法论 / 拆书案例 / 素材片段 / 设定资产 / 题材模板。
+-- 与项目级 kb_entry（某本书自己的设定）分开：这里是跨书复用的写作知识，不随项目删除。
+CREATE TABLE IF NOT EXISTS craft_doc (
+  id           TEXT PRIMARY KEY,
+  kind         TEXT NOT NULL CHECK(kind IN ('methodology','case','fragment','asset','template')),
+  title        TEXT NOT NULL,
+  summary      TEXT NOT NULL DEFAULT '',
+  body         TEXT NOT NULL DEFAULT '',
+  tags_json    TEXT NOT NULL DEFAULT '[]',
+  channel      TEXT NOT NULL DEFAULT '' CHECK(channel IN ('','男频','女频')),
+  genre        TEXT NOT NULL DEFAULT '',
+  stage        TEXT NOT NULL DEFAULT '',
+  source       TEXT NOT NULL CHECK(source IN ('manual','import','extract','skills','builtin','sync')),
+  source_ref   TEXT NOT NULL DEFAULT '',
+  status       TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','archived')),
+  importance   INTEGER NOT NULL DEFAULT 3 CHECK(importance BETWEEN 1 AND 5),
+  locked       INTEGER NOT NULL DEFAULT 0 CHECK(locked IN (0,1)),
+  usage_count  INTEGER NOT NULL DEFAULT 0,
+  last_used_at INTEGER,
+  bigram_text  TEXT NOT NULL DEFAULT '',
+  created_at   INTEGER NOT NULL,
+  updated_at   INTEGER NOT NULL
+) STRICT;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_craft_source ON craft_doc(source, source_ref) WHERE source_ref <> '';
+CREATE INDEX IF NOT EXISTS idx_craft_kind ON craft_doc(kind, status, importance);
+CREATE INDEX IF NOT EXISTS idx_craft_stage ON craft_doc(stage, status);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS craft_fts USING fts5(
+  bigram_text,
+  content='craft_doc',
+  content_rowid='rowid',
+  tokenize='unicode61'
+);
+
+CREATE TRIGGER IF NOT EXISTS trg_craft_ai AFTER INSERT ON craft_doc BEGIN
+  INSERT INTO craft_fts(rowid, bigram_text) VALUES (new.rowid, new.bigram_text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_craft_ad AFTER DELETE ON craft_doc BEGIN
+  INSERT INTO craft_fts(craft_fts, rowid, bigram_text)
+    VALUES ('delete', old.rowid, old.bigram_text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_craft_au AFTER UPDATE ON craft_doc BEGIN
+  INSERT INTO craft_fts(craft_fts, rowid, bigram_text)
+    VALUES ('delete', old.rowid, old.bigram_text);
+  INSERT INTO craft_fts(rowid, bigram_text) VALUES (new.rowid, new.bigram_text);
+END;
+
+-- 拆书任务（全局，不绑项目）：拆别人的书 → 只存方法与证据位置，不存原文
+CREATE TABLE IF NOT EXISTS craft_job (
+  id            TEXT PRIMARY KEY,
+  kind          TEXT NOT NULL DEFAULT 'deconstruct'
+                CHECK (kind IN ('deconstruct')),
+  title         TEXT NOT NULL DEFAULT '',
+  status        TEXT NOT NULL DEFAULT 'running'
+                CHECK (status IN ('running','done','failed','cancelled')),
+  progress_json TEXT,
+  result_json   TEXT,
+  error_json    TEXT,
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_craft_job ON craft_job(created_at DESC);
+
+-- 写作知识库向量（可选能力）：只有配置了 NOVEL_EMBED_MODEL 才会写入。
+-- 向量按 doc_id 缓存，doc 更新后 updated_at 落后于 craft_doc.updated_at 就重算。
+CREATE TABLE IF NOT EXISTS craft_vec (
+  doc_id     TEXT PRIMARY KEY REFERENCES craft_doc(id) ON DELETE CASCADE,
+  model      TEXT NOT NULL,
+  dim        INTEGER NOT NULL,
+  vec        BLOB NOT NULL,
+  updated_at INTEGER NOT NULL
+) STRICT;

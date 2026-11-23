@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { itemStatusSchema } from "../schema/tolerant.ts";
 import { createHash } from "node:crypto";
 import type { Db } from "../db/driver.ts";
 import { ensureMigrated } from "../db/migrate.ts";
@@ -24,7 +25,7 @@ const numberSchema = z.object({
 
 const itemSchema = z.object({
   name: z.string().min(1).max(30),
-  status: z.enum(["held", "lost", "used", "destroyed", "unknown"]),
+  status: itemStatusSchema,
   holder: z.string().max(30).optional(),
   quote: z.string().min(2).max(120),
 });

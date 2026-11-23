@@ -11,6 +11,7 @@ import { syncForeshadowStatus } from "../outline/foreshadowSync.ts";
 import { indexDoc } from "../db/fts.ts";
 import { buildGateContext } from "../quality/context.ts";
 import { buildChapterContext } from "../context/chapterContext.ts";
+import { refreshMentionsForChapter } from "../knowledge/knowledge.ts";
 import { resolveChapterBudget } from "./budget.ts";
 import { trimChapterToBudget } from "./trim.ts";
 import { pruneChapterVersions } from "./versions.ts";
@@ -25,6 +26,8 @@ export interface WriteOptions {
   useWriterModel?: boolean;
   /** 生成过程中的轻提示（续写、压缩），供批量任务写进进度 */
   onNotice?: (message: string) => void;
+  /** 写作知识库的注入阶段：黄金三章起草用 opening.draft，其余用 chapter */
+  craftStage?: "chapter" | "opening.draft";
 }
 
 export interface WriteResult {
@@ -84,7 +87,7 @@ export async function writeChapter(opts: WriteOptions, db: Db = ensureMigrated()
   const { projectId, chapterIdx } = opts;
   const cfg = requireLlm(db);
 
-  const ctx = buildChapterContext(projectId, chapterIdx, db);
+  const ctx = await buildChapterContext(projectId, chapterIdx, db, { craftStage: opts.craftStage });
   const row = ensureChapterRow(projectId, chapterIdx, db);
   const t0 = now();
 
@@ -292,6 +295,12 @@ export async function writeChapter(opts: WriteOptions, db: Db = ensureMigrated()
     `INSERT INTO chapter_version (id, chapter_id, version, content, word_count, source, note, created_at)
      VALUES (?, ?, ?, ?, ?, 'gen', ?, ?)`,
   ).run(ulid(), row.id, version, cleaned, cjk, aborted ? "生成中断，保留部分内容" : null, t1);
+  // 知识库引用统计：写完一章就自动刷本章，不再需要手点「扫正文引用」
+  try {
+    refreshMentionsForChapter(projectId, chapterIdx, db);
+  } catch {
+    /* 引用统计失败不影响正文落库 */
+  }
   try {
     pruneChapterVersions(projectId, chapterIdx, db);
   } catch {

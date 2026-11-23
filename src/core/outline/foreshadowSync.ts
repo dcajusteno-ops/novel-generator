@@ -207,3 +207,54 @@ export function syncForeshadowStatus(
   result.stillOpen = rows.filter((r) => !TERMINAL.has(r.status)).length;
   return result;
 }
+
+/**
+ * 反过来补齐：章纲里 plant 了、但 foreshadow 表里没登记的 key，补一行。
+ *
+ * 之前只有「全书大纲」和「开篇取 canon」会建 foreshadow 行，而章纲/开篇方案是模型
+ * 自己起 key 的——两边措辞一旦不同，就出现「章纲埋了、计划里没有」或反过来的假偏差。
+ * 这里以章纲为准把缺的行补上，plant_chapter 取第一次 plant 的章，due 留空（后续由
+ * 大纲重排或人工补）。幂等：已有同名 key 不动。
+ */
+export function registerOutlineForeshadows(
+  projectId: string,
+  db: Db = ensureMigrated(),
+): { created: number; scanned: number } {
+  const rows = db
+    .prepare(
+      `SELECT chapter_idx, foreshadow_ops_json FROM outline_chapter
+        WHERE project_id = ? ORDER BY chapter_idx`,
+    )
+    .all(projectId) as { chapter_idx: number; foreshadow_ops_json: string | null }[];
+  const known = new Set(
+    (db.prepare(`SELECT key FROM foreshadow WHERE project_id = ?`).all(projectId) as { key: string }[]).map((r) =>
+      r.key.trim(),
+    ),
+  );
+  const firstPlant = new Map<string, number>();
+  for (const row of rows) {
+    let ops: ForeshadowOp[] = [];
+    try {
+      ops = JSON.parse(row.foreshadow_ops_json ?? "[]") as ForeshadowOp[];
+    } catch {
+      ops = [];
+    }
+    for (const op of ops) {
+      const key = (op.key ?? "").trim();
+      if (!key || op.action !== "plant") continue;
+      if (!firstPlant.has(key)) firstPlant.set(key, row.chapter_idx);
+    }
+  }
+  let created = 0;
+  const now = Date.now();
+  for (const [key, chapterIdx] of firstPlant) {
+    if (known.has(key)) continue;
+    db.prepare(
+      `INSERT INTO foreshadow (id, project_id, key, title, plant_chapter, due_chapter, open_priority, status, note, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, NULL, 'small', 'planned', '由章纲补齐（模型自己起的 key）', ?, ?)`,
+    ).run(ulid(), projectId, key, key, chapterIdx, now, now);
+    known.add(key);
+    created += 1;
+  }
+  return { created, scanned: rows.length };
+}
