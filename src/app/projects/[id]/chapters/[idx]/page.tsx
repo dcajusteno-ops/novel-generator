@@ -2,7 +2,7 @@
 import { dialogAlert, dialogConfirm, dialogPrompt } from "@/components/ui/AppDialog.tsx";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 interface Gate {
@@ -134,7 +134,9 @@ const STATUS_LABEL: Record<string, string> = {
 
 export default function ChapterEditor() {
   const params = useParams<{ id: string; idx: string }>();
+  const router = useRouter();
   const { id, idx } = params;
+  const idxNum = Number(idx) || 1;
   const [data, setData] = useState<ChapterData | null>(null);
   const [draft, setDraft] = useState("");
   const [dirty, setDirty] = useState(false);
@@ -486,7 +488,7 @@ export default function ChapterEditor() {
 
   async function cleanMarkdown() {
     if (dirty) {
-      setError("先保存当前修改，再清理格式");
+      setError("先保存当前修改，再清洗正文");
       return;
     }
     setCleaning(true);
@@ -496,12 +498,29 @@ export default function ChapterEditor() {
       const res = await fetch(`/api/projects/${id}/chapters/${idx}/clean`, { method: "POST" });
       const json = (await res.json()) as {
         ok: boolean;
-        data?: { changed: boolean; before: number; after: number };
+        data?: {
+          changed: boolean;
+          before: number;
+          after: number;
+          brokenChars?: number;
+          droppedParagraphs?: number;
+          droppedNear?: number;
+          mergedVariants?: number;
+        };
         error?: { message: string };
       };
-      if (!json.ok || !json.data) throw new Error(json.error?.message ?? "清理失败");
+      if (!json.ok || !json.data) throw new Error(json.error?.message ?? "清洗失败");
       const r = json.data;
-      setNotice(r.changed ? `已清理 markdown 格式：${r.before} → ${r.after} 字` : "没有发现 markdown 格式");
+      if (!r.changed) {
+        setNotice("正文很干净，没有需要清洗的内容");
+      } else {
+        const bits: string[] = [];
+        if (r.brokenChars) bits.push(`修掉 ${r.brokenChars} 个乱码字符`);
+        if (r.droppedParagraphs) bits.push(`删掉 ${r.droppedParagraphs} 段复读`);
+        if (r.droppedNear) bits.push(`删掉 ${r.droppedNear} 段近似复读`);
+        if (r.mergedVariants) bits.push(`合并 ${r.mergedVariants} 段变体`);
+        setNotice(`已清洗正文：${r.before} → ${r.after} 字（${bits.join("，")}）`);
+      }
       await load();
     } catch (e) {
       setError((e as Error).message);
@@ -607,6 +626,39 @@ export default function ChapterEditor() {
     }
   }
 
+  /** 上一章 / 下一章：没保存的修改先确认，避免切页丢稿 */
+  const goTo = useCallback(
+    async (delta: number) => {
+      const target = idxNum + delta;
+      if (target < 1) return;
+      if (dirty) {
+        const goOn = await dialogConfirm({
+          title: "还有没保存的修改",
+          message: `切到第 ${target} 章后，这里改的内容会丢。继续吗？`,
+          confirmText: "继续切换",
+        });
+        if (!goOn) return;
+      }
+      router.push(`/projects/${id}/chapters/${target}`);
+    },
+    [dirty, id, idxNum, router],
+  );
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        void goTo(-1);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        void goTo(1);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [goTo]);
+
   const ch = data?.chapter;
   const gates = data?.quality?.gates ?? [];
   const words = draft.replace(/\s/g, "").length;
@@ -631,7 +683,35 @@ export default function ChapterEditor() {
           </div>
         </div>
         <div className="flex items-center gap-2">
-          <button className="btn-ghost" onClick={generate} disabled={busy !== ""}>
+          <button
+            className="btn-quiet"
+            onClick={() => void goTo(-1)}
+            disabled={idxNum <= 1 || busy !== ""}
+            title="上一章（Alt + ←）"
+          >
+            ← 上一章
+          </button>
+          <button
+            className="btn-quiet"
+            onClick={() => void goTo(1)}
+            disabled={busy !== ""}
+            title="下一章（Alt + →）。目标章还没章纲也能进，进去点「生成本章」"
+          >
+            下一章 →
+          </button>
+          <Link href={`/projects/${id}/chapters`} className="btn-quiet" title="所有章节列表">
+            目录
+          </Link>
+          <button
+            className="btn-ghost"
+            onClick={generate}
+            disabled={busy !== ""}
+            title={
+              ch?.content
+                ? "重新生成会把右侧质量面板里没达成的项（门禁失败、章纲必达点、规则冲突、结算偏差）写进要求"
+                : "按本章章纲与上下文生成正文"
+            }
+          >
             {busy === "generate" ? "生成中…" : ch?.content ? "重新生成" : "生成本章"}
           </button>
           <button className="btn-ghost" onClick={deslop} disabled={busy !== "" || !ch?.content}>
@@ -838,9 +918,13 @@ export default function ChapterEditor() {
                     className="btn-ghost mt-2 w-full text-2xs"
                     onClick={cleanMarkdown}
                     disabled={cleaning || busy !== "" || dirty}
-                    title={dirty ? "先保存当前修改再清理" : "去掉正文里的 ** # - 代码块、表格、链接等 markdown 标记"}
+                    title={
+                      dirty
+                        ? "先保存当前修改再清洗"
+                        : "清洗正文：markdown 标记、U+FFFD 乱码（显示成 ◆ 或 �）、整段复读；不改写文字"
+                    }
                   >
-                    {cleaning ? "清理中…" : "清理 markdown 格式"}
+                    {cleaning ? "清洗中…" : "清洗正文"}
                   </button>
                 </>
               ) : (
@@ -890,8 +974,13 @@ export default function ChapterEditor() {
                 </div>
               )}
               {gates.some((g) => g.status === "fail") && (
+                <p className="mt-2 text-2xs leading-5 text-muted/50">
+                  重新生成会把这里没过的项写进要求，让模型重写时逐条兑现。
+                </p>
+              )}
+              {gates.some((g) => g.status === "fail") && (
                 <button
-                  className="btn-ghost mt-3 w-full text-2xs"
+                  className="btn-ghost mt-2 w-full text-2xs"
                   onClick={fixBySuggestions}
                   disabled={busy !== "" || dirty}
                   title={dirty ? "先保存当前修改，再按建议修改" : "把失败项回喂模型，只修这些问题"}

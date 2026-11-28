@@ -78,6 +78,8 @@ export interface AuditReport {
     outlines: number;
     summaries: number;
     failedChunks?: number;
+    /** 失败的段（如 "7-9"）：用于告诉用户到底哪几段没检出，而不是只报一个数 */
+    failedRanges?: string[];
     /** 因找不到原文依据被过滤的模型问题数 */
     unverified?: number;
     /** 模型原始报出的问题数（未过滤前） */
@@ -885,6 +887,8 @@ export async function runAudit(
   // 3 章一段：配合 auditText 全文覆盖，单段约 2 万字，避免超长导致截断或超时
   const chunkSize = 3;
   let failedChunks = 0;
+  const failedRanges: string[] = [];
+  const failedReasons: string[] = [];
   const chunks: { from: number; to: number; items: typeof scope }[] = [];
   for (let i = 0; i < scope.length; i += chunkSize) {
     const items = scope.slice(i, i + chunkSize);
@@ -923,7 +927,18 @@ export async function runAudit(
       .join("\n\n");
 
     let done = false;
-    for (let attempt = 0; attempt < 2 && !done; attempt++) {
+    let lastError = "";
+    for (let attempt = 0; attempt < 3 && !done; attempt++) {
+      // 第三次换更短的正文节选：整段 3 章全量偶尔会把模型逼到输出超限、
+      // schema 校验失败，缩到 2600 字通常能拿到一批问题，比整段放弃好。
+      const body = attempt < 2 ? text : chunk.items
+        .map((c) => {
+          const goal = outlines.get(c.chapter_idx);
+          return [`【第${c.chapter_idx}章${c.title ? `《${c.title}》` : ""}】`, `章纲目标：${goal || "（无）"}`, "正文（检测依据）：", auditText(c.content, 2600)]
+            .filter(Boolean)
+            .join("\n");
+        })
+        .join("\n\n");
       try {
         const { value } = await callJson({
           cfg,
@@ -935,7 +950,7 @@ export async function runAudit(
           repairs: attempt === 0 ? 1 : 0,
           signal: ctx.signal,
           system: withCraft(SYSTEM_CHUNK),
-          user: `${bookContext}\n\n以下是第 ${chunk.from}–${chunk.to} 章。请找出这些章节内部以及它们之间的连续性硬伤。每条问题都要引用正文原句作为证据。\n\n${text}`,
+          user: `${bookContext}\n\n以下是第 ${chunk.from}–${chunk.to} 章。请找出这些章节内部以及它们之间的连续性硬伤。每条问题都要引用正文原句作为证据。\n\n${body}`,
           onUsage: (u) => logUsage(db, projectId, `audit.chunk.${chunk.from}-${chunk.to}`, u),
         });
         for (const it of value.issues) {
@@ -948,10 +963,15 @@ export async function runAudit(
         done = true;
       } catch (e) {
         if (ctx.signal.aborted) throw new Error("已停止");
+        lastError = (e as Error)?.message ?? "未知错误";
       }
     }
     // 重试后仍失败：计入覆盖率，而不是伪装成一条「问题」
-    if (!done) failedChunks += 1;
+    if (!done) {
+      failedChunks += 1;
+      if (failedRanges.length < 8) failedRanges.push(`${chunk.from}-${chunk.to}`);
+      if (failedReasons.length < 3 && lastError) failedReasons.push(lastError.slice(0, 120));
+    }
   }
 
   // 跨段线索：先用一句话摘要筛可疑章节对，再回正文逐条核对，避免摘要直接变成「问题」
@@ -1079,6 +1099,7 @@ export async function runAudit(
       outlines: scope.filter((c) => outlines.has(c.chapter_idx)).length,
       summaries: scope.filter((c) => summaries.has(c.chapter_idx)).length,
       failedChunks,
+      failedRanges: failedRanges.length ? failedRanges : undefined,
       unverified: grounded.unverified,
       rawLlm,
     },

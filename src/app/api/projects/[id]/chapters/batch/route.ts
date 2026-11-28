@@ -6,6 +6,7 @@ import { digestChapter } from "@/core/chapters/digest";
 import { extractLedger } from "@/core/ledger/ledger";
 import { generateChapterOutlines } from "@/core/outline/chapters";
 import { findNextChapter, ensureVolumeOutlines } from "@/core/chapters/pipeline";
+import { autoReworkEnabled, decideRework, reworkChapter } from "@/core/chapters/rework";
 import { cancelJob, findRunningJob, getJobLive, getJobView, startJob } from "@/core/jobs/runner";
 import { getProject } from "@/core/db/repos/project";
 import { ensureMigrated } from "@/core/db/migrate";
@@ -85,6 +86,9 @@ export async function POST(req: Request, ctx: Ctx) {
           let summaryFailed = 0;
           let stateFailed = 0;
           let settleFailed = 0;
+          let reworkCount = 0;
+          const reworked = new Set<number>();
+          const autoRework = autoReworkEnabled(id, db);
 
           /** 摘要失败会让下一轮检测读到旧事实，重试一次并把失败数暴露到进度里 */
           const summarize = async (idx: number): Promise<void> => {
@@ -114,7 +118,7 @@ export async function POST(req: Request, ctx: Ctx) {
             }
           };
 
-          const settleNow = async (idx: number): Promise<void> => {
+          const settleNow = async (idx: number): Promise<string> => {
             const settled = await settleChapter(
               id,
               idx,
@@ -124,18 +128,11 @@ export async function POST(req: Request, ctx: Ctx) {
               },
               db,
             );
-            if (settled.status === "unresolved") {
-              settleFailed += 1;
-              setProgress({
-                message: `第 ${idx} 章结算未通过：${settled.note ?? "偏差未消"}`,
-                done: written.length,
-                total: count,
-              });
-            }
+            return settled.status;
           };
 
           /** 状态卡 + 章末结算：状态卡抽完先与契约/规则对账，有偏差就定点补写一次再复核 */
-          const captureState = async (idx: number): Promise<void> => {
+          const captureState = async (idx: number): Promise<string | null> => {
             let st: Awaited<ReturnType<typeof extractChapterState>> = null;
             for (let attempt = 0; attempt < 2 && !st; attempt++) {
               try {
@@ -151,9 +148,9 @@ export async function POST(req: Request, ctx: Ctx) {
                 done: written.length,
                 total: count,
               });
-              return;
+              return null;
             }
-            await settleNow(idx);
+            return await settleNow(idx);
           };
 
           let consecutiveFail = 0;
@@ -215,17 +212,63 @@ export async function POST(req: Request, ctx: Ctx) {
               },
               db,
             );
-            if (await digest(next.idx)) await settleNow(next.idx);
+            let settleStatus: string | null = null;
+            if (await digest(next.idx)) settleStatus = await settleNow(next.idx);
             else {
               await summarize(next.idx);
-              await captureState(next.idx);
+              settleStatus = await captureState(next.idx);
             }
+
+            // 结算没对平、或门禁里「必达点/事实/视角/复读/断章」挂了：按右侧未达成项把这章重写一遍（每章最多一次）
+            let finalVerdict = r.verdict;
+            let finalGates = r.gates;
+            if (autoRework && !reworked.has(next.idx)) {
+              const decision = decideRework({ settleStatus, verdict: r.verdict, gates: r.gates });
+              if (decision.needed) {
+                reworked.add(next.idx);
+                setProgress({
+                  message: `第 ${next.idx} 章：${decision.reasons.join("；")}，正在按右侧未达成项重写…`,
+                  current: next.idx,
+                  chars: 0,
+                  done: written.length,
+                  total: count,
+                });
+                try {
+                  const rw = await reworkChapter(
+                    id,
+                    next.idx,
+                    {
+                      signal,
+                      onProgress: (message) => setProgress({ message, current: next.idx, done: written.length, total: count }),
+                      onDelta: (_delta, full) => {
+                        setLiveText(full);
+                        setProgress({ current: next.idx, chars: full.length });
+                      },
+                    },
+                    db,
+                  );
+                  finalVerdict = rw.wrote.verdict;
+                  finalGates = rw.wrote.gates;
+                  settleStatus = rw.settleStatus;
+                  reworkCount += 1;
+                } catch (e) {
+                  if (!signal.aborted) {
+                    setProgress({
+                      message: `第 ${next.idx} 章自动重写失败：${(e as Error).message}（保留上一版正文）`,
+                      current: next.idx,
+                      done: written.length,
+                      total: count,
+                    });
+                  }
+                }
+              }
+            }
+            if (settleStatus === "unresolved") settleFailed += 1;
             written.push({ idx: next.idx, wordCount: r.wordCount });
 
-            // 连续两章门禁失败就停：继续写只会把错误事实带进后文，修复成本更高
             // 连续两章门禁失败就停：继续写只会把错误事实带进后文，修复成本更高。
             // 字数超限不算「写错」——它已经被压缩流程处理过，不能因此卡住整本进度。
-            const hardFail = r.verdict === "fail" && r.gates.some((g) => g.status === "fail" && g.key !== "wordCeiling");
+            const hardFail = finalVerdict === "fail" && finalGates.some((g) => g.status === "fail" && g.key !== "wordCeiling");
             consecutiveFail = hardFail ? consecutiveFail + 1 : 0;
             if (consecutiveFail >= 2) {
               setProgress({
@@ -238,7 +281,7 @@ export async function POST(req: Request, ctx: Ctx) {
             }
 
             setProgress({
-              message: `第 ${next.idx} 章完成：${r.wordCount} 字${summaryFailed ? ` · 摘要失败 ${summaryFailed} 章` : ""}${stateFailed ? ` · 状态卡失败 ${stateFailed} 章` : ""}${settleFailed ? ` · 结算未通过 ${settleFailed} 章` : ""}`,
+              message: `第 ${next.idx} 章完成：${r.wordCount} 字${summaryFailed ? ` · 摘要失败 ${summaryFailed} 章` : ""}${stateFailed ? ` · 状态卡失败 ${stateFailed} 章` : ""}${reworkCount ? ` · 自动重写 ${reworkCount} 章` : ""}${settleFailed ? ` · 结算未通过 ${settleFailed} 章` : ""}`,
               current: next.idx,
               chars: r.wordCount,
               done: written.length,

@@ -171,6 +171,8 @@ export default function ProjectWorkspaceLayout({ children }: { children: React.R
   }, [pathname]);
 
   const nextIdx = data?.nextChapterIdx ?? 1;
+  // 正在看某一章时，侧栏提示显示当前章号；否则显示「下一个该写的章」（第一个没正文的章）
+  const viewingIdx = /\/chapters\/(\d+)/.exec(pathname)?.[1];
   const groups: { title: string; items: NavItem[] }[] = [
     { title: "", items: [{ id: "workbench", label: "工作台", href: `/projects/${id}` }] },
     {
@@ -204,7 +206,12 @@ export default function ProjectWorkspaceLayout({ children }: { children: React.R
     {
       title: "正文",
       items: [
-        { id: "chapter", label: "写作台", href: `/projects/${id}/chapters/${nextIdx}`, hint: `第 ${nextIdx} 章` },
+        {
+          id: "chapter",
+          label: "写作台",
+          href: `/projects/${id}/chapters/${nextIdx}`,
+          hint: viewingIdx ? `当前第 ${viewingIdx} 章` : `第 ${nextIdx} 章`,
+        },
         { id: "chapter.deslop", label: "去 AI 味", href: `/projects/${id}/chapters/${nextIdx}` },
         { id: "extras", label: "番外", href: `/projects/${id}/extras` },
       ],

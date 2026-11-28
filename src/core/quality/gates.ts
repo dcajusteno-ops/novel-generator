@@ -1,6 +1,8 @@
 import type { CommercialIntensity } from "../skills/merge.ts";
 import { policyOf } from "../skills/merge.ts";
 import type { Metrics } from "./metrics.ts";
+import { countRealTerms } from "../chapters/realia.ts";
+import { countDuplicateParagraphs, countNearDuplicateParagraphs, countRepeatedSentences } from "../chapters/sanitize.ts";
 
 export type GateLevel = "error" | "warn";
 export type GateStatus = "pass" | "fail" | "skipped";
@@ -21,6 +23,8 @@ export interface GateResult {
 export interface GateContext {
   intensity: CommercialIntensity;
   chapterIdx?: number;
+  /** 作品 id：名词替换词表按作品取覆盖规则，门禁与清洗必须用同一套 */
+  projectId?: string;
   /** 章纲：必达点、钩子类型 */
   outline?: { mustHit?: string[]; hookType?: string; goal?: string };
   /** 已登记的专名（人名/地名/组织/物品） */
@@ -70,10 +74,15 @@ function lcsLen(a: string, b: string): number {
   return best;
 }
 
-function mustHitHit(mustHit: string, text: string): boolean {
+export function mustHitHit(mustHit: string, text: string): boolean {
   const clean = mustHit.replace(/[^\u4e00-\u9fffA-Za-z0-9]/g, "");
   if (clean.length < 3) return text.includes(clean);
   return lcsLen(clean, text) >= 3;
+}
+
+/** 章纲里没在正文落地的必达点（给「重新生成」把要求带进 prompt 用） */
+export function missingMustHits(mustHit: string[], text: string): string[] {
+  return mustHit.filter((x) => !mustHitHit(x, text));
 }
 
 export function evaluateGates(m: Metrics, ctx: GateContext): GateResult[] {
@@ -231,14 +240,19 @@ export function evaluateGates(m: Metrics, ctx: GateContext): GateResult[] {
   });
 
   // 8 超长段
+  // 120 字以上就判 error 在手机上读确实累，但真人写的网文里 130–200 字的长段很常见：
+  // 一本书 40 章全被这条判死，红点就失去意义了。所以只有「一段超过 300 字」
+  // 或「8 段以上超长」才算硬伤（error），其余降为提醒（warn）。
+  const longestPara = m.paragraphs.reduce((max, p) => (p.cjk > max ? p.cjk : max), 0);
+  const longSevere = longestPara > 300 || m.longParagraphs.length >= 8;
   results.push({
     id: 8,
     key: "longPara",
     name: "超长段",
-    level: "error",
+    level: longSevere ? "error" : "warn",
     status: m.longParagraphs.length === 0 ? "pass" : "fail",
-    value: m.longParagraphs.length ? `${m.longParagraphs.length} 段 >120 字` : "无",
-    expected: "无 >120 字段落",
+    value: m.longParagraphs.length ? `${m.longParagraphs.length} 段 >120 字（最长 ${longestPara} 字）` : "无",
+    expected: longSevere ? "单段不要超过 300 字、超长段不要超过 7 段" : "单段 120 字以内（建议项）",
     detail: m.longParagraphs.length ? `第 ${m.longParagraphs.slice(0, 6).join("、")} 段` : undefined,
   });
 
@@ -368,6 +382,63 @@ export function evaluateGates(m: Metrics, ctx: GateContext): GateResult[] {
       value: `未解 ${ctx.openForeshadowCount} 条`,
       expected: "≤3 条（小钩子 3 章内收，中钩子一卷内收）",
       detail: ctx.openForeshadowCount > 3 ? "开太多收不回来，本章必须收一条" : undefined,
+    });
+  }
+
+  // 26 复读：同一段/同一句重复出现。正常路径下正文进门前已被 sanitize 清洗过，
+  //    这里仍有重复，说明清洗漏网（短行面板、近似改写的复读段），必须退回重写。
+  //    逐字重复或近似重复 ≥3 段判 error；近似 1–2 段只告警（可能是刻意重复的修辞）。
+  {
+    const text = ctx.text ?? "";
+    if (!text) {
+      results.push({
+        id: 26,
+        key: "repeat",
+        name: "复读",
+        level: "error",
+        status: "skipped",
+        value: "无正文",
+        expected: "同一段/同一句全章只出现一次",
+      });
+    } else {
+      const exact = countDuplicateParagraphs(text);
+      const near = countNearDuplicateParagraphs(text);
+      const dup = exact + near;
+      const total = Math.max(1, m.paraCount);
+      // 句子层的「半段复读」：段落近似去重抓不到（2 句里重 1 句 Jaccard 只有 0.33），
+      // 这种拼接损伤按多出来的字数算，超过本章 4%（且 ≥40 字）视为必须重写。
+      const sentExtra = countRepeatedSentences(text);
+      const sentSevere = sentExtra >= Math.max(40, Math.round(m.cjk * 0.04));
+      const severe = exact > 0 || near >= 3 || sentSevere;
+      results.push({
+        id: 26,
+        key: "repeat",
+        name: "复读",
+        level: severe ? "error" : "warn",
+        status: dup === 0 && sentExtra === 0 ? "pass" : "fail",
+        value:
+          dup === 0 && sentExtra === 0
+            ? "无重复段"
+            : `重复 ${dup} 段（逐字 ${exact} / 近似 ${near}，占 ${((dup / total) * 100).toFixed(0)}%）` +
+              (sentExtra > 0 ? `；重复句 ${sentExtra} 字` : ""),
+        expected: "同一段/同一句话全章只出现一次（逐字、近似、跨段重复句都算）",
+        detail: dup > 0 ? "模型复读或续写拼接留下的重复，整章退回重写比修补稳" : undefined,
+      });
+    }
+  }
+
+  // 27. 现实专名：品牌/平台/产品名会让人瞬间出戏，清洗环节会替换，这里做兜底
+  if (ctx.text) {
+    const real = countRealTerms(ctx.text, ctx.projectId);
+    results.push({
+      id: 27,
+      key: "realia",
+      name: "现实专名",
+      level: real.count >= 4 ? "error" : "warn",
+      status: real.count === 0 ? "pass" : "fail",
+      value: real.count === 0 ? "没有现实品牌名" : `现实专名 ${real.count} 处（${real.tags.join("、")}）`,
+      expected: "不写手机品牌、聊天软件、购物/短视频平台、汽车品牌等现实专名，改写成音近的虚构代称",
+      detail: real.count > 0 ? "清洗阶段会按词表换成代称（华为→华威、微信→威信…）；模型侧应直接避免" : undefined,
     });
   }
 

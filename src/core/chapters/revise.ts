@@ -102,7 +102,7 @@ export async function reviseChapter(
         ).run(ulid(), projectId, `chapter.revise.${chapterIdx}`, u.model, u.promptTokens, u.completionTokens, u.latencyMs, now());
       },
     });
-    return cleanChapterText(res.text);
+    return cleanChapterText(res.text, projectId);
   };
 
   const beforeCjk = row.word_count || countCjk(row.content);

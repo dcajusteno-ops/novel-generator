@@ -3,6 +3,7 @@ import { now, ulid } from "@/core/util/id";
 import { countCjk } from "@/core/quality/metrics";
 import { verifyContinuity } from "@/core/continuity/verify.ts";
 import { refreshChapterDerived } from "@/core/chapters/derive";
+import { scrubBrokenChars } from "@/core/chapters/sanitize";
 import { getSettleResult } from "@/core/chapters/settle";
 import { resolveChapterBudget } from "@/core/chapters/budget";
 import { handleError, fail, ok } from "@/server/http";
@@ -178,7 +179,8 @@ export async function PATCH(req: Request, ctx: Ctx) {
       created = true;
     }
 
-    const text = body.content.trim();
+    // 人改的正文不重排、不去重，只把 U+FFFD 这类不可读字符清掉（前端会显示成 ◆ 或 �）
+    const text = scrubBrokenChars(body.content).trim();
     const cjk = countCjk(text);
     if (cjk < 200) {
       return fail("INVALID", "正文太短（不足 200 字），请确认内容后再保存", 422);

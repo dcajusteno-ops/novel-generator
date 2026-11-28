@@ -33,6 +33,25 @@ CREATE TABLE IF NOT EXISTS app_config (
   updated_at INTEGER NOT NULL
 ) STRICT;
 
+-- ---------------------------------------------------------------- 名词替换（全局词表 · 所有作品共用）
+CREATE TABLE IF NOT EXISTS term_rule (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id TEXT    REFERENCES project(id) ON DELETE CASCADE,
+  source     TEXT    NOT NULL,
+  target     TEXT    NOT NULL,
+  tag        TEXT,
+  is_regex   INTEGER NOT NULL DEFAULT 0 CHECK (is_regex IN (0,1)),
+  enabled    INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0,1)),
+  builtin    INTEGER NOT NULL DEFAULT 0 CHECK (builtin IN (0,1)),
+  priority   INTEGER NOT NULL DEFAULT 100,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+) STRICT;
+
+-- project_id 为 NULL = 全局规则（所有作品共用）；非 NULL = 某本书的覆盖规则（同原文覆盖全局）
+CREATE UNIQUE INDEX IF NOT EXISTS idx_term_rule_scope_source ON term_rule(COALESCE(project_id, ''), source);
+CREATE INDEX IF NOT EXISTS idx_term_rule_enabled ON term_rule(enabled, priority);
+
 -- ---------------------------------------------------------------- 立项向导
 CREATE TABLE IF NOT EXISTS project_brief (
   project_id        TEXT PRIMARY KEY REFERENCES project(id) ON DELETE CASCADE,

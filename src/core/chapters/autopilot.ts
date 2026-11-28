@@ -5,6 +5,7 @@ import { summarizeChapter } from "./summary.ts";
 import { extractChapterState } from "../state/state.ts";
 import { settleChapter } from "./settle.ts";
 import { digestChapter } from "./digest.ts";
+import { autoReworkEnabled, decideRework, reworkChapter } from "./rework.ts";
 import { generateChapterOutlines } from "../outline/chapters.ts";
 import { volumeContractBlockers } from "../outline/contract.ts";
 import { findNextChapter, ensureVolumeOutlines } from "./pipeline.ts";
@@ -67,12 +68,36 @@ export async function runAutopilot(
   let settleFailed = 0;
   let consecutiveFail = 0;
 
+  const runStart = Date.now();
+  /** 当前刚刚写完/正在写的章号，用来估算剩余时间 */
+  let pacingIdx = 0;
+  /** 同一章连续写不出正文（<=300 字）的次数，防止卡在同一章无限循环 */
+  const thinAttempts = new Map<number, number>();
+  /** 已经自动重写过的章，每章只重写一次，避免死循环 */
+  const reworked = new Set<number>();
+  let reworkCount = 0;
+  /** 结算没对平 / 门禁硬项挂了时，是否按右侧未达成项重写一遍 */
+  const autoRework = autoReworkEnabled(projectId, db);
+  /** 上一章用时（毫秒），只用于进度文案 */
+  let paceLast = 0;
+
+  /** 按「已写章数 / 已耗时」估剩余时间；样本太小时返回 0，页面不显示 */
+  const estimateEta = (): number => {
+    if (written.length === 0) return 0;
+    const remains = Math.max(0, target - pacingIdx);
+    if (remains === 0) return 0;
+    const perChapter = (Date.now() - runStart) / written.length;
+    return Math.round(perChapter * remains);
+  };
+
   const base = () => ({
     done: chunkDone,
     total: chunkSize,
     overallDone: written.length,
     target,
     wordTarget: targetWords,
+    elapsedMs: Date.now() - runStart,
+    etaMs: estimateEta(),
   });
 
   for (;;) {
@@ -135,13 +160,16 @@ export async function runAutopilot(
       }
     }
 
+    pacingIdx = next.idx;
     ctx.setProgress({
-      message: `自动写第 ${next.idx} 章（目标第 ${target} 章，累计 ${written.length} 章）…`,
+      phase: "写正文",
+      message: `正在写第 ${next.idx} 章（目标第 ${target} 章，本次累计 ${written.length} 章）…`,
       current: next.idx,
       chars: 0,
       ...base(),
     });
     ctx.setLiveText("");
+    const chapterStart = Date.now();
     const r = await writeChapter(
       {
         projectId,
@@ -149,12 +177,26 @@ export async function runAutopilot(
         signal: ctx.signal,
         onDelta: (_delta, full) => {
           ctx.setLiveText(full);
-          ctx.setProgress({ current: next.idx, chars: full.length });
+          ctx.setProgress({ phase: "写正文", current: next.idx, chars: full.length });
         },
-        onNotice: (message) => ctx.setProgress({ message, current: next.idx }),
+        onNotice: (message) => ctx.setProgress({ phase: "写正文", message, current: next.idx }),
       },
       db,
     );
+    // 同一章连续写不出正文（<=300 字）会一直被 findNextChapter 重新选中，必须打断
+    if (r.wordCount <= 300) {
+      const tries = (thinAttempts.get(next.idx) ?? 0) + 1;
+      thinAttempts.set(next.idx, tries);
+      if (tries >= 2) {
+        throw new Error(
+          `第 ${next.idx} 章连续 ${tries} 次都只写进 ${r.wordCount} 字（不足 300），自动巡航已停止。` +
+            "请打开该章手动重写，或换一个模型后再继续巡航。",
+        );
+      }
+    } else {
+      thinAttempts.delete(next.idx);
+    }
+    ctx.setProgress({ phase: "摘要", message: `第 ${next.idx} 章正文完成：${r.wordCount} 字，正在生成摘要…`, current: next.idx, chars: r.wordCount, ...base() });
     // 摘要 + 状态卡：优先合并成一次调用；失败再回退到两次
     let digested = false;
     try {
@@ -179,39 +221,91 @@ export async function runAutopilot(
       }
     }
     if (!stateOk) stateFailed += 1;
-    // 连续两章门禁失败就停：继续写只会把错误事实带进后文
-    // 字数超限已被压缩流程处理过，不算「写错」，不应阻断巡航
-    const hardFail = r.verdict === "fail" && r.gates.some((g) => g.status === "fail" && g.key !== "wordCeiling");
-    consecutiveFail = hardFail ? consecutiveFail + 1 : 0;
-    if (consecutiveFail >= 2) {
-      return { written, outlines, words: totalWords(), reason: "blocked" };
-    }
+    ctx.setProgress({
+      phase: "状态卡",
+      message: `第 ${next.idx} 章：摘要/状态卡完成，正在章末结算（对平契约与数值）…`,
+      current: next.idx,
+      ...base(),
+    });
+    // 章末结算：对契约/规则做一次定点对平，补不平会回滚并保留 needs_review
+    let settleStatus: string | null = null;
     if (stateOk) {
-      // 章末结算：对契约/规则做一次定点对平，补不平会回滚并保留 needs_review
       const settled = await settleChapter(
         projectId,
         next.idx,
         {
           signal: ctx.signal,
-          onProgress: (message) => ctx.setProgress({ message, current: next.idx }),
+          stateFresh: stateOk,
+          onProgress: (message) => ctx.setProgress({ phase: "结算", message, current: next.idx }),
         },
         db,
       );
-      if (settled.status === "unresolved") {
-        settleFailed += 1;
+      settleStatus = settled.status;
+    }
+
+    // 结算没对平、或门禁里「必达点/事实/视角/复读/断章」挂了：按右侧未达成项把这一章重写一遍
+    let finalVerdict = r.verdict;
+    let finalGates = r.gates;
+    if (autoRework && !reworked.has(next.idx)) {
+      const decision = decideRework({ settleStatus, verdict: r.verdict, gates: r.gates });
+      if (decision.needed) {
+        reworked.add(next.idx);
         ctx.setProgress({
-          message: `第 ${next.idx} 章结算未通过：${settled.note ?? "偏差未消"}`,
+          phase: "重写",
+          message: `第 ${next.idx} 章：${decision.reasons.join("；")}，正在按右侧未达成项重写一遍…`,
           current: next.idx,
+          ...base(),
         });
+        try {
+          const rw = await reworkChapter(
+            projectId,
+            next.idx,
+            {
+              signal: ctx.signal,
+              onProgress: (message) => ctx.setProgress({ phase: "重写", message, current: next.idx }),
+              onDelta: (_delta, full) => {
+                ctx.setLiveText(full);
+                ctx.setProgress({ phase: "重写", current: next.idx, chars: full.length });
+              },
+            },
+            db,
+          );
+          finalVerdict = rw.wrote.verdict;
+          finalGates = rw.wrote.gates;
+          settleStatus = rw.settleStatus;
+          reworkCount += 1;
+        } catch (e) {
+          if (!ctx.signal.aborted) {
+            ctx.setProgress({
+              phase: "重写",
+              message: `第 ${next.idx} 章自动重写失败：${(e as Error).message}（保留上一版正文，可在章节页手动重生成）`,
+              current: next.idx,
+            });
+          }
+        }
       }
+    }
+    if (settleStatus === "unresolved") {
+      settleFailed += 1;
+      ctx.setProgress({
+        message: `第 ${next.idx} 章结算未通过：偏差未消（详见该章右栏）`,
+        current: next.idx,
+      });
+    }
+    const hardFail = finalVerdict === "fail" && finalGates.some((g) => g.status === "fail" && g.key !== "wordCeiling");
+    consecutiveFail = hardFail ? consecutiveFail + 1 : 0;
+    if (consecutiveFail >= 2) {
+      return { written, outlines, words: totalWords(), reason: "blocked" };
     }
     written.push(next.idx);
     chunkDone += 1;
 
+    paceLast = Date.now() - chapterStart;
     ctx.setProgress({
-      message: `第 ${next.idx} 章完成：${r.wordCount} 字（全书约 ${totalWords()} 字${
-        targetWords > 0 ? ` / 目标 ${targetWords} 字` : ""
-      }）${summaryFailed ? ` · 摘要失败 ${summaryFailed} 章` : ""}${stateFailed ? ` · 状态卡失败 ${stateFailed} 章` : ""}${settleFailed ? ` · 结算未通过 ${settleFailed} 章` : ""}`,
+      phase: "完成",
+      message: `第 ${next.idx} 章完成：${r.wordCount} 字 · 用时 ${(paceLast / 60000).toFixed(1)} 分钟` +
+        `（全书约 ${totalWords()} 字${targetWords > 0 ? ` / 目标 ${targetWords} 字` : ""}）` +
+        `${summaryFailed ? ` · 摘要失败 ${summaryFailed} 章` : ""}${stateFailed ? ` · 状态卡失败 ${stateFailed} 章` : ""}${reworkCount ? ` · 自动重写 ${reworkCount} 章` : ""}${settleFailed ? ` · 结算未通过 ${settleFailed} 章` : ""}`,
       current: next.idx,
       chars: r.wordCount,
       ...base(),

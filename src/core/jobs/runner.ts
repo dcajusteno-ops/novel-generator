@@ -18,6 +18,12 @@ export interface JobProgress {
   words?: number;
   /** 全书目标字数（0 表示未设置） */
   wordTarget?: number;
+  /** 当前子步骤（写正文 / 摘要 / 状态卡 / 结算），给页面显示「现在到底在干什么」 */
+  phase?: string;
+  /** 本次运行已耗时（毫秒） */
+  elapsedMs?: number;
+  /** 按当前速度估算的剩余耗时（毫秒，0 表示算不出来） */
+  etaMs?: number;
   /** 修复队列：逐条展示每个修复项的状态 */
   fixQueue?: {
     index: number;

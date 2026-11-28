@@ -27,7 +27,7 @@ export async function POST(req: Request) {
     const merged = computeMetrics(body.text);
     const ctx =
       body.projectId != null
-        ? buildGateContext(body.projectId, body.chapterIdx)
+        ? buildGateContext(body.projectId, body.chapterIdx, undefined, { text: body.text })
         : { intensity: "strong" as const };
 
     const results = evaluateGates(merged, ctx);

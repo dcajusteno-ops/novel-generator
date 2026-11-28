@@ -104,6 +104,40 @@ export function collectNumberCandidates(issue: AuditIssue, rows: Row[], perChapt
   return out;
 }
 
+/** 证据里同一个数值键已经是负数时，把后续值统一成同一个负数不算硬冲突 */
+function countOccurrences(content: string, needle: string): number {
+  if (!needle) return 0;
+  let count = 0;
+  let from = 0;
+  for (;;) {
+    const at = content.indexOf(needle, from);
+    if (at < 0) return count;
+    count += 1;
+    from = at + needle.length;
+  }
+}
+
+export function negativeBaselineAllowed(issue: AuditIssue, text: string): boolean {
+  const key = KEY_RE.exec(text)?.[0] ?? "";
+  if (!key) return false;
+  return (issue.evidence ?? []).some((e) => e.quote.includes(key) && /-\d/.test(e.quote));
+}
+
+/** 证据里最早出现的那个值，就是这条数值链的基准 */
+function baselineKeyValue(issue: AuditIssue, key: string): number | null {
+  const ev = [...(issue.evidence ?? [])].sort((a, b) => a.chapter - b.chapter);
+  for (const e of ev) {
+    const m = new RegExp(`${key}[：:]?\\s*(-?\\d[\\d,]*(?:\\.\\d+)?)`).exec(e.quote);
+    if (m) return Number(m[1].replace(/,/g, ""));
+  }
+  return null;
+}
+
+function keyValueOf(text: string, key: string): number | null {
+  const m = new RegExp(`${key}[：:]?\\s*(-?\\d[\\d,]*(?:\\.\\d+)?)`).exec(text);
+  return m ? Number(m[1].replace(/,/g, "")) : null;
+}
+
 const resultSchema = z.object({
   fixes: z
     .array(
@@ -124,7 +158,7 @@ const SYSTEM = [
   "要求：",
   "1. 以【证据】【状态卡基线】里的数字为准；若矛盾是两边不同步，优先让后出现的句服从先出现的基准。",
   "2. 不要增加或减少数字，不要改与矛盾无关的数字。",
-  "3. 积分/寿命不能出现负数；倒计时用秒或原格式（如 03:20）。",
+  "3. 积分/寿命一般不能出现负数；但如果【证据】里同一个数值键本身就是负数（如上一章面板已写 -100），就以那个负数为基线，允许把后续值统一成同样的负数；倒计时用秒或原格式（如 03:20）。",
   "4. 若候选句都不足以解决，输出空 fixes，并在 note 说明。",
   '【输出】{"fixes":[{"id":2,"values":[1700,900],"reason":"..."}],"note":"可选"}',
 ].join("\n");
@@ -189,13 +223,23 @@ export async function editNumbers(
     },
   });
 
+  if (process.env.FIX_DEBUG) {
+    console.error("[NUM_DEBUG] note=" + (value.note ?? "") + " fixes=" + JSON.stringify(value.fixes));
+    console.error("[NUM_DEBUG] candidates=" + JSON.stringify(candidates.slice(0, 6).map((c) => ({ id: c.id, ch: c.chapter, text: c.text, nums: c.numbers.map((n) => n.value) }))));
+  }
   if (!value.fixes.length) return { result: null, note: value.note };
   const patches: PatchProposal[] = [];
+  const mismatched: string[] = [];
   for (const f of value.fixes) {
     const c = candidates[f.id];
     if (!c) continue;
     if (f.values.length !== c.numbers.length) continue;
-    if (KEY_RE.source.includes("积分") && /积分|寿命/.test(c.text) && f.values.some((v) => v < 0)) continue;
+    if (
+      /积分|寿命/.test(c.text) &&
+      f.values.some((v) => v < 0) &&
+      !negativeBaselineAllowed(issue, c.text)
+    )
+      continue;
     let replace = "";
     let cursor = 0;
     c.numbers.forEach((n, i) => {
@@ -204,11 +248,46 @@ export async function editNumbers(
     });
     replace += c.text.slice(cursor);
     if (replace === c.text) continue;
-    patches.push({ chapter: c.chapter, find: c.text, replace, reason: f.reason ?? "数值修正" });
+    // 程序侧兜底：键值必须落在证据基准上（比如证据是 -100，就不能写成 100 或 500）
+    const key = KEY_RE.exec(c.text)?.[0] ?? "";
+    if (key) {
+      const baseline = baselineKeyValue(issue, key);
+      const got = keyValueOf(replace, key);
+      if (baseline !== null && got !== null && got !== baseline) {
+        // 模型常把基准值写成正数（它以为正文里已经带负号）：这里按基准补回符号
+        if (Math.abs(got) === Math.abs(baseline)) {
+          replace = replace.replace(new RegExp(`(${key}[：:]?\\s*)-?${Math.abs(got)}`), `$1${baseline}`);
+          if (keyValueOf(replace, key) === baseline) {
+            // 符号已按基准修正，继续走后面的应用流程
+          } else {
+            mismatched.push(`「${key}」应写成 ${baseline}，本次给的是 ${got}`);
+            continue;
+          }
+        } else {
+          mismatched.push(`「${key}」应写成 ${baseline}，本次给的是 ${got}`);
+          continue;
+        }
+      }
+    }
+    const occ = countOccurrences(rows.find((r) => r.chapter_idx === c.chapter)?.content ?? "", c.text);
+    patches.push({ chapter: c.chapter, find: c.text, replace, reason: f.reason ?? "数值修正", all: occ > 1 });
+  }
+  if (process.env.FIX_DEBUG) {
+    console.error("[NUM_DEBUG] patches=" + JSON.stringify(patches));
+  }
+  if (!patches.length && mismatched.length && !opts.feedback) {
+    // 一次带反馈重试：明确告诉模型基准值，避免它把负数写成正数
+    return editNumbers(projectId, issue, db, {
+      ...opts,
+      feedback: `上一版不可用：${mismatched.slice(0, 3).join("；")}。请严格把「${KEY_RE.exec(mismatched[0])?.[0] ?? "该数值"}」写成证据里的基准值，保留负号。`,
+    });
   }
   if (!patches.length) return { result: null, note: value.note ?? "模型未给出有效数值" };
 
   let merged: ApplyPatchesResult | null = applyPatches(projectId, patches, db);
+  if (process.env.FIX_DEBUG) {
+    console.error("[NUM_DEBUG] applied=" + merged.applied.length + " rejected=" + JSON.stringify(merged.rejected));
+  }
   if (merged.applied.length === 0) {
     // 整组失败时逐条应用，避免一条坏补丁连坐
     const parts: ApplyPatchesResult[] = [];

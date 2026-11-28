@@ -8,6 +8,7 @@ import { computeMetrics } from "../core/quality/metrics.ts";
 import { evaluateGates, judge } from "../core/quality/gates.ts";
 import { buildGateContext } from "../core/quality/context.ts";
 import { writeChapter } from "../core/chapters/write.ts";
+import { scrubBrokenChars } from "../core/chapters/sanitize.ts";
 import { summarizeChapter } from "../core/chapters/summary.ts";
 import { deslopChapter } from "../core/chapters/deslop.ts";
 import { generatePlan, confirmPlan, getPlan } from "../core/opening/plan.ts";
@@ -342,7 +343,8 @@ export const TOOLS: ToolDef[] = [
       const db = ensureMigrated();
       const projectId = String(a.projectId);
       const idx = Number(a.chapterIdx);
-      const content = String(a.content).trim();
+      // 外部写入的正文只清 U+FFFD 这类不可读字符，不去重、不重排
+      const content = scrubBrokenChars(String(a.content)).trim();
 
       let ch = db
         .prepare(`SELECT id, current_version FROM chapter WHERE project_id = ? AND chapter_idx = ?`)
@@ -399,7 +401,9 @@ export const TOOLS: ToolDef[] = [
       }
       const metrics = computeMetrics(text);
       const ctx =
-        a.projectId && a.chapterIdx ? buildGateContext(String(a.projectId), Number(a.chapterIdx)) : { intensity: "strong" as const };
+        a.projectId && a.chapterIdx
+          ? buildGateContext(String(a.projectId), Number(a.chapterIdx), undefined, { text })
+          : { intensity: "strong" as const };
       const results = evaluateGates(metrics, ctx);
       const v = judge(results);
       return ok({

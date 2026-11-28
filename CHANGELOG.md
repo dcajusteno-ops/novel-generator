@@ -1,5 +1,64 @@
 # Changelog
 
+## v0.0.35.0 - 2026-11-28
+
+### 复读与拼接损伤：清洗器从「整行去重」升级为七步流水线
+
+- `src/core/chapters/sanitize.ts` 新增并串起来：`normalizeStraightQuotes`（半角引号成对转全角）、`stripMetaMarkers`（清掉「第 X 章 / 第 X 卷 / 上一章 / 本章」这类稿务编号）、`sanitizeRealia`（现实专名改虚构代称）、`dedupeNearRepeatedParagraphs`（去标点的近似整行去重）、`collapseNearDuplicateParagraphs`（同一段落的改写变体只留最长一份，句子 Jaccard ≥ 0.5 或短段是长段前缀且 ≥ 24 字）、`collapseRepeatedShortLines`（短行连续复读折叠）、`dedupeSentenceLoops`（段内成环句）、`dedupeRepeatedSentences`（跨段重复句全章只留第一次）。
+- 续写不再硬拼：`write.ts` 的 `joinContinuation(base, add, minOverlap = 24)` 按最长重合剪掉重抄的开头，替掉原来的 `full + "\n\n" + add`。
+- 流式溢出保护：累计超过 `hardMax × 2.2` 就截停流、用已写内容走清洗与压缩（实测模型能把一章写成 19123 字符）。
+- 门禁 26「复读」：逐字重复段、近似重复段、跨段重复句三种口径。
+- 实测（《快穿：她靠还债成神》50 章）：157064 → 121064 字；逐字复读段 **732 → 0**、近似复读段 **797 → 0**、12 字以上跨段重复句 **38054 → 56 字**、语句破损 **19 → 0**、段间增长链 **20 对 → 0**。详见 `docs/repeat-repair-report.md`。
+
+### 全文检测（连贯性检测）为什么「不好用」
+
+- **真 bug**：`buildGateContext` 直接读库里的正文，而生成过程中库里是流式落库的**半成品**，于是复读门禁把每章都判成「重复几百段」。改为 `buildGateContext(projectId, chapterIdx, db, { text })`，写章时先落清洗后的最终正文再体检；`write / trim / deslop / patch / MCP / 质量检查接口` 全部传入待检文本。
+- 检测健壮性：每段最多 3 次尝试（第 3 次改用 `auditText(content, 2600)` 缩文本）；`stats.failedRanges` 记录失败的章区间，页面提示「有 N 个分段检测失败（超时/接口错误）：第 X–Y 章，这几段里的问题本次没检出」，空结果不再显示成「全书没问题」。
+- 门禁 8「超长段」从「>120 字即 error」改为「最长段 >300 字或 ≥8 段超长才 error，否则 warn」——原来 63 章里有 40 章被这一条判死，右栏红点失去意义；改后硬失败 44 → 23 章。
+- 实测 50 章：45 错 4 警，**49 条真问题**（积分跳变、物品遗失、倒计时少 60 分钟等）。详见 `docs/continuity-detection-report.md`。
+
+### 定点修复「修不成功」
+
+- 五个坑一起修：负值保护把「把 500 改成 −100」这个唯一正确解挡掉；同一句在章内出现两次导致 `find` 不唯一；模型把负数写成正数；复检过严；`needsFullRewrite` 一律转人工。
+- `numericEdit.ts`：新增基准值兜底（证据里同一个数值键的负数就是基准）、符号纠正、重复句 `all: true` 全替换、无补丁时带反馈重试一次；`fix.ts`：证据内负数放行、`numericConflictGone` 规则层复核（数值序列已对齐即算解决）、`withRetry` 对 `LlmError.retryable` 重试 2 次；`patch.ts`：`PatchProposal.all`。
+- 实测：截图里「解决 0 / 仍存在 1」的积分矛盾现在能修成功（`done: 1`），抽样 8 条 5 成 3 败中，失败经修复后也可复现成功。
+
+### 名词替换词表（全局 + 单本覆盖）与稿务编号
+
+- 新表 `term_rule`（schema v16）：`source / target / tag / is_regex / enabled / builtin / priority / project_id`，`COALESCE(project_id,'')` 唯一；迁移时用 81 条内置代称播种（华为→华威、三星→三兴、微信→威信、京东物流→京西速运、奥迪→奥德、滴滴→嘀嗒……），之后以表为准。
+- 新页面 `/settings/terms`「名词替换」：搜索、标签筛选、行内编辑、启用开关、正则 + `$1` 捕获、**作用域下拉（全局 / 某本书）**、本书改叫法、恢复内置默认、试改一段；接口 `/api/terms`（GET/POST/PATCH/DELETE + `/preview` `/reset` `/override`）。
+- 生效链路：门禁 27「现实专名」、铁律 27（改写成音近虚构代称，不要写成「那台手机」这种泛称）、`sanitizeChapterText(raw, projectId)` 全链路透传（写正文 / 清洗 / 压缩 / 去 AI 味 / 番外 / 定点修复 / 清洗接口）。
+- 稿务编号：`stripMetaMarkers` + 铁律 26（正文、面板、任务名里不许出现「第 X 章 / 第 X 卷 / 上一章」），卷纲块与节拍行的编号都标注为「给作者的稿务位置」。
+- 实测：现实专名 **444 处 → 0**（64 章）；稿务编号 **0 处**；119 章按新词表回填 **0 改动**（幂等）；单本覆盖建删实测通过。详见 `docs/text-hygiene.md`。
+
+### 章末结算 / 规则自检「有概率触发」
+
+- 任务连续章都标 `done` 视为同一次完成的重复登记（`countRuns(chapters) < 2` 不报），只有断开才算真的完成两次。
+- 物品状态 / 任务完成度偏差改为**按正文回写章纲**（`reconcilePlanDrift`），正文一字不改；对平后结算记 `settled` 而不是回滚 + 待处理。
+- 章纲硬规则新增 12b：同一任务只允许完成一次；上一章 done 的本章写 open；物品没写拿回/修复不许把 used/destroyed 改回 held。
+- 实测：`chapter_settle` 的 `unresolved` **7 → 0**，指定 9 章规则自检 **0 条**。
+
+### 自动巡航：看得到进度，也不会卡死
+
+- `JobProgress` 新增 `phase / elapsedMs / etaMs`，巡航每步都写（写正文 / 摘要 / 状态卡 / 结算 / 完成），页面显示「当前：摘要 · 第 N 章 / 目标第 M 章 · 本次已写 X 章 · 已用时 … · 预计还需 …」。
+- `settleChapter` 新增 `stateFresh`，刚抽过状态卡时不重复抽；摘要 / 状态卡并入可配置模型组（`chapter.summary` / `chapter.digest` / `state.extract`），可单独指快模型。
+- 卡章防护：同一章连续两次只写进 ≤300 字就停下并提示，不再无限重试。
+- 实测：副本库巡航第 136 章 6.1 分钟、第 137 章 5.9 分钟，估算剩余时间与实际吻合。
+
+### 批量生文：结算 / 门禁没过时自动重写一遍
+
+- 新增 `src/core/chapters/rework.ts`：`decideRework()` 只在「章末结算 unresolved」或门禁硬项（必达点没落地 / 事实冲突 / 视角乱切 / 结尾截断 / 开头无冲突）挂掉时触发；风格项（字数上限、对话占比、AI 味、超长段、专名、章末平收、零星重复句）不触发。
+- `reworkChapter()` 走「重新生成」同一条 `writeChapter`，右侧未达成项会通过 `collectChapterMisses` / `renderMisses` 自动写进要求，重写完重抽摘要与状态卡、再结算一次；自动巡航与「一键生成正文」都已接入，每章最多一次，完成消息带「· 自动重写 K 章」。开关：`app_config` 的 `auto_rework:<projectId>` = `off`。
+- 实测：第 137 章重写 359 秒，2707 字，门禁 `fail → warn`（开头无冲突、必达点都过了），结算 `clean`；现有 138 章按新规则体检有 12 章会触发，原因都是真问题。
+
+### 章节页翻章
+
+- 章节页新增「← 上一章 / 下一章 → / 目录」，支持 `Alt+←` / `Alt+→`；有未保存修改时先确认。侧栏「写作台」原来固定显示「第 100 章」（第一个没正文的章），改为「当前第 N 章」。
+
+### 测试
+
+- `node --experimental-strip-types --test tests/` → **246 pass / 0 fail**（新增 `tests/sanitize.test.ts`、`tests/realia.test.ts`、`tests/terms.test.ts`、`tests/misses.test.ts`、`tests/rework.test.ts`，扩写 `tests/patch.test.ts`、`tests/settle.test.ts`、`tests/factAudit.test.ts`）；`npx tsc --noEmit` 0 错。
+
 ## v0.0.34.0 - 2026-11-23
 
 ### 章纲批次不再整批报废

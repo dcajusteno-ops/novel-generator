@@ -20,6 +20,16 @@ const REACQUIRE_RE =
   /找回|拿回|取回|夺回|抢回|捡回|赎回|归还|修复|重铸|重炼|补好|粘好|换新|重新得到|再次得到|收到|买下|买回|接回|带回|恢复如初/;
 const REOPEN_RE = /重新开启|再次开启|重置|新一轮|下一个任务|又接到|还没完成|尚未完成/;
 
+/** 把 [59,60,72,73,74,75] 切成 [[59,60],[72,73,74,75]]；连续段数 = 真实的完成次数 */
+function countRuns(chapters: number[]): number {
+  const sorted = [...new Set(chapters)].sort((a, b) => a - b);
+  let runs = 0;
+  for (let i = 0; i < sorted.length; i++) {
+    if (i === 0 || sorted[i] !== sorted[i - 1] + 1) runs += 1;
+  }
+  return runs;
+}
+
 // 「used」常被抽成「用了一次」，对法宝/工具是正常复用，不算终态；只认毁灭与丢失。
 const TERMINAL = new Set(["destroyed", "lost"]);
 
@@ -159,6 +169,9 @@ function auditTasks(projectId: string, db: Db, from: number, to: number): AuditI
   const out: AuditIssue[] = [];
   for (const [key, chapters] of doneChapters) {
     if (chapters.length < 2) continue;
+    // 连续章标 done 是章纲 stateAfter 的常见写法（上一章完成、下一章还带着 done），
+    // 属于同一次完成的重复登记，不是正文里完成了两次。只有中间断开的重复完成才判矛盾。
+    if (countRuns(chapters) < 2) continue;
     const later = chapters[chapters.length - 1];
     if (later < from || later > to) continue;
     const body = chapterText(projectId, later, db);

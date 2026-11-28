@@ -197,7 +197,7 @@ export async function deslopChapter(
       },
     });
 
-    const candidate = cleanChapterText(res.text);
+    const candidate = cleanChapterText(res.text, projectId);
     const after = computeMetrics(candidate);
     const j = judgeDeslop(before, after, wordRange);
 
@@ -205,7 +205,7 @@ export async function deslopChapter(
       const t = now();
       const version = ch.current_version + 1;
       // 改写后必须跑完整 12 条门禁，不能只记一个「AI 味达标」就算过
-      const gateResults = evaluateGates(after, buildGateContext(projectId, chapterIdx, db));
+      const gateResults = evaluateGates(after, buildGateContext(projectId, chapterIdx, db, { text: candidate }));
       const gateVerdict = judge(gateResults);
       db.prepare(
         `UPDATE chapter SET content = ?, word_count = ?, current_version = ?, status = 'deslopped', updated_at = ? WHERE id = ?`,

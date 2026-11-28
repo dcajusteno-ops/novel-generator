@@ -36,7 +36,10 @@ const patchSchema = z.object({
 });
 
 export type PatchPlan = z.infer<typeof patchSchema>;
-export type PatchProposal = PatchPlan["patches"][number];
+export type PatchProposal = PatchPlan["patches"][number] & {
+  /** 同一句在章内出现多次时，是否把所有出现位置一起替换（默认只认唯一匹配） */
+  all?: boolean;
+};
 
 export interface RejectedPatch {
   chapter: number;
@@ -354,8 +357,12 @@ export function applyPatches(
 
     // 先按原文校验并定位，再倒序替换，避免前面的替换挪动后面的下标
     const accepted: AppliedPatch[] = [];
+    const seen = new Set<string>();
     for (const p of list) {
       const find = p.find;
+      const dedupeKey = `${p.chapter}|${find}|${p.replace ?? ""}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
       const replace = p.replace ?? "";
       if (find.length < 6) {
         result.rejected.push({ chapter: chapterIdx, find, reason: "find 太短（<6 字），无法唯一定位" });
@@ -366,6 +373,19 @@ export function applyPatches(
         result.rejected.push({ chapter: chapterIdx, find, reason: "find 与 replace 相同，没有改动" });
         rejectedAny = true;
         continue;
+      }
+      // 允许「这一句在章内重复了多次」时全部替换（如系统面板整行被重复写了两次）
+      if (p.all && find.length >= 6) {
+        const occ = occurrences(row.content, find);
+        if (occ > 1) {
+          let from = 0;
+          for (let i = 0; i < occ; i++) {
+            const at = row.content.indexOf(find, from);
+            accepted.push({ ...p, start: at, end: at + find.length });
+            from = at + find.length;
+          }
+          continue;
+        }
       }
       const n = locateFind(row.content, find);
       if ("reason" in n) {
@@ -444,7 +464,7 @@ export function applyPatches(
       }
       const cjk = countCjk(next);
       const metrics = computeMetrics(next);
-      const gates = evaluateGates(metrics, buildGateContext(projectId, chapterIdx, db));
+      const gates = evaluateGates(metrics, buildGateContext(projectId, chapterIdx, db, { text: next }));
       const verdict = judge(gates);
       const version = snap.currentVersion + 1;
       const qid = ulid();

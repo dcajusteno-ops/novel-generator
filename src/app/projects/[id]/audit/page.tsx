@@ -38,6 +38,8 @@ interface AuditReport {
     outlines: number;
     summaries: number;
     failedChunks?: number;
+    /** 失败的分段（如 "7-9"），让用户知道哪几段没检出 */
+    failedRanges?: string[];
     unverified?: number;
     rawLlm?: number;
   };
@@ -549,7 +551,9 @@ export default function AuditPage() {
 
           {(report.stats.failedChunks ?? 0) > 0 && (
             <div className="mb-3 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-2xs text-warn">
-              有 {report.stats.failedChunks} 个分段检测失败（超时/接口错误），本次报告可能漏检；建议等模型稳定后再跑一次。
+              有 {report.stats.failedChunks} 个分段检测失败（超时/接口错误）
+              {report.stats.failedRanges?.length ? `：第 ${report.stats.failedRanges.join("、")} 章` : ""}
+              ，这几段里的问题本次没检出；建议等模型稳定后对这几段单独再跑一次。
             </div>
           )}
 
@@ -597,7 +601,9 @@ export default function AuditPage() {
 
           {report.issues.length === 0 ? (
             <div className="card px-6 py-14 text-center">
-              <p className="text-sm text-ok">没有发现明显问题</p>
+              <p className="text-sm text-ok">
+                {(report.stats.failedChunks ?? 0) > 0 ? "这一段没检出问题（但有分段检测失败，不能当作全书没问题）" : "没有发现明显问题"}
+              </p>
               <p className="mt-1 text-2xs text-muted/60">结构完整，跨章检查也没有报出矛盾。</p>
             </div>
           ) : (

@@ -2,6 +2,7 @@ import type { Db } from "../db/driver.ts";
 import { ensureMigrated } from "../db/migrate.ts";
 import { now, ulid } from "../util/id.ts";
 import { stripMarkdownProse } from "./markdown.ts";
+import { sanitizeChapterText, scrubBrokenChars } from "./sanitize.ts";
 import { requireLlm } from "../config/store.ts";
 import { chat, chatStream, type ChatMessage } from "../llm/client.ts";
 import { computeMetrics, countCjk } from "../quality/metrics.ts";
@@ -13,6 +14,7 @@ import { buildGateContext } from "../quality/context.ts";
 import { buildChapterContext } from "../context/chapterContext.ts";
 import { refreshMentionsForChapter } from "../knowledge/knowledge.ts";
 import { resolveChapterBudget } from "./budget.ts";
+import { collectChapterMisses, renderMisses } from "./misses.ts";
 import { trimChapterToBudget } from "./trim.ts";
 import { pruneChapterVersions } from "./versions.ts";
 import type { GateResult } from "../quality/gates.ts";
@@ -43,9 +45,16 @@ export interface WriteResult {
   aiTotal: number;
 }
 
-/** 去掉模型偶尔自带的标题行、"本章完"，以及正文里残留的 markdown 语法 */
-export function cleanChapterText(raw: string): string {
-  let t = raw.replace(/\r\n/g, "\n").trim();
+/**
+ * 去掉模型偶尔自带的标题行、"本章完"，以及正文里残留的 markdown 语法。
+ *
+ * 落库前的最后一道口子，所有正文写入路径（生成 / 续写 / 补尾 / 压缩 / 去 AI 味 /
+ * 番外 / 定点修）都经过这里，所以脏字符和复读也在这里统一兜掉：
+ *  - U+FFFD（网关编解码失败产物，前端会显示成 ◆ 或 �）
+ *  - 整段复读（模型跑飞时成环重复，见 sanitize.ts）
+ */
+export function cleanChapterText(raw: string, projectId?: string | null): string {
+  let t = scrubBrokenChars(raw).replace(/\r\n/g, "\n").trim();
   t = t.replace(/^```[a-z]*\n?/i, "").replace(/```$/g, "").trim();
   const lines = t.split("\n");
   while (lines.length > 0) {
@@ -58,7 +67,25 @@ export function cleanChapterText(raw: string): string {
   }
   t = lines.join("\n").trim();
   t = t.replace(/[（(]\s*本章完\s*[）)]\s*$/g, "").trim();
-  return stripMarkdownProse(t).text;
+  return sanitizeChapterText(stripMarkdownProse(t).text, projectId);
+}
+
+/**
+ * 续写拼接：模型续写时经常从「上一段的开头」重抄一遍再往下写（"重进一段"），
+ * 直接 \`full + add\` 就会把同一段拼成两截、还在句中断开——实测污染的章节
+ * 就是这么来的。这里先剪掉 base 结尾与 add 开头的最长重合（≥24 字）再拼。
+ */
+export function joinContinuation(base: string, add: string, minOverlap = 24): string {
+  if (!add) return base;
+  const b = base.trimEnd();
+  const max = Math.min(1200, b.length, add.length);
+  for (let len = max; len >= minOverlap; len--) {
+    if (b.endsWith(add.slice(0, len))) {
+      const rest = add.slice(len).trimStart();
+      return rest ? `${b}\n\n${rest}` : b;
+    }
+  }
+  return `${b}\n\n${add}`;
 }
 
 function ensureChapterRow(projectId: string, chapterIdx: number, db: Db): { id: string } {
@@ -103,10 +130,23 @@ export async function writeChapter(opts: WriteOptions, db: Db = ensureMigrated()
        VALUES (?, ?, ?, ?, 'stream', ?, ?, ?, 1, ?)`,
     ).run(ulid(), projectId, `chapter.write.${chapterIdx}`, u.model, u.promptTokens, u.completionTokens, u.latencyMs, now());
   };
+  // 重新生成（这一章已经有上一版正文）时，把右侧面板上没做到的项写进要求：
+  // 门禁失败、章纲必达点没落地、规则冲突、章末结算偏差。首次生成没有上一版，块为空。
+  const previousMisses = collectChapterMisses(projectId, chapterIdx, db);
+  const userPrompt = [ctx.user, renderMisses(previousMisses)].filter(Boolean).join("\n\n");
+
   const initialMessages: ChatMessage[] = [
     { role: "system", content: ctx.system },
-    { role: "user", content: ctx.user },
+    { role: "user", content: userPrompt },
   ];
+
+  // 预算先算出来：流式过程中要做溢出保护（模型复读时能把一章写成上万字）
+  const budget = resolveChapterBudget(projectId, chapterIdx, db);
+  const overflowLimit = Math.round(budget.hardMax * 2.2);
+  let stoppedByLength = false;
+  const overflowGuard = new AbortController();
+  const forwardAbort = () => overflowGuard.abort();
+  opts.signal?.addEventListener("abort", forwardAbort, { once: true });
 
   try {
     const res = await chatStream(
@@ -119,11 +159,19 @@ export async function writeChapter(opts: WriteOptions, db: Db = ensureMigrated()
         timeoutMs: 600_000,
         stage: `chapter.write.${chapterIdx}`,
         useWriterModel: opts.useWriterModel,
-        signal: opts.signal,
+        signal: overflowGuard.signal,
         onUsage: logUsage,
       },
       (delta, acc) => {
         full = acc;
+        // 模型复读时一章能写到一两万字：超过上限两倍就截停，剩下的交给清洗+压缩
+        if (!stoppedByLength && countCjk(acc) > overflowLimit) {
+          stoppedByLength = true;
+          opts.onNotice?.(
+            `第 ${chapterIdx} 章已写到 ${countCjk(acc)} 字，远超上限 ${budget.hardMax}，先截停，改用清洗与压缩收尾…`,
+          );
+          overflowGuard.abort();
+        }
         opts.onDelta?.(delta, acc);
         // 每 300 字或每 1.5s 落一次，避免中断丢一大段
         if (acc.length - lastFlush >= 300) {
@@ -143,18 +191,21 @@ export async function writeChapter(opts: WriteOptions, db: Db = ensureMigrated()
     );
     full = res.text;
   } catch (err) {
-    aborted = (err as Error).message?.includes("中断") || (opts.signal?.aborted ?? false);
+    // 自己截停的（溢出保护）不算中断：后面还要清洗、压缩、体检、存版本
+    aborted =
+      !stoppedByLength && ((err as Error).message?.includes("中断") || (opts.signal?.aborted ?? false));
+  } finally {
+    opts.signal?.removeEventListener("abort", forwardAbort);
   }
 
   // 字数唯一权威：章纲预算 > 项目配置 > 档位中值（见 budget.ts）。
   // 不再用 policy 区间抬高目标——之前 1500 字的书被抬到 2000+，实测长到 3 倍。
-  const budget = resolveChapterBudget(projectId, chapterIdx, db);
   const target = budget.target;
   const minAccept = Math.round(target * 0.92);
   const maxAccept = budget.softMax;
 
   for (let n = 0; n < 2 && !aborted; n++) {
-    const curText = cleanChapterText(full);
+    const curText = cleanChapterText(full, projectId);
     const cur = countCjk(curText);
     if (cur >= minAccept || cur >= maxAccept) break;
 
@@ -194,13 +245,13 @@ export async function writeChapter(opts: WriteOptions, db: Db = ensureMigrated()
     } catch {
       break;
     }
-    if (countCjk(cleanChapterText(add)) < 50) break;
-    full = `${full}\n\n${add}`;
+    if (countCjk(cleanChapterText(add, projectId)) < 50) break;
+    full = joinContinuation(full, add);
   }
 
   // 续写两轮仍明显不足，或最后一段没有收束标点（流式截断/模型半途停），再补一次结尾。
   // 这一枪只补尾巴、不重写全文：把最近 1200 字给模型，让它接着写完并收束。
-  const preClean = cleanChapterText(full);
+  const preClean = cleanChapterText(full, projectId);
   const tailClosed = /[。！？…”’」』）)\]】]$/.test(preClean.trim());
   if (!aborted && (countCjk(preClean) < minAccept * 0.9 || !tailClosed)) {
     try {
@@ -226,14 +277,14 @@ export async function writeChapter(opts: WriteOptions, db: Db = ensureMigrated()
           onUsage: logUsage,
         },
       );
-      const add = cleanChapterText(r3.text);
-      if (countCjk(add) >= 30) full = `${full}\n\n${add}`;
+      const add = cleanChapterText(r3.text, projectId);
+      if (countCjk(add) >= 30) full = joinContinuation(full, add);
     } catch {
       /* 补尾失败保留原样，交给门禁与人工处理 */
     }
   }
 
-  let cleaned = cleanChapterText(full);
+  let cleaned = cleanChapterText(full, projectId);
   let cjk = countCjk(cleaned);
 
   // 超长才压缩：模型整章改写 + 程序校验（数字/专名/断章），失败保留原文，绝不盲截。
@@ -261,9 +312,20 @@ export async function writeChapter(opts: WriteOptions, db: Db = ensureMigrated()
     throw new Error(aborted ? "已中断，本章没有产出内容" : "模型没有返回正文");
   }
 
+  // 门禁和规则检查都从库里读本章正文（buildGateContext / verifyContinuity），
+  // 而生成过程中库里存的是流式缓冲的半成品（未清洗、还带着中途重发的内容）。
+  // 先把清洗后的最终正文落库，体检读到的才是真正要判的那一版——
+  // 否则复读门禁会拿半成品算，把每一章都判成「重复几百段」。
+  db.prepare(`UPDATE chapter SET content = ?, word_count = ?, updated_at = ? WHERE id = ?`).run(
+    cleaned,
+    cjk,
+    now(),
+    row.id,
+  );
+
   // 体检（规则层，零成本）
   const metrics = computeMetrics(cleaned);
-  const gateCtx = buildGateContext(projectId, chapterIdx, db);
+  const gateCtx = buildGateContext(projectId, chapterIdx, db, { text: cleaned });
   const gateResults = evaluateGates(metrics, gateCtx);
   const verdict = judge(gateResults);
 
@@ -390,6 +452,6 @@ export async function writeChapter(opts: WriteOptions, db: Db = ensureMigrated()
 /** 给"只体检不重写"用的轻量入口 */
 export function auditChapterText(projectId: string, chapterIdx: number, text: string, db: Db = ensureMigrated()) {
   const metrics = computeMetrics(text);
-  const gateResults = evaluateGates(metrics, buildGateContext(projectId, chapterIdx, db));
+  const gateResults = evaluateGates(metrics, buildGateContext(projectId, chapterIdx, db, { text }));
   return { metrics, gates: gateResults, verdict: judge(gateResults) };
 }

@@ -506,6 +506,9 @@ export default function SettingsPage() {
           <Link href="/settings/image" className="btn-ghost text-2xs">
             生图 API 配置 →
           </Link>
+          <Link href="/settings/terms" className="btn-ghost text-2xs">
+            名词替换 →
+          </Link>
           {view?.source === "db" && <span className="chip">已保存在本地</span>}
           {view?.source === "env" && <span className="chip">来自环境变量</span>}
         </div>

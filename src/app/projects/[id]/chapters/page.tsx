@@ -57,6 +57,9 @@ interface TaskView {
     overallDone?: number;
     target?: number;
     liveText?: string;
+    phase?: string;
+    elapsedMs?: number;
+    etaMs?: number;
   };
   updatedAt?: number;
   liveText?: string;
@@ -66,6 +69,16 @@ interface TaskView {
 interface TasksData {
   active: TaskView[];
   recent: TaskView[];
+}
+
+/** 毫秒 → 「3 小时 12 分钟」这种粗粒度，进度条上够用 */
+function fmtDuration(ms: number): string {
+  const mins = Math.max(0, Math.round(ms / 60000));
+  if (mins < 1) return "不到 1 分钟";
+  if (mins < 60) return `${mins} 分钟`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m ? `${h} 小时 ${m} 分钟` : `${h} 小时`;
 }
 
 const STATUS_LABEL: Record<string, string> = {
@@ -138,6 +151,9 @@ export default function ChaptersPage() {
   const [autoError, setAutoError] = useState<string | null>(null);
   const [autoCurrent, setAutoCurrent] = useState(0);
   const [autoOverall, setAutoOverall] = useState(0);
+  const [autoPhase, setAutoPhase] = useState<string | null>(null);
+  const [autoElapsed, setAutoElapsed] = useState(0);
+  const [autoEta, setAutoEta] = useState(0);
   const [extendCount, setExtendCount] = useState(20);
   const [extendBusy, setExtendBusy] = useState(false);
   const [extendError, setExtendError] = useState<string | null>(null);
@@ -305,6 +321,9 @@ export default function ChaptersPage() {
           // 旧任务没有 target 字段时从 scopeKey「目标-批次」里恢复
           const target = t.progress.target ?? Number((t.scopeKey ?? "").split("-")[0]);
           if (target > 0) setAutoUntil(target);
+          if (t.progress.phase) setAutoPhase(t.progress.phase);
+          if (t.progress.elapsedMs !== undefined) setAutoElapsed(t.progress.elapsedMs);
+          if (t.progress.etaMs !== undefined) setAutoEta(t.progress.etaMs);
           if (t.progress.message) {
             const overall = t.progress.overallDone;
             setAutoNotice(overall !== undefined ? `${t.progress.message}（累计 ${overall} 章）` : t.progress.message);
@@ -318,6 +337,9 @@ export default function ChaptersPage() {
       } finally {
         setAutoBusy(false);
         setAutoCurrent(0);
+        setAutoPhase(null);
+        setAutoElapsed(0);
+        setAutoEta(0);
         await load();
       }
     },
@@ -782,6 +804,12 @@ export default function ChaptersPage() {
                   : "当前章纲已写完，将自动排下一段章纲再写"}
               {bodyIdx ? ` · 正在写第 ${bodyIdx} 章（约 ${bodyChars} 字）` : ""}
               <span className="ml-1 text-muted/60">· 跨卷会自动补齐下一卷卷纲与章纲</span>
+              <span
+                className="ml-1 text-muted/60"
+                title="一章写完会跑章末结算与质量门禁；结算没对平、必达点没落地、事实冲突、视角乱切、结尾截断、开头无冲突时，会自动按右侧未达成项把这章重写一遍（每章最多一次）"
+              >
+                · 结算/门禁没过会自动重写一遍
+              </span>
             </div>
           </div>
           <select
@@ -913,7 +941,12 @@ export default function ChaptersPage() {
             />
             万字
           </label>
-          <span className="text-2xs text-muted/50">每批 10 章</span>
+          <span
+            className="text-2xs text-muted/50"
+            title="自动巡航会一直写到「目标：写到第 N 章」，每 10 章一批；每章结算/门禁没过会自动重写一遍"
+          >
+            每批 10 章 · 全书目标 {total} 章
+          </span>
           {autoBusy ? (
             <button className="btn-ghost text-2xs" onClick={stopAutopilot}>
               停止巡航
@@ -930,11 +963,15 @@ export default function ChaptersPage() {
         </div>
         {autoBusy && (
           <div className="mt-2">
-            <div className="mb-1 flex items-center justify-between text-[10px] text-muted">
+            <div className="mb-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[10px] text-muted">
               <span>
-                进度：第 {autoCurrent || "—"} 章 / 目标第 {autoUntil} 章
+                {autoPhase ? `当前：${autoPhase} · ` : ""}第 {autoCurrent || "—"} 章 / 目标第 {autoUntil} 章
               </span>
-              <span>本次已写 {autoOverall} 章</span>
+              <span>
+                本次已写 {autoOverall} 章
+                {autoElapsed > 0 ? ` · 已用时 ${fmtDuration(autoElapsed)}` : ""}
+                {autoEta > 0 ? ` · 预计还需 ${fmtDuration(autoEta)}` : ""}
+              </span>
             </div>
             <div className="h-1.5 overflow-hidden rounded-full bg-elevated">
               <div

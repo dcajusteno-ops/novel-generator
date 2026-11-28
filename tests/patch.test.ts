@@ -136,6 +136,34 @@ test("evidenceIntroducedByPatch：引文只在补丁后出现才算新矛盾", (
   restoreChapters(P, res, db);
 });
 
+// 面板行被重复写了两遍时：all=true 要一起替换，不传 all 仍然拒收
+seed(3, `${"她低头看了一眼楼道，声控灯灭了一半。".repeat(14)}\n\n当前积分：500。\n\n${"楼道尽头有人在咳嗽。".repeat(10)}\n\n当前积分：500。\n\n她没说话。`);
+
+test("all=true：同一句在章内出现多次时全部替换", () => {
+  const res = applyPatches(
+    P,
+    [
+      { chapter: 3, find: "当前积分：500。", replace: "当前积分：-100。", all: true },
+      { chapter: 3, find: "当前积分：500。", replace: "当前积分：-100。", all: true },
+    ],
+    db,
+  );
+  assert.equal(res.rejected.length, 0);
+  assert.equal(res.applied.length, 2);
+  const content = contentOf(3);
+  assert.ok(!content.includes("当前积分：500。"));
+  assert.equal(content.split("当前积分：-100。").length - 1, 2);
+  restoreChapters(P, res, db);
+  assert.equal(contentOf(3).split("当前积分：500。").length - 1, 2);
+});
+
+test("不传 all：重复句仍然拒收（避免误改别处）", () => {
+  const res = applyPatches(P, [{ chapter: 3, find: "当前积分：500。", replace: "当前积分：-100。" }], db);
+  assert.equal(res.applied.length, 0);
+  assert.equal(res.rejected.length, 1);
+  assert.match(res.rejected[0].reason, /多次/);
+});
+
 test.after(() => {
   db.close();
   try {

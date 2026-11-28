@@ -78,11 +78,27 @@ test("items: 正文写了找回 → 不报", () => {
   assert.ok(!issues.some((i) => i.type === "物品" && i.description.includes("玉佩")), "找回玉佩不应报");
 });
 
-test("tasks: 同一任务两章 done → 报错，且 id 稳定", () => {
+test("tasks: 连续两章都标 done → 视为同一次完成的重复登记，不报", () => {
+  const a = auditFacts(P, db);
+  assert.ok(
+    !a.some((i) => i.type === "任务" && i.description.includes("当众承认")),
+    "连续章标 done 是章纲 stateAfter 的重复登记，不该报任务重复完成",
+  );
+});
+
+test("tasks: 中间断开又标 done → 报错，且 id 稳定", () => {
+  // 第 8 章再完成一次同一任务，与第 1–2 章断开 → 真的是完成了两次
+  db.prepare(
+    `INSERT INTO chapter (id, project_id, chapter_idx, title, content, word_count, status, current_version, created_at, updated_at)
+     VALUES (?, ?, 8, '第8章', ?, 400, 'generated', 1, ?, ?)`,
+  ).run("C8", P, "当众承认之后，他又把这事说了一遍。" + PAD, t, t);
+  contract(8, "当众承认", "done");
+
   const a = auditFacts(P, db);
   const hit = a.find((i) => i.type === "任务" && i.description.includes("当众承认"));
   assert.ok(hit, "应报任务重复完成");
   assert.equal(hit!.severity, "error");
+  assert.deepEqual(hit!.chapters, [1, 2, 8]);
   const b = auditFacts(P, db);
   assert.equal(b.find((i) => i.type === "任务")!.id, hit!.id);
 });

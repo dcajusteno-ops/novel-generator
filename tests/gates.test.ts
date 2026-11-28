@@ -92,3 +92,34 @@ test("规则自检无冲突 → 设定一致性 pass 并注明已自检", () => 
   assert.equal(c?.status, "pass");
   assert.match(c?.detail ?? "", /规则自检未发现/);
 });
+
+test("整段复读 → repeat 门禁 fail（error 级）", () => {
+  const para = "林晚把铜钥匙插进去，轻轻转了三圈，锁开了，里面是房产证和笔记本。";
+  const text = [para, para, para, "她站起来，把东西塞进兜里。"].join("\n\n");
+  const g = evaluateGates(computeMetrics(text), { ...baseCtx, text });
+  const r = g.find((x) => x.key === "repeat");
+  assert.equal(r?.status, "fail");
+  assert.equal(r?.level, "error");
+});
+
+test("无复读 → repeat 门禁 pass", () => {
+  const text = [
+    "她把钥匙插进去，转了三圈，锁开了。",
+    "书房里烟味很重，桌上有七八个烟蒂。",
+    "她蹲下来翻了两页，手在抖。",
+  ].join("\n\n");
+  const g = evaluateGates(computeMetrics(text), { ...baseCtx, text });
+  assert.equal(g.find((x) => x.key === "repeat")?.status, "pass");
+});
+
+test("近似复读 1–2 段只告警（可能是刻意修辞）", () => {
+  const text = [
+    "保险柜里有两本房产证，都写着林晚和周砚共同共有，一本是城北的商铺。",
+    "保险柜里有两本房产证、都写着林晚和周砚共同共有、一本是城北的商铺！",
+    "她坐在书房地毯上，翻着那本黑色硬壳笔记本，一页一页地看。",
+  ].join("\n\n");
+  const g = evaluateGates(computeMetrics(text), { ...baseCtx, text });
+  const r = g.find((x) => x.key === "repeat");
+  assert.equal(r?.status, "fail");
+  assert.equal(r?.level, "warn");
+});

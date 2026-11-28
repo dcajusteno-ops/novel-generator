@@ -111,3 +111,50 @@ test("结算历史按时间倒序保留，且最多 20 条", async () => {
   assert.equal(capped.length, 20, `history should be capped at 20, got ${capped.length}`);
   assert.equal(capped[0].note, "压测 21");
 });
+
+test("章纲按正文对平：物品/任务偏差回写章纲，不要求改正文", async () => {
+  const { reconcilePlanDrift } = await import("../src/core/chapters/settle.ts");
+  // 第 5 章：章纲写「钥匙齿形照片 used」「击败伴娘 done」，正文实际是 destroyed / 没提任务
+  db.prepare(
+    `INSERT INTO chapter (id, project_id, chapter_idx, title, content, word_count, status, current_version, created_at, updated_at)
+     VALUES ('SC5', ?, 5, '第5章', '照片烧成了灰，他把灰扫进垃圾桶。' || ?, 400, 'generated', 1, ?, ?)`,
+  ).run(P, PAD, t, t);
+  saveContract(
+    P,
+    "chapter",
+    5,
+    {
+      numbersAfter: [],
+      itemsAfter: [{ name: "钥匙齿形照片", status: "used" }],
+      taskProgress: [{ key: "击败伴娘", status: "done" }],
+    },
+    [],
+    db,
+  );
+
+  const drifts = [
+    { kind: "contract" as const, message: "物品「钥匙齿形照片」：章纲写 used，正文为 destroyed" },
+    { kind: "contract" as const, message: "任务「击败伴娘」：章纲标为已完成，但正文没有出现这个任务" },
+    { kind: "rule" as const, message: "数值：积分不能为负" },
+  ];
+  const r = reconcilePlanDrift(P, 5, drifts, db);
+  assert.equal(r.fixed, 2, JSON.stringify(r));
+  assert.equal(r.left.length, 1, "数值类偏差必须留给正文修复");
+  assert.ok(r.left[0]!.message.includes("积分"));
+
+  const row = db
+    .prepare(`SELECT contract_json FROM outline_contract WHERE project_id = ? AND scope = 'chapter' AND ref_idx = 5`)
+    .get(P) as { contract_json: string };
+  const cc = JSON.parse(row.contract_json) as {
+    itemsAfter: { name: string; status: string }[];
+    taskProgress: { key: string; status: string }[];
+  };
+  assert.equal(cc.itemsAfter.find((i) => i.name === "钥匙齿形照片")!.status, "destroyed");
+  assert.equal(cc.taskProgress.find((tt) => tt.key === "击败伴娘")!.status, "open");
+
+  // 正文一个字没动
+  const ch = db.prepare(`SELECT content FROM chapter WHERE project_id = ? AND chapter_idx = 5`).get(P) as {
+    content: string;
+  };
+  assert.ok(ch.content.startsWith("照片烧成了灰"));
+});

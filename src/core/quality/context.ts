@@ -10,13 +10,18 @@ import { verifyContinuity } from "../continuity/verify.ts";
  * 缺什么就返回 undefined，让对应的门禁自动 skip —— 宁可明确"没数据"，
  * 也不要拿默认值假装通过。
  */
-export function buildGateContext(projectId: string, chapterIdx?: number, db: Db = ensureMigrated()): GateContext {
+export function buildGateContext(
+  projectId: string,
+  chapterIdx?: number,
+  db: Db = ensureMigrated(),
+  opts?: { text?: string },
+): GateContext {
   const style = db
     .prepare(`SELECT commercial_intensity FROM style_profile WHERE project_id = ?`)
     .get(projectId) as unknown as { commercial_intensity: string } | undefined;
   const intensity = (style?.commercial_intensity ?? "strong") as CommercialIntensity;
 
-  const ctx: GateContext = { intensity, chapterIdx };
+  const ctx: GateContext = { intensity, chapterIdx, projectId };
 
   const projWords = db
     .prepare(`SELECT chapter_words FROM project WHERE id = ?`)
@@ -57,12 +62,15 @@ export function buildGateContext(projectId: string, chapterIdx?: number, db: Db 
   for (const e of entries) names.add(e.title);
   if (names.size > 0) ctx.knownNames = [...names];
 
-  // 本章正文：规则层核对专名/视角用
+  // 本章正文：规则层核对专名/视角用。
+  // 调用方手里已经有「还没落库的新正文」时必须传进来（opts.text）：
+  // 生成中途库里存的是流式半成品，拿来算复读会得出几百段重复的假结论。
   if (chapterIdx != null) {
     const ch = db
       .prepare(`SELECT content FROM chapter WHERE project_id = ? AND chapter_idx = ?`)
       .get(projectId, chapterIdx) as unknown as { content: string } | undefined;
-    if (ch?.content) ctx.text = ch.content;
+    const source = opts?.text ?? ch?.content;
+    if (source) ctx.text = source;
 
     // 确定性规则自检：数值算术/物品复得/任务重复/别名/倒计时/负数。
     // 规则不可用时保持 undefined，门禁 10 会明确 skip，而不是假装通过。

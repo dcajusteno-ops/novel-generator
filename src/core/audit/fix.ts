@@ -6,6 +6,7 @@ import { summarizeChapter } from "../chapters/summary.ts";
 import { requireLlm } from "../config/store.ts";
 import { chat } from "../llm/client.ts";
 import { callJson } from "../llm/callJson.ts";
+import { LlmError } from "../llm/errors.ts";
 import { now, ulid } from "../util/id.ts";
 import { countCjk } from "../quality/metrics.ts";
 import { cleanChapterText } from "../chapters/write.ts";
@@ -62,6 +63,23 @@ export interface FixResult {
   /** 需要整章重写，未自动修改 */
   needsRewrite: number;
   report: AuditReport;
+}
+
+
+/** 传输层抖动（502/超时/限流）不该算「修不了」：可重试错误自动重来，最多 3 次 */
+async function withRetry<T>(fn: () => Promise<T>, tries = 3): Promise<T> {
+  let last: unknown;
+  for (let i = 0; i < tries; i += 1) {
+    try {
+      return await fn();
+    } catch (e) {
+      last = e;
+      const retryable = e instanceof LlmError && e.retryable;
+      if (!retryable || i === tries - 1) throw e;
+      await new Promise((r) => setTimeout(r, 1500 * (i + 1)));
+    }
+  }
+  throw last;
 }
 
 const verifySchema = z.object({
@@ -122,7 +140,7 @@ async function completeTruncatedChapter(
       stage: `chapter.complete.${idx}`,
       signal: ctx.signal,
     });
-    add = cleanChapterText(r.text);
+    add = cleanChapterText(r.text, projectId);
   } catch (err) {
     return { ok: false, note: `补写失败：${(err as Error).message.slice(0, 80)}` };
   }
@@ -166,6 +184,43 @@ function verifyCfg(db: Db, cfg: ReturnType<typeof requireLlm>): { cfg: ReturnTyp
  * 跨章太多、或标题就指向结构问题（重复叙事/顺序/视角）的，最小补丁修不干净，
  * 直接转「整章重写」由用户确认，避免自动改出一堆新问题。
  */
+const NUM_KEY_RE = /积分|余额|寿命|融合度|倒计时|清醒度|意识稳定|完整度|污染率|修正值|阶位|等级/;
+
+function numericKeyOfIssue(issue: AuditIssue): string | null {
+  return NUM_KEY_RE.exec(`${issue.type} ${issue.description} ${issue.suggestion ?? ""}`)?.[0] ?? null;
+}
+
+function valuesNearKey(text: string, key: string): string[] {
+  const out: string[] = [];
+  const re = new RegExp(`${key}[：:]?\\s*(-?\\d[\\d,]*(?:\\.\\d+)?)`, "g");
+  for (const m of text.matchAll(re)) out.push(m[1].replace(/,/g, ""));
+  return out;
+}
+
+/**
+ * 规则层复核：这条数值矛盾涉及的章节里，「同一个键」现在是否只剩一个值、且与最早证据一致。
+ * 复检模型偶尔会以「措辞变了/只统一了一处」为由判未解决，实际数值链已经对齐；这里用可验证的规则兜底。
+ */
+function numericConflictGone(issue: AuditIssue, db: Db, projectId: string): boolean {
+  const key = numericKeyOfIssue(issue);
+  if (!key) return false;
+  const chapters = [...new Set(issue.chapters)].slice(0, 8);
+  if (!chapters.length) return false;
+  const rows = db
+    .prepare(
+      `SELECT chapter_idx, content FROM chapter
+        WHERE project_id = ? AND chapter_idx IN (${chapters.map(() => "?").join(",")})`,
+    )
+    .all(projectId, ...chapters) as unknown as { chapter_idx: number; content: string }[];
+  if (!rows.length) return false;
+  const values = new Set<string>();
+  for (const r of rows) for (const v of valuesNearKey(r.content, key)) values.add(v);
+  if (values.size !== 1) return false;
+  const earliest = [...(issue.evidence ?? [])].sort((a, b) => a.chapter - b.chapter)[0];
+  const baseline = earliest ? valuesNearKey(earliest.quote, key) : [];
+  return baseline.length === 0 || values.has(baseline[0]);
+}
+
 export function needsFullRewrite(issue: AuditIssue): boolean {
   // 定点替换现在允许整句/整段（≤600 字）并补衔接句，2–4 章的剧情问题也先让模型试；
   // 只有牵涉章节太多、补丁无法收敛时才转人工
@@ -352,6 +407,7 @@ export async function verifySingleIssue(
       system: [
         "你是连续性审校。用户给你一条已发现的矛盾和修订后的章节，判断这条矛盾是否已经解决。",
         "只有仍然存在明确互斥的事实时才判 resolved=false；措辞变化、详略变化不算未解决。",
+        "如果【本次修改】已经把冲突的那一处改成与基准一致（同一个数值键/名称/颜色/来源现在写成同一个值），而正文里再没有别处保留旧值，就必须判 resolved=true——不要以「解释不够充分」「细节还可以更完整」为理由判未解决。",
         "如果修订本身引入了新的明确矛盾，可以放进 newIssues（最多 3 条）；没有就给空数组。",
         "newIssues 里的每条问题必须给 evidence 数组：chapters 里每一章各一条原文原句。",
         "只输出 JSON。",
@@ -412,10 +468,19 @@ interface QueueItem {
   note?: string;
 }
 
-/** 规则层兜底：数值类补丁不得把余额/积分写成负数 */
-function introducedHardConflict(res: ApplyPatchesResult): boolean {
+/** 规则层兜底：数值类补丁不得把余额/积分写成负数（证据里本来就是这个负数时除外） */
+function introducedHardConflict(res: ApplyPatchesResult, issue?: AuditIssue): boolean {
   const re = /(?:积分|余额|寿命|融合度|清醒度|意识稳定|完整度|污染率|修正值)[^。\n]{0,12}?-\d/;
-  return res.applied.some((p) => re.test(p.replace));
+  const allowed = new Set<string>();
+  for (const e of issue?.evidence ?? []) {
+    for (const m of e.quote.matchAll(/-(\d+(?:\.\d+)?)/g)) allowed.add(m[1]);
+  }
+  return res.applied.some((p) => {
+    if (!re.test(p.replace)) return false;
+    if (allowed.size === 0) return true;
+    const negs = [...p.replace.matchAll(/-(\d+(?:\.\d+)?)/g)].map((m) => m[1]);
+    return negs.some((n) => !allowed.has(n));
+  });
 }
 
 function replaceIssue(issues: AuditIssue[], target: AuditIssue, next: AuditIssue[]): AuditIssue[] {
@@ -549,7 +614,7 @@ export async function fixChapterRuleIssues(
     }
 
     // 规则问题用「重跑规则」判定是否解决：确定性、0 调用，也不会因为补丁新增的句子被模型误判
-    if (introducedHardConflict(res)) {
+    if (introducedHardConflict(res, issue)) {
       restoreChapters(projectId, res, db);
       failed += 1;
       notes.push({ type: issue.type, note: "补丁把数值改成了负数，已回滚" });
@@ -691,18 +756,18 @@ export async function fixAuditIssues(
 
       if (numeric) {
         // 数值类：模型只回答「第几号句的数字改成多少」，定位由程序完成
-        const r = await editNumbers(projectId, scope, db, { signal: ctx.signal, authorityBlock: authority });
+        const r = await withRetry(() => editNumbers(projectId, scope, db, { signal: ctx.signal, authorityBlock: authority }));
         res = r.result;
         if (!res || res.applied.length === 0) {
-          const s = await fixIssueBySentence(projectId, scope, db, {
+          const s = await withRetry(() => fixIssueBySentence(projectId, scope, db, {
             signal: ctx.signal,
             authorityBlock: authority,
             feedback: r.note,
-          });
+          }));
           if (s.result?.applied.length) res = s.result;
         }
       } else {
-        let proposal = await proposePatches(projectId, scope, db, { signal: ctx.signal, authorityBlock: authority });
+        let proposal = await withRetry(() => proposePatches(projectId, scope, db, { signal: ctx.signal, authorityBlock: authority }));
         if (proposal.patches.length === 0 && !ctx.signal.aborted) {
           // 一次反馈重试：把「没有可改片段」当成一种反馈
           proposal = await proposePatches(projectId, scope, db, {
@@ -734,21 +799,21 @@ export async function fixAuditIssues(
             if (retry.patches.length) res = applyPatches(projectId, retry.patches, db);
             if (!res || res.applied.length === 0) {
               // 定点替换定位失败 → 句子级兜底：程序切句，模型只选编号
-              const s = await fixIssueBySentence(projectId, scope, db, {
+              const s = await withRetry(() => fixIssueBySentence(projectId, scope, db, {
                 signal: ctx.signal,
                 authorityBlock: authority,
                 feedback: why,
-              });
+              }));
               if (s.result?.applied.length) res = s.result;
             }
           }
         } else {
           // 模型没给出 find/replace：直接走句子级（它只回答编号，不受复制误差影响）
-          const s = await fixIssueBySentence(projectId, scope, db, {
+          const s = await withRetry(() => fixIssueBySentence(projectId, scope, db, {
             signal: ctx.signal,
             authorityBlock: authority,
             feedback: proposal.note,
-          });
+          }));
           if (s.result?.applied.length) res = s.result;
         }
       }
@@ -763,7 +828,10 @@ export async function fixAuditIssues(
       }
 
       // L3 规则兜底：补丁把积分/余额改成了负数这类硬冲突，直接回滚，不等复检模型
-      if (introducedHardConflict(res)) {
+      if (process.env.FIX_DEBUG) {
+        console.error("[FIX_DEBUG] hardConflict=" + JSON.stringify(res.applied.map((a) => ({ ch: a.chapter, replace: a.replace }))));
+      }
+      if (introducedHardConflict(res, issue)) {
         restoreChapters(projectId, res, db);
         queue[qp].status = "failed";
         queue[qp].note = "补丁把数值改成了负数，已回滚";
@@ -773,8 +841,9 @@ export async function fixAuditIssues(
         continue;
       }
 
-      const target = Math.max(...res.applied.map((p) => p.chapter));
-      const verdict = await verifySingleIssue(projectId, issue, target, db, ctx.signal, res.applied);
+      const applied = res.applied;
+      const target = Math.max(...applied.map((p) => p.chapter));
+      const verdict = await withRetry(() => verifySingleIssue(projectId, issue, target, db, ctx.signal, applied));
       if (verdict.newIssues.some((n) => evidenceIntroducedByPatch(res!, n))) {
         restoreChapters(projectId, res, db);
         queue[qp].status = "failed";
@@ -785,7 +854,13 @@ export async function fixAuditIssues(
         continue;
       }
 
-      if (verdict.resolved) {
+      if (process.env.FIX_DEBUG) {
+        console.error("[FIX_DEBUG] patches=" + JSON.stringify(res.applied.map((a) => ({ ch: a.chapter, find: a.find, replace: a.replace }))));
+        console.error("[FIX_DEBUG] verdict=" + JSON.stringify({ resolved: verdict.resolved, note: verdict.note, newIssues: verdict.newIssues.map((n) => n.description) }));
+      }
+      const rulesOk = !verdict.resolved && numericConflictGone(scope, db, projectId);
+      if (verdict.resolved || rulesOk) {
+        if (rulesOk) verdict.note = `数值序列已对齐（规则复核）：${verdict.note ?? ""}`.slice(0, 140);
         issues = replaceIssue(issues, issue, verdict.newIssues);
         fixed.push(...snapshotsToFixed(projectId, res, 1, db));
         for (const p of res.applied) {
@@ -804,6 +879,7 @@ export async function fixAuditIssues(
       saveAuditReport(projectId, finalizeReport(report, issues), db);
     } catch (e) {
       if (ctx.signal.aborted) throw new Error("已停止");
+      if (process.env.FIX_DEBUG) console.error("[FIX_DEBUG] caught=" + ((e as Error).stack ?? String(e)));
       if (res && res.applied.length) restoreChapters(projectId, res, db);
       queue[qp].status = "failed";
       queue[qp].note = (e as Error).message.slice(0, 100);
@@ -854,7 +930,7 @@ export async function rewriteAuditIssue(
     db,
   );
   await summarizeChapter(projectId, target, db).catch(() => null);
-  const verdict = await verifySingleIssue(projectId, issue, target, db, ctx.signal);
+  const verdict = await withRetry(() => verifySingleIssue(projectId, issue, target, db, ctx.signal));
 
   const next = finalizeReport(report, replaceIssue(report.issues, issue, verdict.newIssues));
   saveAuditReport(projectId, next, db);

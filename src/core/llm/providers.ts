@@ -256,7 +256,12 @@ export const STAGE_MODEL_GROUPS: StageModelGroup[] = [
   { id: "volume", label: "卷纲", desc: "逐卷目标、冲突、节拍、高潮与代价", prefixes: ["volume"] },
   { id: "chapter.outline", label: "章纲", desc: "每章目标、场景、钩子、必达点", prefixes: ["chapter.outline"] },
   { id: "chapter", label: "正文", desc: "逐章续写与补字", prefixes: ["chapter.write", "chapter.continue"] },
-  { id: "summary", label: "章节摘要", desc: "l1 / l2 双档摘要", prefixes: ["chapter.summary"] },
+  {
+    id: "summary",
+    label: "摘要 / 状态卡",
+    desc: "l1 / l2 双档摘要、状态卡抽取（自动巡航每章都要跑，换快模型能明显提升巡航速度）",
+    prefixes: ["chapter.summary", "chapter.digest", "state.extract"],
+  },
   { id: "deslop", label: "去 AI 味", desc: "四遍改写，不改变情节", prefixes: ["chapter.deslop"] },
   {
     id: "chapter.revise",

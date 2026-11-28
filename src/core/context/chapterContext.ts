@@ -161,7 +161,7 @@ export async function buildChapterContext(
   const volEscalation = vol?.escalation || vol?.conflict_escalation || "";
   const volText = vol
     ? [
-        `第 ${vol.idx} 卷《${vol.title}》（第 ${vol.from_chapter}–${vol.to_chapter} 章），本章是第 ${chapterIdx - vol.from_chapter + 1} 章 / 共 ${vol.to_chapter - vol.from_chapter + 1} 章`,
+        `第 ${vol.idx} 卷《${vol.title}》（第 ${vol.from_chapter}–${vol.to_chapter} 章），本章是第 ${chapterIdx - vol.from_chapter + 1} 章 / 共 ${vol.to_chapter - vol.from_chapter + 1} 章（这里的「卷/章」是给作者的稿务编号：正文、系统面板、任务名里都不许出现「第几卷 / 第几章」这类字样）`,
         `本卷目标：${vol.detail_goal || vol.goal}`,
         vol.core_conflict ? `核心冲突：${vol.core_conflict}` : "",
         volBeats.length
@@ -169,7 +169,7 @@ export async function buildChapterContext(
               .slice(0, 8)
               .map(
                 (b, i) =>
-                  `${i + 1}. ${b.title ?? ""}${b.chapterHint ? `（约第 ${b.chapterHint} 章）` : ""}：${b.summary ?? ""}`,
+                  `${i + 1}. ${b.title ?? ""}${b.chapterHint ? `（稿务位置：约第 ${b.chapterHint} 章，不要写进正文）` : ""}：${b.summary ?? ""}`,
               )
               .join("\n")}`
           : "",
@@ -467,6 +467,9 @@ export async function buildChapterContext(
     "22. 正文是纯叙事文本：不要输出 markdown（# 标题、**加粗**、- 列表、~~~ 代码块、表格、链接），不要写章节标题、作者注、场景小标题或「本章完」。",
     "23. 人物、地点、势力、物品、力量体系与规则以【知识库】为准：已确认词条的别名、归属、位置、代价与限制不得改写；知识库没写的核心设定可以新造，但不能与已确认词条矛盾。",
     "24. 【写作知识库】是写法参考，不是本章设定：只借鉴结构与手法（节奏、钩子、对话写法、场景调度），不得照抄句子，也不得把参考案例里的人名、地名、势力名搬进本书。",
+    "27. 不写现实专名：手机品牌、聊天软件、购物/短视频平台、汽车品牌、连锁餐饮这些现实世界的专有名词一律不写，改写成虚构代称（华威手机、威信、抖乐、京西速运、奥德轿车这类音近的假名，保留「是什么东西」的具体感，不要写成「那台手机」这种泛称）；架空世界可以自造名称，但同样不许出现现实品牌名。",
+    "26. 不许写稿务编号：「第 X 章」「第 X 卷」「第 X 节」「本章 / 上一章」这类字样是给作者看的，正文、系统面板、任务名、回忆、引用里都不许出现；系统要交代任务，用任务名、世界名、剩余天数，不要用章节号。",
+    "25. 不许复读：同一段落、同一句话全章只出现一次；系统面板里的数值行同一组只写一次，不要反复刷同一块面板；不要为了凑字数复述前面写过的话。写完自查一遍，任何一段连着出现两次，就是废稿。",
     "",
     renderStageSkills("chapter"),
     ...(craftText ? ["", craftText] : []),

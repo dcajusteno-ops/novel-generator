@@ -12,6 +12,7 @@ import { tokenizeNumbers } from "../audit/numericEdit.ts";
 import { getContract, type BookContract } from "../outline/contract.ts";
 import { resolveChapterBudget, type ChapterBudget } from "./budget.ts";
 import { stripMarkdownProse } from "./markdown.ts";
+import { sanitizeChapterText, scrubBrokenChars } from "./sanitize.ts";
 import { pruneChapterVersions } from "./versions.ts";
 
 /**
@@ -56,8 +57,8 @@ export interface TrimOutcome {
   version?: number;
 }
 
-function cleanText(raw: string): string {
-  let t = raw.replace(/\r\n/g, "\n").trim();
+function cleanText(raw: string, projectId?: string): string {
+  let t = scrubBrokenChars(raw).replace(/\r\n/g, "\n").trim();
   t = t.replace(/^```[a-z]*\n?/i, "").replace(/```$/g, "").trim();
   const lines = t.split("\n");
   while (lines.length > 0) {
@@ -68,11 +69,14 @@ function cleanText(raw: string): string {
     }
     break;
   }
-  return stripMarkdownProse(
-    lines
-      .join("\n")
-      .replace(/[（(]\s*本章完\s*[）)]\s*$/g, ""),
-  ).text;
+  return sanitizeChapterText(
+    stripMarkdownProse(
+      lines
+        .join("\n")
+        .replace(/[（(]\s*本章完\s*[）)]\s*$/g, ""),
+    ).text,
+    projectId,
+  );
 }
 
 function numberCounts(text: string): Map<string, number> {
@@ -363,7 +367,7 @@ async function rewriteScene(
         );
       },
     });
-    return cleanText(res.text);
+    return cleanText(res.text, projectId);
   } catch {
     return null;
   }
@@ -514,7 +518,7 @@ function saveTrimmed(
   db: Db,
 ): number {
   const metrics = computeMetrics(text);
-  const gates = evaluateGates(metrics, buildGateContext(projectId, chapterIdx, db));
+  const gates = evaluateGates(metrics, buildGateContext(projectId, chapterIdx, db, { text }));
   const verdict = judge(gates);
   const status = verdict.verdict === "fail" ? "needs_review" : oldStatus === "needs_review" ? "needs_review" : "generated";
   const version =

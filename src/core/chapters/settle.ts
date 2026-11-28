@@ -33,6 +33,11 @@ export interface SettleResult {
 export interface SettleContext {
   signal?: AbortSignal;
   onProgress?: (message: string) => void;
+  /**
+   * 调用方刚刚抽过状态卡（比如自动巡航里刚跑完 digest/extract）。
+   * 这时跳过结算开头的重复抽取，能省一次模型调用；补丁后仍会强制复抽。
+   */
+  stateFresh?: boolean;
 }
 
 export interface StoredSettle {
@@ -261,6 +266,97 @@ function escapeRe(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+const PLAN_ITEM_RE = /^物品「(.+?)」：章纲写 (\S+?)，正文为 (\S+?)$/;
+const PLAN_TASK_RE = /^任务「(.+?)」：章纲标为已完成，但正文没有出现这个任务$/;
+
+/**
+ * 章纲是计划、正文是事实。
+ *
+ * 「章纲写 used，正文为 destroyed」这类偏差，去改正文等于为了让计划成立而改已经发布的剧情，
+ * 模型往往改不动（也没有唯一改法），每轮都以「补不平 → 回滚 → 待处理」收场。
+ * 所以这类物品状态 / 任务完成度偏差一律反过来：拿正文回写章纲，正文一个字不动。
+ *
+ * 只处理这两类；数值类偏差仍走数值直改与定点补写（那才是正文算错）。
+ */
+export function reconcilePlanDrift(
+  projectId: string,
+  chapterIdx: number,
+  drifts: SettleDrift[],
+  db: Db,
+): { fixed: number; left: SettleDrift[] } {
+  const items: { name: string; status: string }[] = [];
+  const tasks: string[] = [];
+  const left: SettleDrift[] = [];
+  for (const d of drifts) {
+    const mi = PLAN_ITEM_RE.exec(d.message);
+    if (mi) {
+      items.push({ name: mi[1]!.trim(), status: mi[3]!.trim() });
+      continue;
+    }
+    const mt = PLAN_TASK_RE.exec(d.message);
+    if (mt) {
+      tasks.push(mt[1]!.trim());
+      continue;
+    }
+    left.push(d);
+  }
+  if (!items.length && !tasks.length) return { fixed: 0, left: drifts };
+
+  const row = db
+    .prepare(`SELECT contract_json FROM outline_contract WHERE project_id = ? AND scope = 'chapter' AND ref_idx = ?`)
+    .get(projectId, chapterIdx) as unknown as { contract_json: string } | undefined;
+  if (!row?.contract_json) return { fixed: 0, left: drifts };
+
+  let cc: {
+    itemsAfter?: { name: string; status: string }[];
+    taskProgress?: { key: string; status: string }[];
+  };
+  try {
+    cc = JSON.parse(row.contract_json) as typeof cc;
+  } catch {
+    return { fixed: 0, left: drifts };
+  }
+
+  let fixed = 0;
+  const itemsAfter = [...(cc.itemsAfter ?? [])];
+  for (const want of items) {
+    const hit = itemsAfter.find(
+      (i) => i.name === want.name || i.name.includes(want.name) || want.name.includes(i.name),
+    );
+    if (!hit) {
+      itemsAfter.push({ name: want.name, status: want.status });
+      fixed += 1;
+      continue;
+    }
+    if (hit.status === want.status) continue;
+    hit.status = want.status;
+    fixed += 1;
+  }
+
+  const taskProgress = [...(cc.taskProgress ?? [])];
+  for (const key of tasks) {
+    const hit = taskProgress.find((t) => t.key === key);
+    if (!hit) {
+      taskProgress.push({ key, status: "open" });
+      fixed += 1;
+      continue;
+    }
+    if (hit.status === "open") continue;
+    hit.status = "open";
+    fixed += 1;
+  }
+  if (!fixed) return { fixed: 0, left: drifts };
+
+  try {
+    db.prepare(
+      `UPDATE outline_contract SET contract_json = ?, updated_at = ? WHERE project_id = ? AND scope = 'chapter' AND ref_idx = ?`,
+    ).run(JSON.stringify({ ...cc, itemsAfter, taskProgress }), Date.now(), projectId, chapterIdx);
+  } catch {
+    return { fixed: 0, left: drifts };
+  }
+  return { fixed, left };
+}
+
 export async function settleChapter(
   projectId: string,
   chapterIdx: number,
@@ -275,10 +371,18 @@ export async function settleChapter(
 
   // 状态卡是结算的前提；抽取失败只跳过，不阻断正文
   let state: Awaited<ReturnType<typeof extractChapterState>> = null;
-  try {
-    state = await extractChapterState(projectId, chapterIdx, db, { signal: ctx.signal });
-  } catch {
-    state = null;
+  if (ctx.stateFresh) {
+    // 调用方刚抽过（文本哈希一致才会走到这里），直接看库里有没有即可
+    const row = db
+      .prepare(`SELECT 1 AS x FROM chapter_state WHERE project_id = ? AND chapter_idx = ?`)
+      .get(projectId, chapterIdx);
+    state = row ? ({} as unknown as Awaited<ReturnType<typeof extractChapterState>>) : null;
+  } else {
+    try {
+      state = await extractChapterState(projectId, chapterIdx, db, { signal: ctx.signal });
+    } catch {
+      state = null;
+    }
   }
   if (!state) {
     return finish({ ...base, status: "skipped", note: "状态卡不可用，无法结算" });
@@ -341,6 +445,26 @@ export async function settleChapter(
       } catch {
         // 复抽失败就保留直改结果，继续走模型补写
       }
+    }
+  }
+
+  // 章纲按正文对平：物品状态 / 任务完成度这类「计划与事实不一致」，改章纲不改正文
+  if (remaining.length) {
+    const plan = reconcilePlanDrift(projectId, chapterIdx, remaining, db);
+    if (plan.fixed > 0) {
+      remaining = collectSettleDrift(projectId, chapterIdx, db);
+      if (!remaining.length) {
+        markSettled(db, projectId, chapterIdx);
+        ctx.onProgress?.(`第 ${chapterIdx} 章章纲按正文对平：${plan.fixed} 处`);
+        return finish({
+          ...base,
+          after: [],
+          status: "settled",
+          changed: false,
+          note: `章纲按正文对平 ${plan.fixed} 处（物品状态 / 任务完成度，正文未改）`,
+        });
+      }
+      ctx.onProgress?.(`第 ${chapterIdx} 章章纲按正文对平 ${plan.fixed} 处，剩余 ${remaining.length} 处继续补写…`);
     }
   }
 

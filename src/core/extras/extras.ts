@@ -200,7 +200,7 @@ export async function generateExtra(
   );
   full = full || res.text;
 
-  const content = cleanChapterText(full);
+  const content = cleanChapterText(full, projectId);
   const wordCount = countCjk(content);
   if (wordCount < 200) throw new Error("番外生成失败：模型没有返回足够的内容");
 
