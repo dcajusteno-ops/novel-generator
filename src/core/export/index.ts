@@ -16,7 +16,7 @@ export interface ExportResult {
   chapters: number;
 }
 
-function loadProjectBundle(projectId: string, db: Db) {
+export function loadProjectBundle(projectId: string, db: Db) {
   const project = getProject(projectId, db);
   if (!project) throw new Error("项目不存在");
 

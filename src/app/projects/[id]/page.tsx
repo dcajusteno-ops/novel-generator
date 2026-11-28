@@ -597,8 +597,27 @@ export default function WorkbenchPage() {
           </section>
 
           <section className="card p-4">
-            <h2 className="mb-2 text-xs font-medium text-muted">导出</h2>
+            <h2 className="mb-1 text-xs font-medium text-muted">导出</h2>
+            <p className="mb-2 text-[10px] leading-relaxed text-muted/70">
+              平台上传用 TXT / 分章 ZIP；投稿用 Word；阅读、打印用 PDF。
+            </p>
             <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  ["txt-platform", "平台整本 TXT"],
+                  ["zip", "分章 ZIP"],
+                  ["docx", "Word"],
+                  ["pdf", "PDF"],
+                  ["epub", "EPUB"],
+                ] as const
+              ).map(([fmt, label]) => (
+                <a key={fmt} className="btn-quiet text-2xs" href={`/api/projects/${id}/export?format=${fmt}`} download>
+                  {label}
+                </a>
+              ))}
+            </div>
+            <p className="mt-2 text-[10px] text-muted/50">PDF 要调本机浏览器排版，点完等几秒。</p>
+            <div className="mt-3 flex flex-wrap gap-1.5">
               {(
                 [
                   ["md", "全本 Markdown"],
