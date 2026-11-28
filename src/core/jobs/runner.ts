@@ -2,6 +2,12 @@ import type { Db } from "../db/driver.ts";
 import { ensureMigrated } from "../db/migrate.ts";
 import { now, ulid } from "../util/id.ts";
 
+/**
+ * 心跳超过这么久没更新，就认为跑任务的进程已经不在了。
+ * 心跳每 10 秒写一次（见 startJob），留 9 个心跳的余量。
+ */
+export const HEARTBEAT_STALE_MS = 90_000;
+
 export interface JobProgress {
   message?: string;
   /** 当前正在处理的章号 */
@@ -129,6 +135,8 @@ function rowToView(row: {
 }
 
 export function listJobs(projectId: string, db: Db = ensureMigrated()): { active: JobView[]; recent: JobView[] } {
+  // /tasks 是工作区每几秒就会轮询的接口，顺手把残留的「假运行中」行清掉
+  reapStaleJobs(db);
   const activeViews = [...active.values()]
     .filter((j) => j.view.projectId === projectId)
     .map((j) => ({ ...j.view, liveText: j.liveText.slice(-3000) }))
@@ -172,8 +180,48 @@ export function findRunningJob(projectId: string, stage: string, db: Db = ensure
           AND COALESCE(heartbeat_at, updated_at) >= ?
         ORDER BY created_at DESC LIMIT 1`,
     )
-    .get(projectId, stage, now() - 90_000) as unknown as Parameters<typeof rowToView>[0] | undefined;
+    .get(projectId, stage, now() - HEARTBEAT_STALE_MS) as unknown as Parameters<typeof rowToView>[0] | undefined;
   return row ? rowToView(row) : null;
+}
+
+/**
+ * 自愈：把心跳已经停了的 queued/running 行判失败。
+ * 服务被杀、崩溃、或任务进程意外退出时会留下这种行；不清理的话界面会一直显示「运行中」，
+ * 阶段也会被永久锁住。返回清理的行数。
+ */
+export function reapStaleJobs(db: Db = ensureMigrated()): number {
+  const t = now();
+  const res = db
+    .prepare(
+      `UPDATE generation_task SET status = 'failed', error_json = ?, updated_at = ?
+        WHERE status IN ('queued','running')
+          AND COALESCE(heartbeat_at, updated_at) < ?`,
+    )
+    .run(JSON.stringify({ message: "任务已中断（心跳超时）" }), t, t - HEARTBEAT_STALE_MS);
+  return Number(res.changes ?? 0);
+}
+
+/**
+ * 关服务时调用：立刻掐掉所有在跑的任务，并把这些行就地判失败。
+ * 不这么做的话，Ctrl+C / 关窗口之后数据库里会留下「运行中」的行，
+ * 阶段也会显示成运行中，直到下一次心跳超时清理才恢复。
+ * 返回被标记的行数。
+ */
+export function shutdownJobs(message = "服务已停止，任务已中断", db: Db = ensureMigrated()): number {
+  for (const [, j] of active) {
+    try {
+      j.controller.abort();
+    } catch {
+      /* 单个任务取消失败不影响其他任务 */
+    }
+  }
+  const res = db
+    .prepare(
+      `UPDATE generation_task SET status = 'failed', error_json = ?, updated_at = ?
+        WHERE status IN ('queued','running')`,
+    )
+    .run(JSON.stringify({ message }), now());
+  return Number(res.changes ?? 0);
 }
 
 export interface StartJobOptions {
@@ -198,11 +246,7 @@ export function startJob(opts: StartJobOptions, db: Db = ensureMigrated()): { id
 
   const t = now();
   // 只把「心跳已经停了」的 running 行判失败；仍在心跳的任务说明在别的请求/进程里活着
-  db.prepare(
-    `UPDATE generation_task SET status = 'failed', error_json = ?, updated_at = ?
-      WHERE project_id = ? AND stage = ? AND status IN ('queued','running')
-        AND COALESCE(heartbeat_at, updated_at) < ?`,
-  ).run(JSON.stringify({ message: "任务已中断（心跳超时）" }), t, opts.projectId, opts.stage, t - 90_000);
+  reapStaleJobs(db);
 
   // 跨路由/跨请求的同一阶段任务：数据库里还有心跳就直接复用，避免重复开写
   const running = db
@@ -354,7 +398,7 @@ export function cancelJob(projectId: string, stage: string, db: Db = ensureMigra
           AND COALESCE(heartbeat_at, updated_at) >= ?
         ORDER BY created_at DESC LIMIT 1`,
     )
-    .get(projectId, stage, now() - 90_000) as unknown as { id: string } | undefined;
+    .get(projectId, stage, now() - HEARTBEAT_STALE_MS) as unknown as { id: string } | undefined;
   if (row) {
     setCancelFlag(row.id, db);
     cancelled = true;

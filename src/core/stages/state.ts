@@ -1,5 +1,6 @@
 import type { Db } from "../db/driver.ts";
 import { ensureMigrated } from "../db/migrate.ts";
+import { HEARTBEAT_STALE_MS } from "../jobs/runner.ts";
 import { STAGES, type StageDef, type StageId } from "./registry.ts";
 import { now } from "../util/id.ts";
 
@@ -132,9 +133,15 @@ export function computeStages(projectId: string, db: Db = ensureMigrated()): Sta
     target_chapters: number;
   })?.target_chapters ?? 60;
   const deslopped = count(db, `SELECT count(*) c FROM chapter WHERE project_id = ? AND status = 'deslopped'`, projectId);
+  // 只认心跳还新鲜的 running 行（与 jobs/runner 的判据一致）：
+  // 进程崩溃/被杀后残留的 running 行不应该把阶段永远锁在「运行中」。
   const running = db
-    .prepare(`SELECT stage FROM generation_task WHERE project_id = ? AND status = 'running'`)
-    .all(projectId) as unknown as { stage: string }[];
+    .prepare(
+      `SELECT stage FROM generation_task
+        WHERE project_id = ? AND status = 'running'
+          AND COALESCE(heartbeat_at, updated_at) >= ?`,
+    )
+    .all(projectId, now() - HEARTBEAT_STALE_MS) as unknown as { stage: string }[];
 
   function artifactOf(id: StageId): { status: StageStatus; detail: string } {
     switch (id) {
