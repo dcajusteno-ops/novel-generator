@@ -15,6 +15,11 @@ body {
   color: theme("colors.ink");
 }
 
+/* 顶部两层吸顶（导航 + 页内分栏）：锚点跳转不要被盖住 */
+html {
+  scroll-padding-top: 7.5rem;
+}
+
 body {
   font-family: theme("fontFamily.ui");
   font-size: 14px;

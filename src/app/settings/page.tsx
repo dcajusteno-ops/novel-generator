@@ -495,7 +495,7 @@ export default function SettingsPage() {
   }
 
   return (
-    <div className="page py-10">
+    <div>
       <PageHeader
         kicker="设置"
         title="模型配置"
@@ -509,7 +509,7 @@ export default function SettingsPage() {
       />
 
       <div className="grid gap-5 lg:grid-cols-[300px_minmax(0,1fr)]">
-        <section className="panel p-3 lg:sticky lg:top-[124px] lg:self-start">
+        <section className="panel p-3 lg:sticky lg:top-0 lg:max-h-[calc(100vh-7.5rem)] lg:self-start lg:overflow-y-auto lg:overscroll-contain">
           <h2 className="mb-2 px-1 text-micro font-semibold uppercase tracking-[0.14em] text-faint">一键模板</h2>
           <div className="space-y-1.5">
             {presets.map((p) => {

@@ -1091,23 +1091,23 @@ export default function ChaptersPage() {
                     </span>
                   </div>
                   <div className="overflow-x-auto">
-                    <table className="table">
+                    <table className="table min-w-[880px] table-fixed">
                       <thead>
                         <tr>
-                          <th scope="col" className="w-24">
+                          <th scope="col" className="w-16">
                             章
                           </th>
                           <th scope="col">本章目标</th>
-                          <th scope="col" className="w-24 text-right">
+                          <th scope="col" className="w-20 text-right">
                             字数
                           </th>
                           <th scope="col" className="w-24">
                             状态
                           </th>
-                          <th scope="col" className="w-28">
+                          <th scope="col" className="w-24">
                             更新
                           </th>
-                          <th scope="col" className="w-[220px] text-right">
+                          <th scope="col" className="w-[188px] text-right">
                             操作
                           </th>
                         </tr>
@@ -1178,12 +1178,13 @@ export default function ChaptersPage() {
                                   </span>
                                 </td>
                                 <td className="py-3">
-                                  <div className="flex items-center justify-end gap-1.5">
+                                  <div className="flex items-center justify-end gap-1 whitespace-nowrap">
                                     <button
                                       className="btn-quiet btn-sm"
+                                      title={open ? "收起章纲" : "查看完整章纲"}
                                       onClick={() => setOpenIdx(open ? null : c.chapterIdx)}
                                     >
-                                      {open ? "收起" : "查看章纲"}
+                                      {open ? "收起" : "章纲"}
                                     </button>
                                     {c.wordCount > 300 && (
                                       <button
@@ -1193,12 +1194,13 @@ export default function ChaptersPage() {
                                           setOpenIdx(null);
                                         }}
                                       >
-                                        {previewIdx === c.chapterIdx ? "收起正文" : "预览正文"}
+                                        {previewIdx === c.chapterIdx ? "收起" : "正文"}
                                       </button>
                                     )}
                                     <Link
                                       href={`/projects/${id}/chapters/${c.chapterIdx}`}
                                       className="btn-secondary btn-sm"
+                                      title="打开编辑器写这一章"
                                     >
                                       去写 →
                                     </Link>

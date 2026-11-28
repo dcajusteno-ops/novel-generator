@@ -254,7 +254,7 @@ export default function TermsSettingsPage() {
   const enabledCount = terms.filter((t) => t.enabled).length;
 
   return (
-    <div className="page py-10">
+    <div>
       <PageHeader
         kicker="设置 · 术语表"
         title="名词替换"
@@ -309,7 +309,7 @@ export default function TermsSettingsPage() {
         </span>
       </div>
 
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_340px]">
+      <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1fr)_340px]">
         <div className="space-y-5">
           <Panel title="新增一条" desc="默认按字面量匹配；勾上「正则」才按正则解释，替换里可用 $1。">
             <div className="grid gap-2 sm:grid-cols-[1fr_1fr_140px_auto]">
@@ -350,7 +350,12 @@ export default function TermsSettingsPage() {
             </p>
           </Panel>
 
-          <Panel title="词表" bodyClass="p-0" actions={<span className="text-micro text-faint">{visible.length} 条</span>}>
+          <Panel
+            title="词表"
+            bodyClass="p-0"
+            className="min-w-0"
+            actions={<span className="text-micro text-faint">{visible.length} 条</span>}
+          >
             <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3">
               <input
                 className="input h-8 w-56"
@@ -380,15 +385,15 @@ export default function TermsSettingsPage() {
             ) : visible.length === 0 ? (
               <p className="px-4 py-6 text-small text-muted">没有匹配的规则。</p>
             ) : (
-              <div className="max-h-[600px] overflow-y-auto">
-                <table className="table">
+              <div className="max-h-[600px] overflow-auto">
+                <table className="table min-w-[560px] table-fixed">
                   <thead className="sticky top-0 z-10 bg-surface text-micro text-faint">
                     <tr className="border-b border-line">
-                      <th className="px-4 py-2.5 text-left font-medium">原文</th>
-                      <th className="px-4 py-2.5 text-left font-medium">替换为</th>
-                      <th className="px-4 py-2.5 text-left font-medium">标签</th>
-                      <th className="px-4 py-2.5 text-left font-medium">启用</th>
-                      <th className="px-4 py-2.5 text-right font-medium">操作</th>
+                      <th className="w-[34%] whitespace-nowrap px-4 py-2.5 text-left font-medium">原文</th>
+                      <th className="w-[16%] whitespace-nowrap px-4 py-2.5 text-left font-medium">替换为</th>
+                      <th className="w-[14%] whitespace-nowrap px-4 py-2.5 text-left font-medium">标签</th>
+                      <th className="w-[8%] whitespace-nowrap px-4 py-2.5 text-left font-medium">启用</th>
+                      <th className="w-[28%] whitespace-nowrap px-4 py-2.5 text-right font-medium">操作</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -421,7 +426,7 @@ export default function TermsSettingsPage() {
                                 onChange={(e) => setEditing({ ...editing, target: e.target.value })}
                               />
                             ) : (
-                              <span className="text-micro text-ink2">{t.target}</span>
+                              <span className="text-micro text-ink2" title={t.target}>{t.target}</span>
                             )}
                           </td>
                           <td className="px-4 py-2.5">
@@ -432,7 +437,7 @@ export default function TermsSettingsPage() {
                                 onChange={(e) => setEditing({ ...editing, tag: e.target.value })}
                               />
                             ) : (
-                              <span className="text-micro text-muted">{t.tag}</span>
+                              <span className="inline-flex max-w-full items-center"><span className="truncate text-micro text-muted" title={t.tag}>{t.tag}</span></span>
                             )}
                           </td>
                           <td className="px-4 py-2.5">
@@ -446,7 +451,7 @@ export default function TermsSettingsPage() {
                           </td>
                           <td className="px-4 py-2.5 text-right">
                             {isEditing ? (
-                              <span className="inline-flex gap-1">
+                              <span className="flex items-center justify-end gap-1 whitespace-nowrap">
                                 <button
                                   className="btn-primary btn-sm"
                                   disabled={busy}
@@ -467,7 +472,7 @@ export default function TermsSettingsPage() {
                                 </button>
                               </span>
                             ) : (
-                              <span className="inline-flex gap-1">
+                              <span className="flex items-center justify-end gap-1 whitespace-nowrap">
                                 {t.scope === "global" && scopeProject && (
                                   <button
                                     className="btn-quiet btn-sm text-primary"
@@ -475,7 +480,7 @@ export default function TermsSettingsPage() {
                                     title={t.overriddenByProject ? "本书已经覆盖过这条" : "给这本书单独换一个叫法"}
                                     onClick={() => void makeOverride(t)}
                                   >
-                                    本书改叫法
+                                    改叫法
                                   </button>
                                 )}
                                 <button

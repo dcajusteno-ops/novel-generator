@@ -116,7 +116,7 @@ export default function ImageSettingsPage() {
   }
 
   return (
-    <div className="page py-10">
+    <div>
       <PageHeader
         kicker="设置"
         title="生图 API"
