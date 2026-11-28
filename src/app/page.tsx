@@ -4,7 +4,7 @@ import { ensureMigrated } from "@/core/db/migrate";
 import { listProjects, type ProjectRow } from "@/core/db/repos/project";
 import { getCoverMeta } from "@/core/cover/cover";
 import { getLlmConfig } from "@/core/config/store";
-import { EmptyState, ProgressBar, SectionHead, Stat } from "@/components/ui/primitives";
+import { EmptyState, PageHeader, ProgressBar } from "@/components/ui/primitives";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -125,58 +125,35 @@ export default function HomePage() {
 
   return (
     <main className="relative">
-      {/* 氛围层：书页暖光，克制 */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 top-0 h-[420px]"
+        className="pointer-events-none absolute inset-x-0 top-0 h-[320px]"
         style={{
           background:
-            "radial-gradient(760px 360px at 14% -12%, rgba(168,134,232,0.13), transparent 70%), radial-gradient(620px 320px at 88% -6%, rgba(217,162,83,0.08), transparent 72%)",
+            "radial-gradient(720px 300px at 18% -18%, rgba(168,134,232,0.10), transparent 70%), radial-gradient(560px 260px at 86% -10%, rgba(217,162,83,0.06), transparent 72%)",
         }}
       />
 
-      <div className="page relative">
-        {/* ---------- 顶部：一句话定位 + 四个数字 ---------- */}
-        <section className="grid gap-8 pb-2 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-end">
-          <div>
-            <div className="kicker text-primary/80">
-              <Feather />
-              Your writing desk
-            </div>
-            <h1 className="mt-2 max-w-2xl font-prose text-[30px] font-normal leading-[1.35] text-ink sm:text-[36px]">
-              把一本书，
-              <br />
-              写成一条不断向前的线。
-            </h1>
-            <p className="mt-4 max-w-xl text-body text-muted">
-              从立项、总览、黄金三章到全书大纲与正文，所有设定都在同一张工作台上。你负责判断，模型负责把字写下来。
-            </p>
-            <div className="mt-6 flex flex-wrap items-center gap-2">
-              <Link href="/projects/new" className="btn-primary gap-1.5">
-                开始一本新书
-                <Chevron />
-              </Link>
+      <div className="page page-wide relative">
+        <PageHeader
+          kicker="书架"
+          title="全部作品"
+          desc={`${projects.length} 本书 · 累计 ${wan(totalWords)} 字 · ${writingCount} 本在写`}
+          actions={
+            <>
               <Link href="/quick" className="btn-secondary">
                 一键开书
               </Link>
-              {featured && (
-                <Link href={projectHref(featured)} className="btn-quiet">
-                  继续《{featured.title}》
-                </Link>
-              )}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2.5">
-            <Stat label="作品" value={projects.length} unit="本" />
-            <Stat label="累计字数" value={wan(totalWords)} unit="字" />
-            <Stat label="正在写" value={writingCount} unit="本" />
-            <Stat label="进行中任务" value={tasks.size} unit="个" />
-          </div>
-        </section>
+              <Link href="/projects/new" className="btn-primary gap-1.5">
+                新建作品
+                <Chevron />
+              </Link>
+            </>
+          }
+        />
 
         {!cfg && (
-          <div className="mt-8 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warn/30 bg-warn/[0.07] px-4 py-3">
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warn/30 bg-warn/10 px-4 py-2.5">
             <div className="text-small text-warn">还没有配置模型，生成会失败。填入任意 OpenAI 兼容接口即可。</div>
             <Link href="/settings" className="btn-secondary btn-sm">
               去配置 →
@@ -184,101 +161,94 @@ export default function HomePage() {
           </div>
         )}
 
-        {/* ---------- 继续写作 ---------- */}
+        {/* ---------- 继续写作：一条横幅 ---------- */}
         {featured && (
-          <section className="mt-10">
-            <SectionHead
-              title="继续写作"
-              hint={`最近更新 ${relTime(featured.updated_at)}`}
+          <section className="panel relative mt-4 flex flex-wrap items-center gap-x-5 gap-y-3 overflow-hidden p-4">
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute -right-16 -top-20 h-44 w-44 rounded-full bg-primary/10 blur-3xl"
             />
-            <div className="panel relative overflow-hidden">
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute -right-20 -top-24 h-56 w-56 rounded-full bg-primary/10 blur-3xl"
-              />
-              <div className="relative flex flex-col gap-5 p-5 md:flex-row md:items-center lg:p-6">
-                <div className="relative h-[120px] w-[84px] shrink-0 overflow-hidden rounded-lg border border-lineStrong bg-surface2">
-                  {featuredCover?.exists ? (
-                    <>
-                      <img
-                        src={`/api/projects/${featured.id}/cover?v=${featuredCover.version}`}
-                        alt={`${featured.title} 封面`}
-                        className="h-full w-full object-cover"
-                      />
-                      {/* 免费生图接口会在右下角带小水印，用底栏遮住 */}
-                      <div className="absolute inset-x-0 bottom-0 h-2.5 bg-bg" />
-                    </>
-                  ) : (
-                    <div
-                      className={`flex h-full w-full items-center justify-center bg-gradient-to-br ${
-                        COVERS[projects.findIndex((p) => p.id === featured.id) % COVERS.length]
-                      } font-prose text-xl text-ink/90`}
-                    >
-                      {featured.title.slice(0, 1)}
-                    </div>
-                  )}
+            <div className="relative h-[76px] w-[54px] shrink-0 overflow-hidden rounded-md border border-lineStrong bg-surface2">
+              {featuredCover?.exists ? (
+                <>
+                  <img
+                    src={`/api/projects/${featured.id}/cover?v=${featuredCover.version}`}
+                    alt={`${featured.title} 封面`}
+                    className="h-full w-full object-cover"
+                  />
+                  <div className="absolute inset-x-0 bottom-0 h-2 bg-bg" />
+                </>
+              ) : (
+                <div
+                  className={`flex h-full w-full items-center justify-center bg-gradient-to-br ${
+                    COVERS[projects.findIndex((p) => p.id === featured.id) % COVERS.length]
+                  } font-prose text-h2 text-ink/90`}
+                >
+                  {featured.title.slice(0, 1)}
                 </div>
+              )}
+            </div>
 
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className={PHASE_META[featured.phase]?.cls ?? "badge-muted"}>
-                      {PHASE_META[featured.phase]?.label ?? featured.phase}
-                    </span>
-                    <span className="text-micro text-faint">
-                      {[featured.channel, featured.genre].filter(Boolean).join(" · ") || "未选题材"}
-                    </span>
-                    {tasks.get(featured.id) && (
-                      <span className="inline-flex items-center gap-1.5 rounded-md border border-accent/30 bg-accent/10 px-1.5 py-0.5 text-2xs font-medium text-accent">
-                        <span className="dot animate-pulse bg-accent" />
-                        {tasks.get(featured.id)!.message}
-                      </span>
-                    )}
-                  </div>
-                  <h3 className="mt-2 font-prose text-[22px] leading-snug text-ink">{featured.title}</h3>
-                  <div className="mt-3 flex flex-wrap items-baseline gap-x-6 gap-y-1.5">
-                    <span className="text-micro text-faint">
-                      全书 <span className="text-h3 font-semibold text-ink">{fmt(featuredStats?.words ?? 0)}</span> 字
-                    </span>
-                    <span className="text-micro text-faint">
-                      正文{" "}
-                      <span className="text-h3 font-semibold text-ink">{featuredStats?.chapters ?? 0}</span> /{" "}
-                      {featured.target_chapters} 章
-                    </span>
-                    <span className="text-micro text-faint">
-                      章纲 <span className="text-h3 font-semibold text-ink">{outlines.get(featured.id) ?? 0}</span> 章
-                    </span>
-                  </div>
-                  <div className="mt-3 max-w-xl">
-                    <ProgressBar value={featuredPct} />
-                    <div className="mt-1.5 flex items-center justify-between text-2xs text-faint">
-                      <span>完成 {featuredPct}%</span>
-                      <span>目标 {(featured.target_chapters * featured.chapter_words).toLocaleString("zh-CN")} 字</span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex shrink-0 items-center gap-2">
-                  <Link href={`/projects/${featured.id}`} className="btn-primary gap-1.5">
-                    进入工作台
-                    <Chevron />
-                  </Link>
-                </div>
+            <div className="min-w-0 flex-1">
+              <div className="kicker">继续写作</div>
+              <div className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                <Link href={projectHref(featured)} className="font-prose text-h2 leading-snug text-ink hover:text-primary">
+                  {featured.title}
+                </Link>
+                <span className={PHASE_META[featured.phase]?.cls ?? "badge-muted"}>
+                  {PHASE_META[featured.phase]?.label ?? featured.phase}
+                </span>
+                {tasks.get(featured.id) && (
+                  <span className="inline-flex items-center gap-1.5 rounded-md border border-accent/30 bg-accent/10 px-1.5 py-0.5 text-2xs font-medium text-accent">
+                    <span className="dot animate-pulse bg-accent" />
+                    {tasks.get(featured.id)!.message}
+                  </span>
+                )}
+              </div>
+              <div className="mt-1.5 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-micro text-muted">
+                <span>
+                  全书 <span className="tabular-nums text-ink2">{fmt(featuredStats?.words ?? 0)}</span> 字
+                </span>
+                <span>
+                  正文{" "}
+                  <span className="tabular-nums text-ink2">
+                    {featuredStats?.chapters ?? 0}/{featured.target_chapters}
+                  </span>{" "}
+                  章
+                </span>
+                <span>
+                  章纲 <span className="tabular-nums text-ink2">{outlines.get(featured.id) ?? 0}</span> 章
+                </span>
+                <span className="text-faint">最近更新 {relTime(featured.updated_at)}</span>
               </div>
             </div>
+
+            <div className="w-full shrink-0 sm:w-44">
+              <div className="mb-1 flex items-baseline justify-between text-2xs text-faint">
+                <span>完成 {featuredPct}%</span>
+                <span>目标 {wan(featured.target_chapters * featured.chapter_words)} 字</span>
+              </div>
+              <ProgressBar value={featuredPct} />
+            </div>
+
+            <Link href={`/projects/${featured.id}`} className="btn-primary shrink-0 gap-1.5">
+              进入工作台
+              <Chevron />
+            </Link>
           </section>
         )}
 
-        {/* ---------- 作品库 ---------- */}
-        <section className="mt-10">
-          <SectionHead
-            title="作品库"
-            hint={projects.length ? `${projects.length} 本` : undefined}
-            actions={
-              <Link href="/projects/new" className="btn-quiet btn-sm">
-                + 新建
-              </Link>
-            }
-          />
+        {/* ---------- 作品库：紧凑网格 ---------- */}
+        <section className="mt-6">
+          <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+            <div className="flex items-baseline gap-2">
+              <h2 className="text-h3 font-semibold text-ink">全部作品</h2>
+              <span className="text-micro text-faint">按更新时间排序</span>
+            </div>
+            <Link href="/projects/new" className="btn-quiet btn-sm">
+              + 新建
+            </Link>
+          </div>
 
           {projects.length === 0 ? (
             <EmptyState
@@ -292,7 +262,7 @@ export default function HomePage() {
               }
             />
           ) : (
-            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
               {projects.map((p, i) => {
                 const s = stats.get(p.id);
                 const words = s?.words ?? 0;
@@ -304,61 +274,55 @@ export default function HomePage() {
                 return (
                   <article
                     key={p.id}
-                    className="panel group flex flex-col overflow-hidden transition-colors hover:border-lineStrong"
+                    className="panel flex flex-col overflow-hidden transition-colors hover:border-lineStrong"
                   >
-                    <Link href={projectHref(p)} className="block flex-1 p-4">
-                      <div className="flex items-start gap-3.5">
-                        <div
-                          className={`relative flex h-[76px] w-[56px] shrink-0 items-center justify-center overflow-hidden rounded-md border border-lineStrong bg-gradient-to-br ${
-                            COVERS[i % COVERS.length]
-                          }`}
-                        >
-                          {cover?.exists ? (
-                            <>
-                              <img
-                                src={`/api/projects/${p.id}/cover?v=${cover.version}`}
-                                alt={`${p.title} 封面`}
-                                className="h-full w-full object-cover"
-                              />
-                              <div className="absolute inset-x-0 bottom-0 h-2 bg-bg/95" />
-                            </>
-                          ) : (
-                            <span className="font-prose text-xl text-ink/90">{p.title.slice(0, 1)}</span>
-                          )}
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-start justify-between gap-2">
-                            <h3 className="line-clamp-2 text-h3 font-semibold leading-snug text-ink">{p.title}</h3>
-                            <span className={`${meta.cls} shrink-0`}>{meta.label}</span>
-                          </div>
-                          <p className="mt-1 truncate text-micro text-faint">
-                            {[p.channel, p.genre].filter(Boolean).join(" · ") || "未选题材"}
-                          </p>
-                          <div className="mt-2.5 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-micro text-muted">
-                            <span>
-                              <span className="font-medium tabular-nums text-ink">{fmt(words)}</span> 字
-                            </span>
-                            <span>
-                              正文 <span className="tabular-nums text-ink">{s?.chapters ?? 0}</span>
-                              <span className="text-faint">/{p.target_chapters}</span>
-                            </span>
-                            <span>
-                              章纲 <span className="tabular-nums text-ink">{outlines.get(p.id) ?? 0}</span>
-                            </span>
-                          </div>
-                        </div>
+                    <Link href={projectHref(p)} className="flex flex-1 items-start gap-3 p-3">
+                      <div
+                        className={`relative flex h-[62px] w-[46px] shrink-0 items-center justify-center overflow-hidden rounded border border-lineStrong bg-gradient-to-br ${
+                          COVERS[i % COVERS.length]
+                        }`}
+                      >
+                        {cover?.exists ? (
+                          <>
+                            <img
+                              src={`/api/projects/${p.id}/cover?v=${cover.version}`}
+                              alt={`${p.title} 封面`}
+                              className="h-full w-full object-cover"
+                            />
+                            <div className="absolute inset-x-0 bottom-0 h-2 bg-bg/95" />
+                          </>
+                        ) : (
+                          <span className="font-prose text-h3 text-ink/90">{p.title.slice(0, 1)}</span>
+                        )}
                       </div>
 
-                      <div className="mt-3.5">
-                        <ProgressBar value={pct} />
-                        <div className="mt-1.5 flex items-center justify-between text-2xs text-faint">
-                          <span>完成 {pct}%</span>
-                          <span>目标 {wan(targetWords)} 字</span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-start justify-between gap-1.5">
+                          <h3 className="min-w-0 flex-1 truncate text-small font-medium leading-snug text-ink">{p.title}</h3>
+                          <span className={`${meta.cls} shrink-0`}>{meta.label}</span>
+                        </div>
+                        <p className="mt-0.5 truncate text-2xs text-faint">
+                          {[p.channel, p.genre].filter(Boolean).join(" · ") || "未选题材"}
+                        </p>
+                        <div className="mt-1.5 flex items-baseline gap-x-3 text-2xs text-muted">
+                          <span>
+                            <span className="tabular-nums text-ink2">{wan(words)}</span> 字
+                          </span>
+                          <span>
+                            正文 <span className="tabular-nums text-ink2">{s?.chapters ?? 0}</span>
+                            <span className="text-faint">/{p.target_chapters}</span>
+                          </span>
+                          <span>
+                            章纲 <span className="tabular-nums text-ink2">{outlines.get(p.id) ?? 0}</span>
+                          </span>
+                        </div>
+                        <div className="mt-2">
+                          <ProgressBar value={pct} />
                         </div>
                       </div>
                     </Link>
 
-                    <div className="flex items-center justify-between gap-2 border-t border-line px-4 py-2.5">
+                    <div className="flex items-center justify-between gap-2 border-t border-line px-3 py-1.5">
                       <span className="min-w-0 truncate text-2xs text-faint">
                         {task ? (
                           <span className="flex items-center gap-1.5 text-accent">
@@ -366,11 +330,11 @@ export default function HomePage() {
                             {task.message}
                           </span>
                         ) : (
-                          `更新于 ${relTime(p.updated_at)}`
+                          `${pct}% · ${relTime(p.updated_at)}`
                         )}
                       </span>
-                      <div className="flex shrink-0 items-center gap-2">
-                        <Link href={projectHref(p)} className="text-micro text-primary hover:underline">
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <Link href={projectHref(p)} className="text-2xs text-primary hover:underline">
                           打开 →
                         </Link>
                         <DeleteProjectButton id={p.id} title={p.title} />
@@ -383,7 +347,7 @@ export default function HomePage() {
           )}
         </section>
 
-        <footer className="mt-14 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-4 text-2xs text-faint">
+        <footer className="mt-10 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-4 text-2xs text-faint">
           <span>数据全本地 · node:sqlite</span>
           <span>{cfg ? "模型已配置" : "模型未配置"}</span>
         </footer>

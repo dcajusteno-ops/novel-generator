@@ -176,18 +176,13 @@ export default function ProjectWorkspaceLayout({ children }: { children: React.R
   const groups: { title: string; items: NavItem[] }[] = [
     { title: "", items: [{ id: "workbench", label: "工作台", href: `/projects/${id}` }] },
     {
-      title: "打底",
+      title: "设定与大纲",
       items: [
         { id: "brief", label: "立项方向", href: `/projects/new?id=${id}` },
         { id: "overview", label: "总览设定", href: `/projects/${id}/overview` },
         { id: "opening", label: "开篇方案", href: `/projects/${id}/opening`, hint: "黄金三章" },
-      ],
-    },
-    {
-      title: "骨架",
-      items: [
         { id: "outline", label: "全书大纲", href: `/projects/${id}/outline` },
-        { id: "volume", label: "卷纲", href: `/projects/${id}/outline` },
+        { id: "volume", label: "卷纲", href: `/projects/${id}/outline#volumes` },
         { id: "chapter.outline", label: "章纲", href: `/projects/${id}/chapters` },
       ],
     },
