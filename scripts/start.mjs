@@ -1,16 +1,21 @@
 #!/usr/bin/env node
 /**
- * 一键启动：检查 Node / 依赖 / 端口 → 启动 Next dev → 就绪后自动打开浏览器。
+ * 一键启动：检查 Node / 依赖 / 端口 → 构建（生产模式，首次或源码变更时）→ 启动 Next → 就绪后自动打开浏览器。
+ *
+ * 默认是「生产模式」：只在源码变化后的第一次启动时构建一次（约 30–60 秒），
+ * 之后每次双击都是秒开，切换页面也不再等 webpack 逐页编译。
+ * 开发时改代码需要热更新，用 --dev（见下）。
  *
  * 用法：
  *   node scripts/start.mjs
  *   node scripts/start.mjs --port=3211
+ *   node scripts/start.mjs --dev         # 开发模式（next dev，带热更新；页面切换会慢几秒，仅开发用）
  *   node scripts/start.mjs --clean       # 清掉 .next 再启动（白屏/ChunkLoadError 时用）
  *   node scripts/start.mjs --no-open     # 不自动打开浏览器
  *
- * Windows 用户直接双击根目录的 start.bat 即可。
+ * Windows 用户直接双击根目录的 start.bat 即可（开发模式：双击 start-dev.bat）。
  */
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -27,6 +32,7 @@ function arg(name, fallback) {
 const PORT = Math.max(1, Math.min(65535, Number(arg("--port", "3210")) || 3210));
 const OPEN = !args.includes("--no-open");
 const CLEAN = args.includes("--clean");
+const DEV = args.includes("--dev");
 const URL = `http://127.0.0.1:${PORT}`;
 
 function log(msg) {
@@ -72,6 +78,79 @@ function maybeClean() {
   fs.rmSync(path.join(ROOT, ".next"), { recursive: true, force: true });
 }
 
+// 4. 构建产物是否过期：.next/BUILD_ID 比源码旧就要重新构建
+const BUILD_INPUT_FILES = [
+  "next.config.ts",
+  "next.config.mjs",
+  "next.config.js",
+  "tsconfig.json",
+  "postcss.config.mjs",
+  "postcss.config.js",
+  "tailwind.config.ts",
+  "tailwind.config.js",
+  "package.json",
+  "next-env.d.ts",
+];
+const SKIP_DIRS = new Set(["node_modules", ".next", ".git", "data", "logs", ".chrome-tmp", ".chrome-tmp2"]);
+
+/** 返回 src/ 下（以及配置文件里）最新的修改时间和对应文件名。 */
+function newestSource() {
+  let newest = 0;
+  let name = "";
+  const consider = (file, mtimeMs) => {
+    if (mtimeMs > newest) {
+      newest = mtimeMs;
+      name = file;
+    }
+  };
+  for (const f of BUILD_INPUT_FILES) {
+    const p = path.join(ROOT, f);
+    try {
+      consider(f, fs.statSync(p).mtimeMs);
+    } catch {
+      /* 文件不存在就跳过 */
+    }
+  }
+  const stack = [path.join(ROOT, "src")];
+  while (stack.length) {
+    const dir = stack.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const p = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!SKIP_DIRS.has(entry.name)) stack.push(p);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      try {
+        consider(path.relative(ROOT, p), fs.statSync(p).mtimeMs);
+      } catch {
+        /* 读不到就跳过 */
+      }
+    }
+  }
+  return { newest, name };
+}
+
+/** 需要构建时返回原因；不需要返回 null。 */
+function buildReason() {
+  if (!fs.existsSync(path.join(ROOT, ".next", "BUILD_ID"))) return "还没有构建产物";
+  let builtAt = 0;
+  try {
+    builtAt = fs.statSync(path.join(ROOT, ".next", "BUILD_ID")).mtimeMs;
+  } catch {
+    return "读取构建信息失败";
+  }
+  const { newest, name } = newestSource();
+  if (newest > builtAt) return `源码有改动（${name}）`;
+  return null;
+}
+
 async function portInUse(port) {
   return new Promise((resolve) => {
     const socket = net.createConnection({ host: "127.0.0.1", port });
@@ -114,6 +193,20 @@ function openBrowser(url) {
   }
 }
 
+/** 同步跑一次构建，失败直接退出。 */
+function runBuild(reason) {
+  log(`需要重新构建（${reason}），大约 30–60 秒，请稍等…`);
+  const code = spawnSync(process.execPath, [nextBin, "build"], {
+    cwd: ROOT,
+    stdio: "inherit",
+    env: { ...process.env, FORCE_COLOR: "1", NEXT_TELEMETRY_DISABLED: "1" },
+  });
+  if (code.status !== 0) {
+    die(`构建失败（exit ${code.status}）。可以先运行 npm run build 看具体报错。`);
+  }
+  log("构建完成。");
+}
+
 async function start() {
   maybeClean();
 
@@ -127,11 +220,19 @@ async function start() {
     die(`端口 ${PORT} 被其他程序占用。请关掉占用程序，或运行 node scripts/start.mjs --port=3211`);
   }
 
-  log(`启动 Next dev（端口 ${PORT}）…`);
-  const child = spawn(process.execPath, [nextBin, "dev", "-p", String(PORT)], {
+  if (DEV) {
+    log(`启动 Next dev（端口 ${PORT}，开发模式，页面切换较慢）…`);
+  } else {
+    const reason = buildReason();
+    if (reason) runBuild(reason);
+    else log("构建产物是最新的，跳过构建。");
+    log(`启动 Next 生产服务（端口 ${PORT}）…`);
+  }
+
+  const child = spawn(process.execPath, [nextBin, DEV ? "dev" : "start", "-p", String(PORT)], {
     cwd: ROOT,
     stdio: "inherit",
-    env: { ...process.env, FORCE_COLOR: "1" },
+    env: { ...process.env, FORCE_COLOR: "1", NEXT_TELEMETRY_DISABLED: "1" },
   });
 
   let opened = false;
@@ -159,9 +260,20 @@ async function start() {
     process.exit(code ?? 0);
   });
 
-  const stop = () => {
-    if (!child.killed) child.kill("SIGINT");
+  // 停止：Windows 上给子进程发 signal 就是强杀（TerminateProcess），会把「退出前停任务」的逻辑跳过。
+  // 同一个控制台的子进程本来就会一起收到 Ctrl+C / 关窗口事件，自己会优雅退出；
+  // 这里先等它把后台任务收尾，超时才强杀。
+  let stopping = false;
+  const stop = (signal) => {
+    if (stopping) return;
+    stopping = true;
+    log("正在停止…（进行中的后台任务会被标记为已中断）");
+    if (process.platform !== "win32") child.kill(signal);
+    setTimeout(() => {
+      if (child.exitCode === null && !child.killed) child.kill("SIGKILL");
+      process.exit(0);
+    }, 6000).unref();
   };
-  process.on("SIGINT", stop);
-  process.on("SIGTERM", stop);
+  process.on("SIGINT", () => stop("SIGINT"));
+  process.on("SIGTERM", () => stop("SIGTERM"));
 }

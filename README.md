@@ -802,16 +802,24 @@ summary = { volumes: 33, volumeWarn: 25, volumeError: 0,
 
 ## 快速开始
 
-**Windows 用户直接双击根目录的 `start.bat`。** 它会检查 Node / 依赖 / 端口，启动开发服务器，并在就绪后自动打开浏览器。
+**Windows 用户直接双击根目录的 `start.bat`。** 它会检查 Node / 依赖 / 端口，并在就绪后自动打开浏览器。
+
+默认按**生产模式**运行：只在源码有改动的第一次启动时构建一次（约 30–60 秒），之后每次启动都是秒级就绪，页面切换一般 20–50 毫秒。
+（旧版默认跑 `next dev`，每切到一个没访问过的页面都要等 webpack 现编译，所以会觉得「切页面要等好久」。）
 
 命令行等价写法：
 
 ```bash
-node scripts/start.mjs              # 默认 3210，自动打开浏览器
+node scripts/start.mjs              # 默认 3210，自动打开浏览器（生产模式）
+node scripts/start.mjs --dev        # 开发模式：改代码热更新，但页面切换会慢（每个页面首次访问要编译）
 node scripts/start.mjs --port=3211  # 换端口
-node scripts/start.mjs --clean      # 清 .next 再启动（白屏/ChunkLoadError 时用）
+node scripts/start.mjs --clean      # 清 .next 再重新构建启动（白屏/ChunkLoadError 时用）
 node scripts/start.mjs --no-open    # 不自动开浏览器
 ```
+
+要改本项目自己的代码（需要热更新）时，双击 `start-dev.bat`，或 `node scripts/start.mjs --dev`。
+
+停止：关掉启动窗口或按 `Ctrl+C` 即可。正在跑的后台任务（自动巡航、批量修复、结算等）会被立刻中断并记为「已中断」，不会留下「运行中」的幽灵任务，重新打开后也不会再显示成还在跑；已经写入的正文保留。
 
 手动方式（想自己控制终端时）：
 
@@ -1096,9 +1104,10 @@ node scripts/probe-model.mjs                         # 模型目录探针（哪�
 node scripts/model-benchmark.mjs                     # NVIDIA 全模型基准（独立 DB，不写主库）
 node scripts/live-test.mjs                           # 真实模型跑一次 13 块总览（会花 token）
 node scripts/ten-chapters.mjs <id> [start] [count]   # 连写 N 章（--outline / --outlines / --write）
-node scripts/start.mjs                               # 一键启动：检查依赖/端口 + 自动开浏览器
-start.bat                                            # Windows 双击启动
-node scripts/dev-restart.mjs                         # 杀旧进程 + 清 .next + 重启
+node scripts/start.mjs                               # 一键启动（生产模式，源码有改动时自动构建）+ 自动开浏览器
+start.bat                                            # Windows 双击启动（生产模式）
+start-dev.bat                                        # Windows 双击启动（开发模式，热更新）
+node scripts/dev-restart.mjs                         # 杀旧进程 + 清 .next + 重启（开发模式用）
 MSYS_NO_PATHCONV=1 node scripts/shot.mjs /projects/xxx shot.png   # 截图
 ```
 
@@ -1110,9 +1119,13 @@ MSYS_NO_PATHCONV=1 node scripts/shot.mjs /projects/xxx shot.png   # 截图
 
 ## 出问题先看这里
 
+**切页面要等好几秒（有时 5–10 秒）**
+
+八成是在跑开发模式（`next dev`）：每个页面第一次访问都要 webpack 现编译，浏览器还要下载未压缩的几 MB JS。用 `start.bat`（生产模式）启动，页面切换通常 20–50 毫秒。开发模式只在改本项目代码时才需要。
+
 **`ChunkLoadError: Loading chunk app/xxx/page failed`，或页面白屏但接口正常**
 
-dev server 跑着的时候大幅改代码，它启动时建立的 chunk 清单就过期了，浏览器去请求已经不存在的文件就会 404。一条命令解决：
+只在开发模式（`--dev` / `start-dev.bat`）下会遇到：dev server 跑着的时候大幅改代码，它启动时建立的 chunk 清单就过期了，浏览器去请求已经不存在的文件就会 404。生产模式（`start.bat`）启动时会自动重新构建，不会有这个问题。一条命令解决：
 
 ```bash
 node scripts/dev-restart.mjs        # 默认 3210；也可以 node scripts/dev-restart.mjs 3211
