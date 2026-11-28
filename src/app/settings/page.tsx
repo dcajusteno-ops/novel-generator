@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 
-import { PageHeader } from "@/components/ui/primitives";
+import { PageHeader, Panel } from "@/components/ui/primitives";
 import { useEffect, useState } from "react";
 import { STAGE_MODEL_GROUPS, keySlotOf, type ApiFormat, type AuthType, type CustomProvider } from "@/core/llm/providers";
 import { ROLE_PRESETS, defaultRoleText, roleText, DEFAULT_ROLE_BY_STAGE, type RoleCategory } from "@/core/llm/rolePresets";
@@ -495,7 +495,7 @@ export default function SettingsPage() {
   }
 
   return (
-    <div>
+    <div className="space-y-5">
       <PageHeader
         kicker="设置"
         title="模型配置"
@@ -508,552 +508,620 @@ export default function SettingsPage() {
         }
       />
 
-      <div className="grid gap-5 lg:grid-cols-[300px_minmax(0,1fr)]">
-        <section className="panel p-3 lg:sticky lg:top-0 lg:max-h-[calc(100vh-7.5rem)] lg:self-start lg:overflow-y-auto lg:overscroll-contain">
-          <h2 className="mb-2 px-1 text-micro font-semibold uppercase tracking-[0.14em] text-faint">一键模板</h2>
-          <div className="space-y-1.5">
-            {presets.map((p) => {
-              const isCustomCard = p.id === "custom";
-              const active = isCustomCard
-                ? form.profileId === "custom" && !form.customProviderId
-                : p.id === form.profileId;
-              return (
-                <button
-                  key={p.id}
-                  onClick={() => applyPreset(p)}
-                  className={`w-full rounded-lg border px-3 py-2.5 text-left transition-colors ${
-                    active
-                      ? "border-primary bg-primary/10"
-                      : "border-line bg-elevated hover:border-primary/50"
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-body font-medium text-ink">
-                      {isCustomCard ? "＋ 新建自定义平台" : p.label}
-                    </span>
-                    {active && <span className="text-micro text-primary">当前</span>}
-                  </div>
-                  <div className="mt-0.5 text-micro text-muted">
-                    {isCustomCard ? "可保存多个端点，各自独立 Key" : p.defaultModel || "按需填写"}
-                  </div>
-                  {!isCustomCard && keySlots[p.id] && (
-                    <div className="mt-0.5 text-micro text-ok">Key 已保存</div>
-                  )}
-                  {p.notes && !isCustomCard && (
-                    <div className="mt-1 text-micro leading-snug text-faint">{p.notes}</div>
-                  )}
-                </button>
-              );
-            })}
-            {customProviders.length > 0 && (
-              <div className="px-1 pt-2 text-micro text-faint">已保存的自定义平台</div>
-            )}
-            {customProviders.map((p) => {
-              const active = form.profileId === "custom" && form.customProviderId === p.id;
-              return (
-                <button
-                  key={p.id}
-                  onClick={() => applyCustomProvider(p)}
-                  className={`w-full rounded-lg border px-3 py-2.5 text-left transition-colors ${
-                    active
-                      ? "border-primary bg-primary/10"
-                      : "border-line bg-elevated hover:border-primary/50"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-body font-medium text-ink">{p.label || p.model}</span>
-                    {active && <span className="shrink-0 text-micro text-primary">当前</span>}
-                  </div>
-                  <div className="mt-0.5 truncate font-mono text-micro text-muted">{p.baseUrl}</div>
-                  <div className="mt-0.5 flex flex-wrap gap-1.5 text-micro">
-                    <span className="truncate text-faint">{p.model}</span>
-                    {keySlots[keySlotOf("custom", p.baseUrl)] && <span className="text-ok">Key 已保存</span>}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-
-        <section className="panel p-5">
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div className="sm:col-span-2">
-              <label className="label" htmlFor="baseUrl">
-                Base URL
-              </label>
-              <input
-                id="baseUrl"
-                className="input font-mono text-micro"
-                value={form.baseUrl}
-                onChange={(e) => setForm((f) => ({ ...f, baseUrl: e.target.value }))}
-                placeholder="https://api.deepseek.com/v1"
-                spellCheck={false}
-              />
-              <p className="mt-1 text-micro text-faint">
-                多数供应商需要以 /v1 结尾；Gemini 填到 /v1beta，Anthropic 填到 /v1。
-              </p>
-            </div>
-
-            <div className="sm:col-span-2">
-              <label className="label" htmlFor="apiFormat">
-                API 格式
-              </label>
-              <select
-                id="apiFormat"
-                className="input text-micro"
-                value={form.apiFormat}
-                onChange={(e) => {
-                  const next = e.target.value as ApiFormat;
-                  setForm((f) => ({
-                    ...f,
-                    apiFormat: next,
-                    auth: f.profileId === "custom" ? "" : (activePreset?.auth ?? ""),
-                  }));
-                  setCaps(defaultCapsFor(next));
-                }}
+      <Panel
+        title="一键模板"
+        desc="点选一个模板，下面的连接配置、模型与参数会按模板自动填好；已保存的自定义平台也在这一区。"
+        actions={<span className="badge-muted">共 {presets.length + customProviders.length} 个平台</span>}
+      >
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          {presets.map((p) => {
+            const isCustomCard = p.id === "custom";
+            const active = isCustomCard
+              ? form.profileId === "custom" && !form.customProviderId
+              : p.id === form.profileId;
+            const keySaved = Boolean(keySlots[p.id]);
+            return (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => applyPreset(p)}
+                aria-pressed={active}
+                className={`flex cursor-pointer flex-col rounded-lg border p-3 text-left transition-colors duration-200 ${
+                  active
+                    ? "border-primary/50 bg-primary/10"
+                    : "border-line bg-elevated hover:border-primary/50 hover:bg-elevated2"
+                }`}
               >
-                {API_FORMAT_OPTIONS.map((o) => (
-                  <option key={o.value} value={o.value}>
-                    {o.label}
-                  </option>
-                ))}
-              </select>
-              <p className="mt-1 text-micro text-faint">
-                {API_FORMAT_OPTIONS.find((o) => o.value === form.apiFormat)?.hint}
-              </p>
-            </div>
-
-            <div className="sm:col-span-2">
-              <label className="label" htmlFor="apiKey">
-                API Key
-              </label>
-              <input
-                id="apiKey"
-                type="password"
-                className="input font-mono text-micro"
-                value={form.apiKey}
-                onChange={(e) => setForm((f) => ({ ...f, apiKey: e.target.value }))}
-                placeholder={savedKeyMask || activePreset?.keyHint || "sk-…"}
-                autoComplete="off"
-              />
-              <p className="mt-1 text-micro text-faint">
-                {savedKeyMask
-                  ? `已保存：${savedKeyMask}（留空表示不修改）`
-                  : (activePreset?.keyHint ?? "Ollama 本地可留空")}
-              </p>
-            </div>
-
-            <div>
-              <label className="label" htmlFor="model">
-                主线模型（默认）
-              </label>
-              <input
-                id="model"
-                className="input font-mono text-micro"
-                value={form.model}
-                onChange={(e) => setForm((f) => ({ ...f, model: e.target.value }))}
-                list="model-suggestions"
-                spellCheck={false}
-              />
-              {modelOptions.length > 0 && (
-                <>
-                  <datalist id="model-suggestions">
-                    {modelOptions.map((m) => (
-                      <option key={m.id} value={m.id} />
-                    ))}
-                  </datalist>
-                  <div className="mt-1.5 flex flex-wrap gap-1">
-                    {modelOptions.slice(0, 8).map((m) => {
-                      const meta = liveModelItems.find((x) => x.id === m.id);
-                      const inferredFree =
-                        form.profileId === "opencode" && liveModelItems.length === 0 ? true : undefined;
-                      const free = meta?.free ?? inferredFree;
-                      return (
-                        <button
-                          key={m.id}
-                          type="button"
-                          title={m.note || meta?.name || m.id}
-                          onClick={() => chooseModel(meta ?? { id: m.id })}
-                          className={`rounded border px-1.5 py-0.5 text-2xs ${
-                            form.model === m.id
-                              ? "border-primary text-primary"
-                              : "border-line text-muted hover:border-primary/50 hover:text-ink"
-                          }`}
-                        >
-                          <span>{meta?.name ?? m.id.split("/").pop()}</span>
-                          {free === true && <span className="ml-1 text-ok">免费</span>}
-                          {free === false && <span className="ml-1 text-warn/80">付费</span>}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  {form.profileId === "opencode" && (
-                    <label className="mt-2 flex items-center gap-1.5 text-micro text-muted">
-                      <input
-                        type="checkbox"
-                        checked={freeOnly}
-                        onChange={(e) => {
-                          const v = e.target.checked;
-                          setFreeOnly(v);
-                          void fetchModels(v);
-                        }}
-                      />
-                      只显示免费模型（默认开启）
-                    </label>
-                  )}
-                </>
-              )}
-            </div>
-            <div>
-              <label className="label" htmlFor="writerModel">
-                正文模型（可留空复用上面）
-              </label>
-              <input
-                id="writerModel"
-                className="input font-mono text-micro"
-                value={form.writerModel}
-                onChange={(e) => setForm((f) => ({ ...f, writerModel: e.target.value }))}
-                placeholder="更便宜的模型，降低写稿成本"
-                spellCheck={false}
-              />
-            </div>
-
-            <div>
-              <label className="label" htmlFor="maxCtx">
-                上下文窗口（tokens）
-              </label>
-              <input
-                id="maxCtx"
-                type="number"
-                min={4096}
-                step={1024}
-                className="input font-mono text-micro"
-                value={form.maxContext}
-                onChange={(e) => setForm((f) => ({ ...f, maxContext: Number(e.target.value) }))}
-              />
-              <p className="mt-1 text-micro text-faint">按模型实际窗口填。同一个供应商不同模型差别很大，不确定就留模板默认。</p>
-            </div>
-
-            <div>
-              <label className="label" htmlFor="tempText">
-                正文温度 {form.tempText.toFixed(2)}
-              </label>
-              <input
-                id="tempText"
-                type="range"
-                min={0.2}
-                max={1.2}
-                step={0.05}
-                value={form.tempText}
-                onChange={(e) => setForm((f) => ({ ...f, tempText: Number(e.target.value) }))}
-                className="w-full accent-primary"
-              />
-            </div>
-            <div>
-              <label className="label" htmlFor="tempJson">
-                结构化温度 {form.tempJson.toFixed(2)}
-              </label>
-              <input
-                id="tempJson"
-                type="range"
-                min={0}
-                max={0.8}
-                step={0.05}
-                value={form.tempJson}
-                onChange={(e) => setForm((f) => ({ ...f, tempJson: Number(e.target.value) }))}
-                className="w-full accent-primary"
-              />
-            </div>
-          </div>
-
-          {form.profileId === "custom" && (
-            <div className="mt-5 border-t border-line pt-4">
-              <h3 className="text-micro font-semibold uppercase tracking-[0.14em] text-faint">
-                {form.customProviderId ? "编辑自定义平台" : "新建自定义平台"}
-              </h3>
-              <p className="mt-0.5 text-micro text-faint">
-                保存后会出现在左侧「已保存的自定义平台」里，可保存多个并随时切换；每个平台独立保存 Key。
-              </p>
-              <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="label" htmlFor="label">
-                    平台名称（可选）
-                  </label>
-                  <input
-                    id="label"
-                    className="input text-micro"
-                    value={form.label}
-                    onChange={(e) => setForm((f) => ({ ...f, label: e.target.value }))}
-                    placeholder="例：Azure OpenAI / 公司内网网关"
-                  />
-                </div>
-                <div>
-                  <label className="label" htmlFor="auth">
-                    认证方式
-                  </label>
-                  <select
-                    id="auth"
-                    className="input text-micro"
-                    value={form.auth}
-                    onChange={(e) => setForm((f) => ({ ...f, auth: e.target.value as "" | AuthType }))}
-                  >
-                    {AUTH_OPTIONS.map((o) => (
-                      <option key={o.value} value={o.value}>
-                        {o.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="label" htmlFor="chatPath">
-                    聊天路径（可选）
-                  </label>
-                  <input
-                    id="chatPath"
-                    className="input font-mono text-micro"
-                    value={form.chatPath}
-                    onChange={(e) => setForm((f) => ({ ...f, chatPath: e.target.value }))}
-                    placeholder="chat/completions"
-                    spellCheck={false}
-                  />
-                  <p className="mt-1 text-micro text-faint">
-                    Azure 示例：deployments/部署名/chat/completions?api-version=2024-10-21
-                  </p>
-                </div>
-                <div>
-                  <label className="label" htmlFor="modelsPath">
-                    模型列表路径（可选）
-                  </label>
-                  <input
-                    id="modelsPath"
-                    className="input font-mono text-micro"
-                    value={form.modelsPath}
-                    onChange={(e) => setForm((f) => ({ ...f, modelsPath: e.target.value }))}
-                    placeholder="models"
-                    spellCheck={false}
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="label" htmlFor="extraHeaders">
-                    额外请求头（JSON，可选）
-                  </label>
-                  <textarea
-                    id="extraHeaders"
-                    className="input min-h-[72px] font-mono text-micro"
-                    value={form.extraHeaders}
-                    onChange={(e) => setForm((f) => ({ ...f, extraHeaders: e.target.value }))}
-                    placeholder='{"HTTP-Referer":"https://example.com","X-Title":"Novel Generator"}'
-                    spellCheck={false}
-                  />
-                </div>
-              </div>
-              <div className="mt-3 flex flex-wrap gap-4 text-micro text-muted">
-                <label className="flex items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={caps.jsonObject}
-                    onChange={(e) => setCaps((c) => ({ ...c, jsonObject: e.target.checked }))}
-                  />
-                  JSON 模式
-                </label>
-                <label className="flex items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={caps.stream}
-                    onChange={(e) => setCaps((c) => ({ ...c, stream: e.target.checked }))}
-                  />
-                  流式
-                </label>
-                <label className="flex items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={caps.temperatureLocked}
-                    onChange={(e) => setCaps((c) => ({ ...c, temperatureLocked: e.target.checked }))}
-                  />
-                  温度锁定
-                </label>
-              </div>
-              <p className="mt-2 text-micro leading-relaxed text-faint">
-                常用 Base URL：OpenRouter https://openrouter.ai/api/v1 · 硅基流动 https://api.siliconflow.cn/v1 ·
-                Azure 填到 /openai/deployments/部署名。本地网关可把认证设为「无鉴权」。
-              </p>
+                <span className="flex items-start justify-between gap-2">
+                  <span className="min-w-0 truncate text-small font-medium text-ink">
+                    {isCustomCard ? "＋ 新建自定义平台" : p.label}
+                  </span>
+                  {active && <span className="badge-primary shrink-0">使用中</span>}
+                </span>
+                <span className="mt-0.5 block truncate font-mono text-2xs text-muted">
+                  {p.defaultModel || "按需填写模型"}
+                </span>
+                <span className="mt-1 flex items-center gap-1.5 text-2xs">
+                  <span className={`dot ${keySaved ? "bg-ok" : "bg-faint"}`} />
+                  <span className={keySaved ? "text-ok" : "text-faint"}>
+                    {keySaved ? "Key 已保存" : "Key 未保存"}
+                  </span>
+                </span>
+                {p.notes && (
+                  <span className="mt-1 line-clamp-2 block text-2xs leading-snug text-faint">{p.notes}</span>
+                )}
+              </button>
+            );
+          })}
+          {customProviders.length > 0 && (
+            <div className="col-span-full mt-1 flex items-center gap-2">
+              <span className="shrink-0 text-2xs uppercase tracking-[0.14em] text-faint">
+                已保存的自定义平台
+              </span>
+              <span className="h-px flex-1 bg-line" />
             </div>
           )}
+          {customProviders.map((p) => {
+            const active = form.profileId === "custom" && form.customProviderId === p.id;
+            const keySaved = Boolean(keySlots[keySlotOf("custom", p.baseUrl)]);
+            return (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => applyCustomProvider(p)}
+                aria-pressed={active}
+                className={`flex cursor-pointer flex-col rounded-lg border p-3 text-left transition-colors duration-200 ${
+                  active
+                    ? "border-primary/50 bg-primary/10"
+                    : "border-line bg-elevated hover:border-primary/50 hover:bg-elevated2"
+                }`}
+              >
+                <span className="flex items-start justify-between gap-2">
+                  <span className="min-w-0 truncate text-small font-medium text-ink">
+                    {p.label || p.model}
+                  </span>
+                  {active && <span className="badge-primary shrink-0">使用中</span>}
+                </span>
+                <span className="mt-0.5 block truncate font-mono text-2xs text-muted">{p.model}</span>
+                <span className="mt-1 flex items-center gap-1.5 text-2xs">
+                  <span className={`dot ${keySaved ? "bg-ok" : "bg-faint"}`} />
+                  <span className={keySaved ? "text-ok" : "text-faint"}>
+                    {keySaved ? "Key 已保存" : "Key 未保存"}
+                  </span>
+                </span>
+                <span className="mt-1 line-clamp-2 block break-all text-2xs leading-snug text-faint">
+                  {p.baseUrl}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </Panel>
 
-          <div className="mt-5 border-t border-line pt-4">
+      <Panel title="连接配置" desc="端点与鉴权信息；切换模板会覆盖这里已填的内容。">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="sm:col-span-2">
+            <label className="label" htmlFor="baseUrl">
+              Base URL
+            </label>
+            <input
+              id="baseUrl"
+              className="input w-full min-w-[300px] font-mono text-micro"
+              value={form.baseUrl}
+              onChange={(e) => setForm((f) => ({ ...f, baseUrl: e.target.value }))}
+              placeholder="https://api.deepseek.com/v1"
+              spellCheck={false}
+            />
+            <p className="mt-1 text-micro text-faint">
+              多数供应商需要以 /v1 结尾；Gemini 填到 /v1beta，Anthropic 填到 /v1。
+            </p>
+          </div>
+
+          <div className="sm:col-span-2">
+            <label className="label" htmlFor="apiFormat">
+              API 格式
+            </label>
+            <select
+              id="apiFormat"
+              className="input text-micro"
+              value={form.apiFormat}
+              onChange={(e) => {
+                const next = e.target.value as ApiFormat;
+                setForm((f) => ({
+                  ...f,
+                  apiFormat: next,
+                  auth: f.profileId === "custom" ? "" : (activePreset?.auth ?? ""),
+                }));
+                setCaps(defaultCapsFor(next));
+              }}
+            >
+              {API_FORMAT_OPTIONS.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+            <p className="mt-1 text-micro text-faint">
+              {API_FORMAT_OPTIONS.find((o) => o.value === form.apiFormat)?.hint}
+            </p>
+          </div>
+
+          <div className="sm:col-span-2">
+            <label className="label" htmlFor="apiKey">
+              API Key
+            </label>
+            <input
+              id="apiKey"
+              type="password"
+              className="input w-full min-w-[300px] font-mono text-micro"
+              value={form.apiKey}
+              onChange={(e) => setForm((f) => ({ ...f, apiKey: e.target.value }))}
+              placeholder={savedKeyMask || activePreset?.keyHint || "sk-…"}
+              autoComplete="off"
+            />
+            <p className="mt-1 text-micro text-faint">
+              {savedKeyMask
+                ? `已保存：${savedKeyMask}（留空表示不修改）`
+                : (activePreset?.keyHint ?? "Ollama 本地可留空")}
+            </p>
+          </div>
+        </div>
+
+        {form.profileId === "custom" && (
+          <div className="mt-5 rounded-lg border border-line bg-surface2 p-4">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h3 className="text-small font-semibold text-ink">
+                {form.customProviderId ? "编辑自定义平台" : "新建自定义平台"}
+              </h3>
+              <span className="text-2xs text-faint">每个平台独立保存 Key</span>
+            </div>
+            <p className="mt-1 text-micro leading-relaxed text-faint">
+              保存后会出现在上方「已保存的自定义平台」里，可保存多个并随时切换。
+            </p>
+            <div className="mt-3 grid gap-4 sm:grid-cols-2">
               <div>
-                <h3 className="text-micro font-semibold uppercase tracking-[0.14em] text-faint">分阶段模型与身份（可选）</h3>
-                <p className="mt-0.5 text-micro text-faint">
-                  模型留空 = 使用主线模型。所有阶段默认选中「通用」身份；需要差异化时再单独换模板或改职责。
-                  身份模板按「策划 / 结构 / 写作 / 编辑 / 审校」分类，频道与题材保持中立。
+                <label className="label" htmlFor="label">
+                  平台名称（可选）
+                </label>
+                <input
+                  id="label"
+                  className="input text-micro"
+                  value={form.label}
+                  onChange={(e) => setForm((f) => ({ ...f, label: e.target.value }))}
+                  placeholder="例：Azure OpenAI / 公司内网网关"
+                />
+              </div>
+              <div>
+                <label className="label" htmlFor="auth">
+                  认证方式
+                </label>
+                <select
+                  id="auth"
+                  className="input text-micro"
+                  value={form.auth}
+                  onChange={(e) => setForm((f) => ({ ...f, auth: e.target.value as "" | AuthType }))}
+                >
+                  {AUTH_OPTIONS.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="label" htmlFor="chatPath">
+                  聊天路径（可选）
+                </label>
+                <input
+                  id="chatPath"
+                  className="input w-full min-w-[300px] font-mono text-micro"
+                  value={form.chatPath}
+                  onChange={(e) => setForm((f) => ({ ...f, chatPath: e.target.value }))}
+                  placeholder="chat/completions"
+                  spellCheck={false}
+                />
+                <p className="mt-1 text-micro text-faint">
+                  Azure 示例：deployments/部署名/chat/completions?api-version=2024-10-21
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  className="text-micro text-primary hover:underline disabled:opacity-40"
-                  onClick={() => void fetchModels()}
-                  disabled={fetchingModels}
-                >
-                  {fetchingModels ? "拉取中…" : liveModels.length ? "刷新模型列表" : "拉取可选模型"}
-                </button>
-                <button className="text-micro text-primary hover:underline" onClick={applyDefaultRoles}>
-                  全部设为通用身份
-                </button>
-                {hasStageConfig && (
-                  <button
-                    className="text-micro text-muted hover:text-ink"
-                    onClick={() => {
-                      setStageModels({});
-                      setStageRoles({});
-                      setStageRolePreset({});
-                      setStageCustom({});
-                    }}
-                  >
-                    清空分阶段
-                  </button>
-                )}
+              <div>
+                <label className="label" htmlFor="modelsPath">
+                  模型列表路径（可选）
+                </label>
+                <input
+                  id="modelsPath"
+                  className="input w-full min-w-[300px] font-mono text-micro"
+                  value={form.modelsPath}
+                  onChange={(e) => setForm((f) => ({ ...f, modelsPath: e.target.value }))}
+                  placeholder="models"
+                  spellCheck={false}
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="label" htmlFor="extraHeaders">
+                  额外请求头（JSON，可选）
+                </label>
+                <textarea
+                  id="extraHeaders"
+                  className="input min-h-[72px] font-mono text-micro"
+                  value={form.extraHeaders}
+                  onChange={(e) => setForm((f) => ({ ...f, extraHeaders: e.target.value }))}
+                  placeholder='{"HTTP-Referer":"https://example.com","X-Title":"Novel Generator"}'
+                  spellCheck={false}
+                />
               </div>
             </div>
-            <div className="mt-3 grid gap-2.5 sm:grid-cols-2">
+            <div className="mt-4 flex flex-wrap gap-x-5 border-t border-line pt-2">
+              <label className="flex min-h-[36px] cursor-pointer items-center gap-2 text-micro text-muted transition-colors duration-150 hover:text-ink2">
+                <input
+                  type="checkbox"
+                  className="accent-primary"
+                  checked={caps.jsonObject}
+                  onChange={(e) => setCaps((c) => ({ ...c, jsonObject: e.target.checked }))}
+                />
+                JSON 模式
+              </label>
+              <label className="flex min-h-[36px] cursor-pointer items-center gap-2 text-micro text-muted transition-colors duration-150 hover:text-ink2">
+                <input
+                  type="checkbox"
+                  className="accent-primary"
+                  checked={caps.stream}
+                  onChange={(e) => setCaps((c) => ({ ...c, stream: e.target.checked }))}
+                />
+                流式
+              </label>
+              <label className="flex min-h-[36px] cursor-pointer items-center gap-2 text-micro text-muted transition-colors duration-150 hover:text-ink2">
+                <input
+                  type="checkbox"
+                  className="accent-primary"
+                  checked={caps.temperatureLocked}
+                  onChange={(e) => setCaps((c) => ({ ...c, temperatureLocked: e.target.checked }))}
+                />
+                温度锁定
+              </label>
+            </div>
+            <p className="mt-2 text-2xs leading-relaxed text-faint">
+              常用 Base URL：OpenRouter https://openrouter.ai/api/v1 · 硅基流动 https://api.siliconflow.cn/v1 ·
+              Azure 填到 /openai/deployments/部署名。本地网关可把认证设为「无鉴权」。
+            </p>
+          </div>
+        )}
+      </Panel>
+
+      <Panel title="模型与生成参数" desc="主线模型用于所有阶段；正文模型可以单独指定更便宜的模型来降本。">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="sm:col-span-2">
+            <label className="label" htmlFor="model">
+              主线模型（默认）
+            </label>
+            <input
+              id="model"
+              className="input w-full min-w-[300px] font-mono text-micro"
+              value={form.model}
+              onChange={(e) => setForm((f) => ({ ...f, model: e.target.value }))}
+              list="model-suggestions"
+              spellCheck={false}
+            />
+            {modelOptions.length > 0 && (
+              <>
+                <datalist id="model-suggestions">
+                  {modelOptions.map((m) => (
+                    <option key={m.id} value={m.id} />
+                  ))}
+                </datalist>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {modelOptions.slice(0, 8).map((m) => {
+                    const meta = liveModelItems.find((x) => x.id === m.id);
+                    const inferredFree =
+                      form.profileId === "opencode" && liveModelItems.length === 0 ? true : undefined;
+                    const free = meta?.free ?? inferredFree;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        title={m.note || meta?.name || m.id}
+                        onClick={() => chooseModel(meta ?? { id: m.id })}
+                        className={`cursor-pointer rounded border px-2 py-1 text-2xs transition-colors duration-150 ${
+                          form.model === m.id
+                            ? "border-primary text-primary"
+                            : "border-line text-muted hover:border-primary/50 hover:text-ink"
+                        }`}
+                      >
+                        <span>{meta?.name ?? m.id.split("/").pop()}</span>
+                        {free === true && <span className="ml-1 text-ok">免费</span>}
+                        {free === false && <span className="ml-1 text-warn/80">付费</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+                {form.profileId === "opencode" && (
+                  <label className="mt-1 flex min-h-[36px] cursor-pointer items-center gap-2 text-micro text-muted transition-colors duration-150 hover:text-ink2">
+                    <input
+                      type="checkbox"
+                      className="accent-primary"
+                      checked={freeOnly}
+                      onChange={(e) => {
+                        const v = e.target.checked;
+                        setFreeOnly(v);
+                        void fetchModels(v);
+                      }}
+                    />
+                    只显示免费模型（默认开启）
+                  </label>
+                )}
+              </>
+            )}
+          </div>
+
+          <div>
+            <label className="label" htmlFor="writerModel">
+              正文模型（可留空复用上面）
+            </label>
+            <input
+              id="writerModel"
+              className="input w-full min-w-[300px] font-mono text-micro"
+              value={form.writerModel}
+              onChange={(e) => setForm((f) => ({ ...f, writerModel: e.target.value }))}
+              placeholder="更便宜的模型，降低写稿成本"
+              spellCheck={false}
+            />
+          </div>
+
+          <div>
+            <label className="label" htmlFor="maxCtx">
+              上下文窗口（tokens）
+            </label>
+            <input
+              id="maxCtx"
+              type="number"
+              min={4096}
+              step={1024}
+              className="input w-full min-w-[300px] font-mono text-micro"
+              value={form.maxContext}
+              onChange={(e) => setForm((f) => ({ ...f, maxContext: Number(e.target.value) }))}
+            />
+            <p className="mt-1 text-2xs text-faint">
+              按模型实际窗口填。同一个供应商不同模型差别很大，不确定就留模板默认。
+            </p>
+          </div>
+
+          <div>
+            <label className="label" htmlFor="tempText">
+              正文温度 {form.tempText.toFixed(2)}
+            </label>
+            <input
+              id="tempText"
+              type="range"
+              min={0.2}
+              max={1.2}
+              step={0.05}
+              value={form.tempText}
+              onChange={(e) => setForm((f) => ({ ...f, tempText: Number(e.target.value) }))}
+              className="w-full accent-primary"
+            />
+          </div>
+
+          <div>
+            <label className="label" htmlFor="tempJson">
+              结构化温度 {form.tempJson.toFixed(2)}
+            </label>
+            <input
+              id="tempJson"
+              type="range"
+              min={0}
+              max={0.8}
+              step={0.05}
+              value={form.tempJson}
+              onChange={(e) => setForm((f) => ({ ...f, tempJson: Number(e.target.value) }))}
+              className="w-full accent-primary"
+            />
+          </div>
+        </div>
+      </Panel>
+
+      <Panel
+        title="分阶段模型与身份"
+        desc="模型留空 = 使用主线模型。所有阶段默认选中「通用」身份；需要差异化时再单独换模板或改职责。身份模板按「策划 / 结构 / 写作 / 编辑 / 审校」分类，频道与题材保持中立。"
+        actions={
+          <>
+            <button
+              className="btn-quiet btn-sm cursor-pointer"
+              onClick={() => void fetchModels()}
+              disabled={fetchingModels}
+            >
+              {fetchingModels ? "拉取中…" : liveModels.length ? "刷新模型列表" : "拉取可选模型"}
+            </button>
+            <button className="btn-secondary btn-sm cursor-pointer" onClick={applyDefaultRoles}>
+              全部设为通用身份
+            </button>
+            {hasStageConfig && (
+              <button
+                className="btn-quiet btn-sm cursor-pointer"
+                onClick={() => {
+                  setStageModels({});
+                  setStageRoles({});
+                  setStageRolePreset({});
+                  setStageCustom({});
+                }}
+              >
+                清空分阶段
+              </button>
+            )}
+          </>
+        }
+      >
+        <div className="overflow-x-auto rounded-lg border border-line">
+          <table className="table min-w-[680px]">
+            <thead>
+              <tr>
+                <th className="w-[168px]">阶段</th>
+                <th className="w-[330px]">模型</th>
+                <th>身份模板</th>
+              </tr>
+            </thead>
+            <tbody>
               {STAGE_MODEL_GROUPS.map((g) => {
                 const value = stageModels[g.id] ?? "";
                 const isCustom = stageCustom[g.id] || (value !== "" && !stageModelOptions.includes(value));
                 return (
-                  <div key={g.id}>
-                    <label className="label" htmlFor={`stage-${g.id}`}>
-                      {g.label}
-                    </label>
-                    <select
-                      id={`stage-${g.id}`}
-                      className="input font-mono text-micro"
-                      value={isCustom ? "__custom__" : value}
-                      onChange={(e) => {
-                        const v = e.target.value;
-                        if (v === "__custom__") {
-                          setStageCustom((c) => ({ ...c, [g.id]: true }));
-                          setStageModels((m) => ({ ...m, [g.id]: "" }));
-                        } else {
-                          setStageCustom((c) => ({ ...c, [g.id]: false }));
-                          setStageModels((m) => ({ ...m, [g.id]: v }));
-                        }
-                      }}
-                    >
-                      <option value="">使用主线模型（{form.model || "未填"}）</option>
-                      {stageModelOptions.map((id) => (
-                        <option key={id} value={id}>
-                          {id}
-                        </option>
-                      ))}
-                      <option value="__custom__">手动输入模型名…</option>
-                    </select>
-                    {isCustom && (
-                      <input
-                        className="input mt-1 font-mono text-micro"
-                        value={value}
-                        onChange={(e) => setStageModels((m) => ({ ...m, [g.id]: e.target.value }))}
-                        placeholder="输入模型 ID，例如 moonshotai/kimi-k3.1-pro"
-                        spellCheck={false}
-                      />
-                    )}
-                    <select
-                      className="input mt-1 text-micro"
-                      value={stageRolePreset[g.id] ?? ""}
-                      onChange={(e) => {
-                        const presetId = e.target.value;
-                        const text = roleText(g.id, presetId);
-                        if (text) {
-                          setStageRoles((r) => ({ ...r, [g.id]: text }));
-                          setStageRolePreset((r) => ({ ...r, [g.id]: presetId }));
-                        }
-                      }}
-                    >
-                      <option value="">选择身份模板（{g.label}）…</option>
-                      {ROLE_CATEGORY_ORDER.map((cat) => {
-                        const list = (ROLE_PRESETS[g.id] ?? []).filter((p) => p.category === cat);
-                        if (list.length === 0) return null;
-                        return (
-                          <optgroup key={cat} label={cat}>
-                            {list.map((p) => (
-                              <option key={p.id} value={p.id}>
-                                {p.label} · {p.summary}
-                              </option>
-                            ))}
-                          </optgroup>
-                        );
-                      })}
-                    </select>
-                    <textarea
-                      className="input mt-1 min-h-[88px] text-micro leading-relaxed"
-                      value={stageRoles[g.id] ?? ""}
-                      onChange={(e) => {
-                        setStageRoles((r) => ({ ...r, [g.id]: e.target.value }));
-                        setStageRolePreset((r) => ({ ...r, [g.id]: "" }));
-                      }}
-                      placeholder="身份/职责（留空则用该阶段默认提示词）"
-                      maxLength={800}
-                      rows={4}
-                      spellCheck={false}
-                    />
-                    <p className="mt-0.5 text-micro text-faint">{g.desc}</p>
-                  </div>
+                  <tr key={g.id}>
+                    <td>
+                      <label className="block text-small font-medium text-ink" htmlFor={`stage-${g.id}`}>
+                        {g.label}
+                      </label>
+                      <p className="mt-0.5 text-2xs leading-snug text-faint">{g.desc}</p>
+                    </td>
+                    <td>
+                      <select
+                        id={`stage-${g.id}`}
+                        className="input w-full min-w-[300px] font-mono text-micro"
+                        value={isCustom ? "__custom__" : value}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          if (v === "__custom__") {
+                            setStageCustom((c) => ({ ...c, [g.id]: true }));
+                            setStageModels((m) => ({ ...m, [g.id]: "" }));
+                          } else {
+                            setStageCustom((c) => ({ ...c, [g.id]: false }));
+                            setStageModels((m) => ({ ...m, [g.id]: v }));
+                          }
+                        }}
+                      >
+                        <option value="">使用主线模型（{form.model || "未填"}）</option>
+                        {stageModelOptions.map((id) => (
+                          <option key={id} value={id}>
+                            {id}
+                          </option>
+                        ))}
+                        <option value="__custom__">手动输入模型名…</option>
+                      </select>
+                      {isCustom && (
+                        <input
+                          className="input mt-1 font-mono text-micro"
+                          value={value}
+                          onChange={(e) => setStageModels((m) => ({ ...m, [g.id]: e.target.value }))}
+                          placeholder="输入模型 ID，例如 moonshotai/kimi-k3.1-pro"
+                          spellCheck={false}
+                        />
+                      )}
+                    </td>
+                    <td>
+                      <select
+                        className="input text-micro"
+                        aria-label={`${g.label} 身份模板`}
+                        value={stageRolePreset[g.id] ?? ""}
+                        onChange={(e) => {
+                          const presetId = e.target.value;
+                          const text = roleText(g.id, presetId);
+                          if (text) {
+                            setStageRoles((r) => ({ ...r, [g.id]: text }));
+                            setStageRolePreset((r) => ({ ...r, [g.id]: presetId }));
+                          }
+                        }}
+                      >
+                        <option value="">选择身份模板（{g.label}）…</option>
+                        {ROLE_CATEGORY_ORDER.map((cat) => {
+                          const list = (ROLE_PRESETS[g.id] ?? []).filter((p) => p.category === cat);
+                          if (list.length === 0) return null;
+                          return (
+                            <optgroup key={cat} label={cat}>
+                              {list.map((p) => (
+                                <option key={p.id} value={p.id}>
+                                  {p.label} · {p.summary}
+                                </option>
+                              ))}
+                            </optgroup>
+                          );
+                        })}
+                      </select>
+                      <details className="group mt-1.5">
+                        <summary className="flex min-h-[36px] cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 text-2xs text-faint transition-colors duration-150 hover:bg-elevated hover:text-ink2">
+                          <span className="flex items-center gap-1.5">
+                            <span
+                              aria-hidden="true"
+                              className="inline-block transition-transform duration-200 group-open:rotate-90"
+                            >
+                              ▸
+                            </span>
+                            身份提示词
+                          </span>
+                          <span className="tabular-nums">
+                            {(stageRoles[g.id] ?? "").length} / 800 字
+                          </span>
+                        </summary>
+                        <textarea
+                          className="input mt-1.5 min-h-[88px] text-micro leading-relaxed"
+                          value={stageRoles[g.id] ?? ""}
+                          onChange={(e) => {
+                            setStageRoles((r) => ({ ...r, [g.id]: e.target.value }));
+                            setStageRolePreset((r) => ({ ...r, [g.id]: "" }));
+                          }}
+                          placeholder="身份/职责（留空则用该阶段默认提示词）"
+                          maxLength={800}
+                          rows={4}
+                          spellCheck={false}
+                        />
+                      </details>
+                    </td>
+                  </tr>
                 );
               })}
-            </div>
+            </tbody>
+          </table>
+        </div>
+      </Panel>
+
+      {activePreset && (
+        <Panel title="当前接入能力">
+          <div className="flex flex-wrap gap-1.5">
+            <Chip on={caps.jsonObject} label="JSON 模式" />
+            <Chip on={caps.jsonSchema} label="JSON Schema" />
+            <Chip on={caps.stream} label="流式" />
+            <Chip on={caps.prefixCache} label="前缀缓存" />
+            <Chip on={!caps.temperatureLocked} label="可调温度" />
           </div>
+          <p className="mt-3 text-micro leading-relaxed text-faint">
+            协议：{API_FORMAT_OPTIONS.find((o) => o.value === form.apiFormat)?.label ?? form.apiFormat}
+            {" · 认证："}
+            {AUTH_OPTIONS.find((o) => o.value === form.auth)?.label ?? "自动"}
+          </p>
+          <p className="mt-1 text-micro leading-relaxed text-faint">
+            缺 JSON 模式时会自动降级为「prompt 强约束 + 修复器」，不会中断流程，但结构化成功率会低一些。
+          </p>
+        </Panel>
+      )}
 
-          <div className="mt-5 flex flex-wrap items-center gap-2">
-            <button className="btn-secondary" onClick={runTest} disabled={test.kind === "running"}>
-              {test.kind === "running" ? "测试中…" : "测试连接"}
-            </button>
-            <button className="btn-primary" onClick={save} disabled={saving}>
-              {saving ? "保存中…" : "保存"}
-            </button>
-            <button className="btn-quiet" onClick={() => void fetchModels()} disabled={fetchingModels}>
-              {fetchingModels ? "拉取中…" : liveModels.length ? "刷新模型列表" : "拉取可用模型"}
-            </button>
-            {toast && <span className="text-micro text-muted">{toast}</span>}
-          </div>
-
-          {test.kind === "ok" && (
-            <div className="mt-3 rounded-lg border border-ok/30 bg-ok/10 px-3.5 py-2.5 text-small text-ok">
-              连接成功 · {test.ms}ms · 回复「{test.reply}」
-            </div>
-          )}
-          {test.kind === "fail" && (
-            <div className="mt-3 rounded-lg border border-danger/30 bg-danger/10 px-3.5 py-2.5 text-small text-danger">
-              {test.message}
-            </div>
-          )}
-
-          {activePreset && (
-            <div className="mt-5 border-t border-line pt-4">
-              <h3 className="mb-2 text-micro font-semibold uppercase tracking-[0.14em] text-faint">当前接入能力</h3>
-              <div className="flex flex-wrap gap-1.5">
-                <Chip on={caps.jsonObject} label="JSON 模式" />
-                <Chip on={caps.jsonSchema} label="JSON Schema" />
-                <Chip on={caps.stream} label="流式" />
-                <Chip on={caps.prefixCache} label="前缀缓存" />
-                <Chip on={!caps.temperatureLocked} label="可调温度" />
-              </div>
-              <p className="mt-2 text-micro leading-relaxed text-faint">
-                协议：{API_FORMAT_OPTIONS.find((o) => o.value === form.apiFormat)?.label ?? form.apiFormat}
-                {" · 认证："}
-                {AUTH_OPTIONS.find((o) => o.value === form.auth)?.label ?? "自动"}
-              </p>
-              <p className="mt-1 text-micro leading-relaxed text-faint">
-                缺 JSON 模式时会自动降级为「prompt 强约束 + 修复器」，不会中断流程，但结构化成功率会低一些。
-              </p>
-            </div>
-          )}
-        </section>
-
-        <BackupCard />
+      <div className="grid gap-5 lg:grid-cols-2">
         <VerifyModelCard />
+        <BackupCard />
       </div>
 
-      <div className="mt-5">
-        <Link href="/projects/new" className="btn-secondary">
+      <div className="flex flex-wrap items-center gap-2">
+        <button className="btn-secondary cursor-pointer" onClick={runTest} disabled={test.kind === "running"}>
+          {test.kind === "running" ? "测试中…" : "测试连接"}
+        </button>
+        <button className="btn-primary cursor-pointer" onClick={save} disabled={saving}>
+          {saving ? "保存中…" : "保存"}
+        </button>
+        <button className="btn-quiet cursor-pointer" onClick={() => void fetchModels()} disabled={fetchingModels}>
+          {fetchingModels ? "拉取中…" : liveModels.length ? "刷新模型列表" : "拉取可用模型"}
+        </button>
+        {toast && <span className="text-micro text-muted">{toast}</span>}
+      </div>
+
+      {test.kind === "ok" && (
+        <div className="rounded-lg border border-ok/30 bg-ok/10 px-3.5 py-2.5 text-small text-ok">
+          连接成功 · {test.ms}ms · 回复「{test.reply}」
+        </div>
+      )}
+      {test.kind === "fail" && (
+        <div className="rounded-lg border border-danger/30 bg-danger/10 px-3.5 py-2.5 text-small text-danger">
+          {test.message}
+        </div>
+      )}
+
+      <div className="border-t border-line pt-4">
+        <Link href="/projects/new" className="btn-secondary cursor-pointer">
           去立项 →
         </Link>
       </div>
@@ -1101,13 +1169,11 @@ function VerifyModelCard() {
   }
 
   return (
-    <section className="panel p-5">
-      <h2 className="text-micro font-semibold uppercase tracking-[0.14em] text-faint">复核模型（可选）</h2>
-      <p className="mt-1 text-micro leading-relaxed text-faint">
-        独立验证层：自动修复后用另一个模型判断矛盾是否真的解决，避免「同一个模型自己改、自己说好了」。
-        留空则沿用主线模型。模型名必须与当前平台可用；这里只改模型名，不换平台。
-      </p>
-      <div className="mt-3 flex flex-wrap items-center gap-2">
+    <Panel
+      title="复核模型（可选）"
+      desc="独立验证层：自动修复后用另一个模型判断矛盾是否真的解决，避免「同一个模型自己改、自己说好了」。留空则沿用主线模型。模型名必须与当前平台可用；这里只改模型名，不换平台。"
+    >
+      <div className="flex flex-wrap items-center gap-2">
         <input
           className="input max-w-xs font-mono text-micro"
           value={model}
@@ -1115,13 +1181,13 @@ function VerifyModelCard() {
           placeholder="例如 deepseek-reasoner / kimi-k2"
           spellCheck={false}
         />
-        <button className="btn-primary btn-sm" onClick={() => void save()} disabled={busy}>
+        <button className="btn-primary btn-sm cursor-pointer" onClick={() => void save()} disabled={busy}>
           {busy ? "保存中…" : "保存"}
         </button>
         {msg && <span className="text-micro text-ok">{msg}</span>}
         {err && <span className="text-micro text-danger">{err}</span>}
       </div>
-    </section>
+    </Panel>
   );
 }
 
@@ -1147,19 +1213,18 @@ function BackupCard() {
   }
 
   return (
-    <section className="panel p-5">
-      <h2 className="text-micro font-medium text-muted">数据备份</h2>
-      <p className="mt-1 text-micro leading-relaxed text-faint">
-        写库前建议先备份：整库复制到 data/ 下，自动只保留最近 10 份。大批量修复、重建状态卡之前先点一次。
-      </p>
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        <button className="btn-ghost" onClick={() => void run()} disabled={busy}>
+    <Panel
+      title="数据备份"
+      desc="写库前建议先备份：整库复制到 data/ 下，自动只保留最近 10 份。大批量修复、重建状态卡之前先点一次。"
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <button className="btn-ghost cursor-pointer" onClick={() => void run()} disabled={busy}>
           {busy ? "备份中…" : "立即备份"}
         </button>
         {msg && <span className="break-all text-micro text-ok">已备份：{msg}</span>}
         {err && <span className="text-micro text-danger">{err}</span>}
       </div>
-    </section>
+    </Panel>
   );
 }
 

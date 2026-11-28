@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { getDb, openDb, type Db } from "./driver.ts";
 import { SCHEMA_PATH } from "../config/paths.ts";
-import { BUILTIN_TERMS } from "../chapters/realiaData.ts";
+import { BUILTIN_TERMS, BUILTIN_TERMS_VERSION } from "../chapters/realiaData.ts";
 
 const SCHEMA_VERSION = 16;
 
@@ -27,6 +27,7 @@ export function migrate(db: Db = getDb(), opts: { quiet?: boolean } = {}): numbe
   db.exec(sql);
   upgradeTermRuleScope(db);
   seedTermRules(db);
+  syncBuiltinTerms(db);
   db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
 
   const before = row?.user_version ?? 0;
@@ -72,8 +73,81 @@ function seedTermRules(db: Db): void {
   });
 }
 
-/** 老库补列：必须在执行 schema.sql 之前跑（schema 里可能有依赖新列的索引）。 */
-function addMissingColumns(db: Db): void {
+/** 内置词表版本号存在 app_config 里，和用户配置放一起，不占 schema 版本。 */
+const TERM_VERSION_KEY = "term_builtin_version";
+
+function readTermVersion(db: Db): number {
+  const row = db.prepare("SELECT value_json FROM app_config WHERE key = ?").get(TERM_VERSION_KEY) as
+    | { value_json?: string }
+    | undefined;
+  if (!row?.value_json) return 0;
+  try {
+    const n = Number(JSON.parse(row.value_json));
+    return Number.isFinite(n) ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeTermVersion(db: Db, version: number): void {
+  db.prepare(
+    `INSERT INTO app_config (key, value_json, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+  ).run(TERM_VERSION_KEY, JSON.stringify(version), Date.now());
+}
+
+/**
+ * 内置词表升级：版本落后的库按 source 合并新表。
+ *
+ * 规则：
+ * - 新表里有、库里没有 → 插入（启用）；
+ * - 两边都有、用户没改过（updated_at == created_at）→ 用新表的替换词/标签/顺序覆盖；
+ * - 两边都有、用户改过 → 保留用户的改法，只跟着调 priority；
+ * - 库里是内置、新表里已经删掉 → 删掉。
+ * 用户自己加的规则和开关一律不动。
+ */
+function syncBuiltinTerms(db: Db): void {
+  if (readTermVersion(db) === BUILTIN_TERMS_VERSION) return;
+  const t = Date.now();
+  const rows = db
+    .prepare(
+      `SELECT id, source, created_at, updated_at FROM term_rule
+       WHERE project_id IS NULL AND builtin = 1`,
+    )
+    .all() as unknown as { id: number; source: string; created_at: number; updated_at: number }[];
+  const bySource = new Map(rows.map((r) => [r.source, r]));
+  const wanted = new Set(BUILTIN_TERMS.map((r) => r.source));
+
+  const del = db.prepare("DELETE FROM term_rule WHERE id = ?");
+  const upd = db.prepare("UPDATE term_rule SET target = ?, tag = ?, priority = ?, updated_at = ? WHERE id = ?");
+  const ins = db.prepare(
+    `INSERT INTO term_rule (project_id, source, target, tag, is_regex, enabled, builtin, priority, created_at, updated_at)
+     VALUES (NULL, ?, ?, ?, 1, 1, 1, ?, ?, ?)`,
+  );
+
+  db.exec("BEGIN");
+  try {
+    for (const r of rows) {
+      if (!wanted.has(r.source)) del.run(r.id);
+    }
+    BUILTIN_TERMS.forEach((r, i) => {
+      const old = bySource.get(r.source);
+      if (!old) {
+        ins.run(r.source, r.target, r.tag, i + 1, t, t);
+        return;
+      }
+      if (old.updated_at > old.created_at) return;
+      upd.run(r.target, r.tag, i + 1, t, old.id);
+    });
+    writeTermVersion(db, BUILTIN_TERMS_VERSION);
+    db.exec("COMMIT");
+  } catch (e) {
+    db.exec("ROLLBACK");
+    throw e;
+  }
+}
+
+/** 老库补列：必须在执行 schema.sql 之前跑（schema 里可能有依赖新列的索引）。 */function addMissingColumns(db: Db): void {
   const hasTable = db
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'term_rule'")
     .get() as { name: string } | undefined;

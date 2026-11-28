@@ -437,8 +437,8 @@ export function evaluateGates(m: Metrics, ctx: GateContext): GateResult[] {
       level: real.count >= 4 ? "error" : "warn",
       status: real.count === 0 ? "pass" : "fail",
       value: real.count === 0 ? "没有现实品牌名" : `现实专名 ${real.count} 处（${real.tags.join("、")}）`,
-      expected: "不写手机品牌、聊天软件、购物/短视频平台、汽车品牌等现实专名，改写成音近的虚构代称",
-      detail: real.count > 0 ? "清洗阶段会按词表换成代称（华为→华威、微信→威信…）；模型侧应直接避免" : undefined,
+      expected: "不写手机品牌、聊天软件、购物/短视频平台、汽车品牌等现实专名，改写成架空代称（不用同音字）",
+      detail: real.count > 0 ? "清洗阶段会按词表换成代称（华为→玄枢、微信→雁信、中国→华国…）；模型侧应直接避免" : undefined,
     });
   }
 
