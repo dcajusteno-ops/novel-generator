@@ -52,3 +52,10 @@ test("sanitizeChapterText 会在清洗链路里把现实专名换成代称", () 
   assert.ok(!out.includes("微信"));
   assert.ok(!out.includes("抖音"));
 });
+
+test("sanitizeRealia：国家、组织与星球换成架空代称", () => {
+  assert.equal(sanitizeRealia("他刚从日本回来"), "他刚从樱花国回来");
+  assert.equal(sanitizeRealia("中国和美国在联合国会议上碰面"), "华国和鹰国在万国联盟会议上碰面");
+  assert.equal(sanitizeRealia("联合国安理会通过决议"), "万国联盟安理会通过决议");
+  assert.equal(sanitizeRealia("她抬头看地球，旁边挂着火星"), "她抬头看蓝星，旁边挂着荧惑");
+});

@@ -7,8 +7,8 @@
  * 命名原则：
  * 1. **不用谐音**。现实品牌一律换成虚构商标（华为→玄枢、微信→雁信），
  *    不用「华威」「威信」这类同音字替换——读起来像错别字，正文里很出戏。
- * 2. 国家/地区用读者一眼能懂的架空代称或古称（中国→华国、美国→鹰国、日本→樱国），
- *    派生物件跟随国别走（日本料理→樱国料理）。
+ * 2. 国家/地区用读者一眼能懂的架空代称或古称（中国→华国、美国→鹰国、日本→樱花国），
+ *    派生物件跟随国别走（日本料理→樱花国料理）。
  * 3. 星球用古称或通行代称（地球→蓝星、火星→荧惑、木星→岁星）。
  * 4. source 是正则源码（不带 flag），优先级「先长后短、先具体后笼统」；target 里的 $1 是捕获组引用。
  *
@@ -22,7 +22,7 @@ export interface BuiltinTerm {
 }
 
 /** 内置词表版本。改了 BUILTIN_TERMS 就 +1，启动时会做一次合并升级（保留用户的自定义与开关）。 */
-export const BUILTIN_TERMS_VERSION = 2;
+export const BUILTIN_TERMS_VERSION = 3;
 
 export const BUILTIN_TERMS: BuiltinTerm[] = [
   /* ---------------------------------------------------------------- 国家与地区 */
@@ -30,7 +30,7 @@ export const BUILTIN_TERMS: BuiltinTerm[] = [
   { source: "中国", target: "华国", tag: "国家" },
   { source: "华夏", target: "华国", tag: "国家" },
   { source: "美国", target: "鹰国", tag: "国家" },
-  { source: "日本", target: "樱国", tag: "国家" },
+  { source: "日本", target: "樱花国", tag: "国家" },
   { source: "俄罗斯|俄国", target: "熊国", tag: "国家" },
   { source: "英国|不列颠", target: "狮国", tag: "国家" },
   { source: "法国", target: "鸢国", tag: "国家" },
@@ -65,6 +65,10 @@ export const BUILTIN_TERMS: BuiltinTerm[] = [
   { source: "香港", target: "香江", tag: "地区" },
   { source: "澳门", target: "濠镜", tag: "地区" },
   { source: "台湾", target: "宝岛", tag: "地区" },
+
+  /* ---------------------------------------------------------------- 国际组织 */
+  { source: "联合国(安理会|大会|教科文组织|秘书长)", target: "万国联盟$1", tag: "组织" },
+  { source: "联合国", target: "万国联盟", tag: "组织" },
 
   /* ---------------------------------------------------------------- 星球与天体 */
   { source: "地球", target: "蓝星", tag: "星球" },
