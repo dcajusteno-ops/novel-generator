@@ -1,0 +1,17 @@
+.git/
+.github/
+.next/
+.screenshots/
+.trae/
+.ui-audit/
+.workbuddy/
+data/
+docs/
+node_modules/
+tests/
+*.log
+*.db
+*.db-shm
+*.db-wal
+.DS_Store
+tsconfig.tsbuildinfo
