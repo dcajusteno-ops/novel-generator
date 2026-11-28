@@ -18,7 +18,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONIOENCODING=utf-8 \
-    DATA_DIR=/data
+    DATA_DIR=/data \
+    HOME=/home/node
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       python3 \
@@ -31,11 +32,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY --from=caddy-bin /usr/bin/caddy /usr/bin/caddy
 
-# Trae2api-cn runtime
+# Trae2api-cn runtime + HF Dataset sync dependency
 WORKDIR /app/trae
 COPY --from=trae-src /app/requirements.txt ./requirements.txt
 RUN python3 -m venv /opt/trae-venv \
-    && /opt/trae-venv/bin/pip install --no-cache-dir -r requirements.txt
+    && /opt/trae-venv/bin/pip install --no-cache-dir -r requirements.txt "huggingface_hub>=0.26,<1"
 COPY --from=trae-src /app/src ./src
 COPY --from=trae-src /app/web_login.py ./web_login.py
 COPY --from=trae-src /app/start_auth.bat ./start_auth.bat
@@ -50,12 +51,16 @@ COPY --from=novel-builder /app/novel/.next ./.next
 COPY --from=novel-builder /app/novel/src ./src
 COPY --from=novel-builder /app/novel/scripts ./scripts
 
+COPY docker/hf_sync.py /app/hf_sync.py
 COPY docker/entrypoint.sh /app/entrypoint.sh
-RUN sed -i 's/\r$//' /app/entrypoint.sh && chmod +x /app/entrypoint.sh \
-    && mkdir -p /data
+RUN sed -i 's/\r$//' /app/entrypoint.sh /app/hf_sync.py \
+    && chmod +x /app/entrypoint.sh /app/hf_sync.py \
+    && mkdir -p /data /home/node/.config /home/node/.local \
+    && chown -R 1000:1000 /app /data /opt/trae-venv /home/node
 
+USER 1000
 VOLUME ["/data"]
-EXPOSE 8080 8081
+EXPOSE 7860 8080 8081
 
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["/app/entrypoint.sh"]
