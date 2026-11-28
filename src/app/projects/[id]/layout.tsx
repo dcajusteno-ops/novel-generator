@@ -77,8 +77,8 @@ const DOT: Record<string, string> = {
   needs_review: "bg-warn",
   running: "bg-accent animate-pulse",
   stale: "bg-warn/70",
-  ready: "bg-muted/35",
-  locked: "bg-muted/20",
+  ready: "bg-faint/60",
+  locked: "bg-faint/30",
 };
 
 const PHASE_LABEL: Record<string, string> = {
@@ -180,12 +180,7 @@ export default function ProjectWorkspaceLayout({ children }: { children: React.R
       items: [
         { id: "brief", label: "立项方向", href: `/projects/new?id=${id}` },
         { id: "overview", label: "总览设定", href: `/projects/${id}/overview` },
-      ],
-    },
-    {
-      title: "开篇",
-      items: [
-        { id: "opening", label: "开篇方案 · 黄金三章", href: `/projects/${id}/opening`, hint: "可选" },
+        { id: "opening", label: "开篇方案", href: `/projects/${id}/opening`, hint: "黄金三章" },
       ],
     },
     {
@@ -197,23 +192,22 @@ export default function ProjectWorkspaceLayout({ children }: { children: React.R
       ],
     },
     {
-      title: "资料",
-      items: [
-        { id: "knowledge", label: "小说知识库", href: `/projects/${id}/knowledge`, hint: "本书词条" },
-        { id: "craft", label: "写作知识库", href: "/knowledge", hint: "全局" },
-      ],
-    },
-    {
       title: "正文",
       items: [
         {
           id: "chapter",
           label: "写作台",
           href: `/projects/${id}/chapters/${nextIdx}`,
-          hint: viewingIdx ? `当前第 ${viewingIdx} 章` : `第 ${nextIdx} 章`,
+          hint: viewingIdx ? `第 ${viewingIdx} 章` : `第 ${nextIdx} 章`,
         },
-        { id: "chapter.deslop", label: "去 AI 味", href: `/projects/${id}/chapters/${nextIdx}` },
         { id: "extras", label: "番外", href: `/projects/${id}/extras` },
+      ],
+    },
+    {
+      title: "资料",
+      items: [
+        { id: "knowledge", label: "小说知识库", href: `/projects/${id}/knowledge` },
+        { id: "craft", label: "写作知识库", href: "/knowledge", hint: "全局" },
       ],
     },
     {
@@ -256,52 +250,74 @@ export default function ProjectWorkspaceLayout({ children }: { children: React.R
     return pathname === base;
   }
 
+  const completeness = data?.completeness ?? 0;
+  // 顶部悬浮条显示的「当前在哪一节」
+  const currentSection = groups.flatMap((g) => g.items).find((item) => isActive(item))?.label ?? "工作台";
+
   return (
     <div className="flex min-h-screen">
-      <aside className="sticky top-0 hidden h-screen w-[228px] shrink-0 flex-col border-r border-line bg-[#1b1520] lg:flex">
-        <div className="border-b border-line px-4 py-4">
-          <Link href="/" className="text-2xs text-muted hover:text-ink">
-            ← 作品列表
+      {/* ================= 侧栏 ================= */}
+      <aside className="sticky top-0 hidden h-screen w-[256px] shrink-0 flex-col border-r border-line bg-surface/60 lg:flex">
+        <div className="border-b border-line px-4 pb-4 pt-4">
+          <Link
+            href="/"
+            className="inline-flex items-center gap-1 text-micro text-faint transition-colors hover:text-ink"
+          >
+            <span aria-hidden="true">←</span> 作品列表
           </Link>
-          <div className="mt-2 truncate font-ui text-sm font-semibold text-ink" title={data?.project.title}>
+          <h1 className="mt-3 truncate text-h3 font-semibold text-ink" title={data?.project.title}>
             {data?.project.title ?? "加载中…"}
-          </div>
-          <div className="mt-0.5 text-2xs text-muted">
-            {data ? [data.project.channel, data.project.genre].filter(Boolean).join(" · ") : ""}
-            {data?.project.phase ? ` · ${PHASE_LABEL[data.project.phase] ?? data.project.phase}` : ""}
+          </h1>
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-2xs text-faint">
+            {data?.project.phase && (
+              <span className="badge-muted">{PHASE_LABEL[data.project.phase] ?? data.project.phase}</span>
+            )}
+            <span className="truncate">
+              {data ? [data.project.channel, data.project.genre].filter(Boolean).join(" · ") : ""}
+            </span>
           </div>
         </div>
 
-        <nav className="flex-1 overflow-y-auto px-2 py-3">
+        <nav className="flex-1 overflow-y-auto px-3 py-3">
           {groups.map((g, gi) => (
-            <div key={g.title || `g${gi}`} className={gi ? "mt-4" : ""}>
+            <div key={g.title || `g${gi}`} className={gi ? "mt-5" : ""}>
               {g.title && (
-                <div className="mb-1 px-2 text-[10px] uppercase tracking-wider text-muted/50">{g.title}</div>
+                <div className="mb-1.5 px-2 text-2xs font-semibold uppercase tracking-[0.16em] text-faint">
+                  {g.title}
+                </div>
               )}
-              {g.items.map((item) => {
-                const active = isActive(item);
-                const st = statusOf(item.id);
-                return (
-                  <Link
-                    key={item.id + item.href}
-                    href={item.href}
-                    title={detailOf(item.id) || undefined}
-                    className={`group flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs transition-colors ${
-                      active ? "bg-primary/14 text-ink" : "text-muted hover:bg-elevated hover:text-ink"
-                    }`}
-                  >
-                    <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${DOT[st] ?? DOT.ready}`} />
-                    <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                    {item.hint && <span className="shrink-0 text-[10px] text-muted/50">{item.hint}</span>}
-                  </Link>
-                );
-              })}
+              <div className="space-y-0.5">
+                {g.items.map((item) => {
+                  const active = isActive(item);
+                  const st = statusOf(item.id);
+                  return (
+                    <Link
+                      key={item.id + item.href}
+                      href={item.href}
+                      title={detailOf(item.id) || undefined}
+                      className={`group relative flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-small transition-colors ${
+                        active
+                          ? "bg-primary/10 text-ink"
+                          : "text-muted hover:bg-elevated/70 hover:text-ink"
+                      }`}
+                    >
+                      {active && (
+                        <span className="absolute inset-y-2 left-0 w-0.5 rounded-full bg-primary" aria-hidden="true" />
+                      )}
+                      <span className={`dot ${DOT[st] ?? DOT.ready}`} />
+                      <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                      {item.hint && <span className="shrink-0 text-2xs text-faint">{item.hint}</span>}
+                    </Link>
+                  );
+                })}
+              </div>
             </div>
           ))}
         </nav>
 
+        {/* 正在跑的任务 */}
         {activeJobs.length > 0 && (
-          <div className="space-y-1 border-t border-line px-2 py-2">
+          <div className="space-y-1.5 border-t border-line px-3 py-3">
             {activeJobs.map((j) => {
               // 自动巡航按「目标第 N 章」显示；旧任务没有 target 字段时从 scopeKey 恢复
               const parsedTarget = Number((j.scopeKey ?? "").split("-")[0]);
@@ -323,26 +339,24 @@ export default function ProjectWorkspaceLayout({ children }: { children: React.R
                           ? `/projects/${id}/ledger`
                           : j.stage === "knowledge.extract"
                             ? `/projects/${id}/knowledge`
-                          : `/projects/${id}/chapters`
+                            : `/projects/${id}/chapters`
                   }
-                  className="block rounded-lg border border-primary/30 bg-primary/10 px-2.5 py-1.5 transition-colors hover:border-primary/60"
+                  className="block rounded-lg border border-accent/25 bg-accent/[0.07] px-2.5 py-2 transition-colors hover:border-accent/50"
                 >
-                  <div className="flex items-center gap-1.5 text-2xs text-primary">
-                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-primary" />
-                    <span>{JOB_LABEL[j.stage] ?? j.stage}生成中</span>
-                    {target > 0 ? (
-                      <span className="ml-auto text-[10px] text-primary/70">
+                  <div className="flex items-center gap-1.5 text-2xs text-accent">
+                    <span className="dot animate-pulse bg-accent" />
+                    <span className="truncate">{JOB_LABEL[j.stage] ?? j.stage}生成中</span>
+                    {target > 0 && (
+                      <span className="ml-auto shrink-0 tabular-nums text-accent/70">
                         {done}/{target}
                         {j.stage === "autopilot" ? " 章" : ""}
                       </span>
-                    ) : null}
+                    )}
                   </div>
-                  <div className="mt-0.5 truncate text-[10px] text-muted/70">
-                    {j.progress.message ?? "任务运行中，切页不会中断"}
-                  </div>
+                  <div className="mt-1 truncate text-2xs text-muted">{j.progress.message ?? "任务运行中，切页不会中断"}</div>
                   {target > 0 && (
-                    <div className="mt-1 h-1 overflow-hidden rounded-full bg-elevated">
-                      <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${pct}%` }} />
+                    <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-elevated">
+                      <div className="h-full rounded-full bg-accent transition-all" style={{ width: `${pct}%` }} />
                     </div>
                   )}
                 </Link>
@@ -351,45 +365,49 @@ export default function ProjectWorkspaceLayout({ children }: { children: React.R
           </div>
         )}
 
-        <div className="border-t border-line px-3 py-3">
-          <div className="mb-1 flex items-baseline justify-between text-2xs text-muted">
-            <span>总进度</span>
-            <span className="text-ink">{data?.completeness ?? 0}%</span>
+        {/* 全书进度 */}
+        <div className="border-t border-line px-4 py-4">
+          <div className="mb-1.5 flex items-baseline justify-between">
+            <span className="text-micro text-faint">全书进度</span>
+            <span className="text-h3 font-semibold tabular-nums text-ink">{completeness}%</span>
           </div>
           <div className="h-1.5 overflow-hidden rounded-full bg-elevated">
             <div
-              className="h-full rounded-full bg-primary transition-all"
-              style={{ width: `${data?.completeness ?? 0}%` }}
+              className="h-full rounded-full bg-primary transition-[width] duration-300"
+              style={{ width: `${completeness}%` }}
             />
           </div>
+          <div className="mt-2.5 flex items-center justify-between text-2xs text-faint">
+            <span>
+              <span className="tabular-nums text-ink2">{formatWords(stats?.totalWords)}</span> 字
+            </span>
+            <span>
+              正文{" "}
+              <span className="tabular-nums text-ink2">{stats?.writtenChapters ?? data?.writtenCount ?? 0}</span> /{" "}
+              {data?.project.targetChapters ?? 0} 章
+            </span>
+          </div>
           {data?.next && (
-            <button
-              className="btn-primary mt-3 w-full py-1.5 text-2xs"
-              onClick={() => router.push(data.next!.stage.href)}
-            >
+            <button className="btn-primary btn-sm mt-3 w-full" onClick={() => router.push(data.next!.stage.href)}>
               下一步 · {data.next.stage.label}
             </button>
           )}
-          <div className="mt-2 text-center text-[10px] text-muted/45">
-            全书 <span className="text-ink/70">{formatWords(stats?.totalWords)}</span> 字
-            {stats?.wordGoal ? ` / 目标 ${(stats.wordGoal / 10000).toFixed(1)} 万` : ""} · 正文{" "}
-            {stats?.writtenChapters ?? data?.writtenCount ?? 0} / {data?.project.targetChapters ?? 0} 章
-          </div>
         </div>
       </aside>
 
+      {/* ================= 内容区 ================= */}
       <div className="min-w-0 flex-1">
-        {/* 移动端：顶部横向导航，任何阶段都可直接进入 */}
-        <div className="sticky top-0 z-20 border-b border-line bg-[#1b1520]/95 px-3 py-2 backdrop-blur lg:hidden">
-          <div className="flex items-center justify-between gap-2">
-            <Link href="/" className="text-2xs text-muted">
+        {/* 移动端顶栏 */}
+        <div className="sticky top-0 z-20 border-b border-line bg-bg/90 px-4 py-2.5 backdrop-blur-md lg:hidden">
+          <div className="flex items-center justify-between gap-3">
+            <Link href="/" className="shrink-0 text-micro text-faint">
               ← 作品
             </Link>
-            <span className="min-w-0 flex-1 truncate text-xs text-ink">{data?.project.title ?? ""}</span>
-            <span className="shrink-0 text-2xs text-muted">
+            <span className="min-w-0 flex-1 truncate text-small font-medium text-ink">{data?.project.title ?? ""}</span>
+            <span className="shrink-0 text-2xs text-faint">
               {activeJobs.length > 0
                 ? `${JOB_LABEL[activeJobs[0].stage] ?? "任务"}生成中`
-                : `${formatWords(stats?.totalWords)} 字 · ${data?.completeness ?? 0}%`}
+                : `${completeness}%`}
             </span>
           </div>
           <div className="mt-2 flex gap-1.5 overflow-x-auto pb-0.5">
@@ -399,10 +417,10 @@ export default function ProjectWorkspaceLayout({ children }: { children: React.R
                 <Link
                   key={`m-${item.id}`}
                   href={item.href}
-                  className={`shrink-0 rounded-full border px-2.5 py-1 text-2xs ${
+                  className={`shrink-0 rounded-full border px-2.5 py-1 text-2xs transition-colors ${
                     active
-                      ? "border-primary bg-primary/12 text-ink"
-                      : "border-line bg-elevated text-muted"
+                      ? "border-primary/50 bg-primary/10 text-ink"
+                      : "border-line bg-surface2 text-muted hover:text-ink"
                   }`}
                 >
                   {item.label}
@@ -411,7 +429,29 @@ export default function ProjectWorkspaceLayout({ children }: { children: React.R
             })}
           </div>
         </div>
-        {children}
+
+        {/* 桌面端：滚动时保留的关键信息条 */}
+        <div className="sticky top-0 z-10 hidden h-11 items-center gap-4 border-b border-line bg-bg/85 px-6 backdrop-blur-md lg:flex xl:px-8">
+          <span className="truncate text-micro font-medium text-ink2">{currentSection}</span>
+          <span className="hidden truncate text-2xs text-faint xl:inline">/ {data?.project.title ?? ""}</span>
+          <span className="h-3 w-px bg-line" aria-hidden="true" />
+          <span className="text-2xs text-faint">
+            <span className="tabular-nums text-ink2">{formatWords(stats?.totalWords)}</span> 字
+          </span>
+          <span className="text-2xs text-faint">
+            正文 <span className="tabular-nums text-ink2">{stats?.writtenChapters ?? 0}</span> 章
+          </span>
+          {activeJobs.length > 0 ? (
+            <span className="ml-auto flex items-center gap-1.5 text-2xs text-accent">
+              <span className="dot animate-pulse bg-accent" />
+              {JOB_LABEL[activeJobs[0].stage] ?? "任务"}生成中
+            </span>
+          ) : (
+            <span className="ml-auto text-2xs text-faint">{completeness}% 完成</span>
+          )}
+        </div>
+
+        <div className="mx-auto w-full max-w-workspace px-6 pb-16 pt-6 xl:px-8">{children}</div>
       </div>
     </div>
   );

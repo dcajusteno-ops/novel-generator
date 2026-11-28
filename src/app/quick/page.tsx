@@ -4,6 +4,8 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { GENRE_FAMILIES } from "@/core/craft/genres.ts";
 
+import { PageHeader, Panel, ProgressBar } from "@/components/ui/primitives";
+
 /**
  * 一键开书（傻瓜模式）：
  * 只问 4 件事——频道、题材、一句话点子、先写几章，其余交给后台流水线。
@@ -149,236 +151,250 @@ export default function QuickPage() {
   const done = job?.status === "done";
   const failed = job?.status === "failed";
   const stopped = job?.status === "cancelled";
+  const chapterPct =
+    job?.progress.done != null && job?.progress.total
+      ? Math.round((job.progress.done / job.progress.total) * 100)
+      : 0;
 
   return (
-    <div className="mx-auto max-w-3xl px-5 py-10 sm:py-14">
-      <div className="flex items-center justify-between">
-        <Link href="/" className="text-2xs text-muted hover:text-ink">
-          ← 回书架
-        </Link>
-        <Link href="/knowledge" className="text-2xs text-muted hover:text-ink">
-          写作知识库
-        </Link>
-      </div>
+    <div className="page py-10 sm:py-14">
+      <PageHeader
+        kicker="ONE-CLICK NOVEL"
+        title="一键开书"
+        desc="说四件事，剩下的它自己写完：选频道、选题材、写一句点子、决定先写几章。它会自己立项、写总览、排大纲、拆章纲，然后一章一章把正文写出来。"
+        actions={
+          <Link href="/" className="btn-quiet btn-sm">
+            ← 回书架
+          </Link>
+        }
+      />
 
-      <header className="mt-8">
-        <div className="flex items-center gap-2 text-2xs uppercase tracking-[0.22em] text-primary/80">
-          <span className="h-1.5 w-1.5 rounded-full bg-primary" />
-          ONE-CLICK NOVEL
-        </div>
-        <h1 className="mt-3 font-prose text-[32px] leading-[1.4] text-ink">
-          说四件事，
-          <br />
-          剩下的它自己写完。
-        </h1>
-        <p className="mt-3 max-w-xl text-sm leading-relaxed text-muted">
-          选频道、选题材、写一句点子、决定先写几章。点一下，它会自己立项、写总览、排大纲、拆章纲，
-          然后一章一章把正文写出来。中途可以随时停。
-        </p>
-      </header>
-
-      <section className="mt-8 rounded-xl border border-line bg-elevated p-5 sm:p-6">
-        <div className="grid gap-5">
-          <div>
-            <label className="text-2xs text-muted">1 · 频道</label>
-            <div className="mt-2 inline-flex rounded-lg border border-line p-0.5">
-              {(["女频", "男频"] as const).map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  onClick={() => setChannel(c)}
-                  className={`rounded-md px-4 py-1.5 text-xs transition ${
-                    channel === c ? "bg-primary text-canvas" : "text-muted hover:text-ink"
-                  }`}
-                >
-                  {c}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div>
-            <label className="text-2xs text-muted">2 · 题材</label>
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              {families.map((f) => (
-                <button
-                  key={f.family}
-                  type="button"
-                  onClick={() => setGenre(f.family)}
-                  className={`rounded-full border px-3 py-1 text-xs transition ${
-                    genre === f.family
-                      ? "border-primary/60 bg-primary/10 text-primary"
-                      : "border-line text-muted hover:border-primary/40 hover:text-ink"
-                  }`}
-                >
-                  {f.family}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div>
-            <label className="text-2xs text-muted">3 · 一句话点子（可以不写，留空让它自己想）</label>
-            <textarea
-              value={idea}
-              onChange={(e) => setIdea(e.target.value)}
-              rows={2}
-              maxLength={300}
-              placeholder="例：被逐出宗门的外门弟子，捡到一本只记仇不记恩的生死簿。"
-              className="mt-2 w-full resize-none rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink outline-none focus:border-primary/50"
-            />
-          </div>
-
-          <div className="grid gap-4 sm:grid-cols-3">
+      <div className="mt-8 grid gap-5 lg:grid-cols-[minmax(0,1fr)_360px]">
+        <Panel title="开书设置">
+          <div className="space-y-6">
             <div>
-              <label className="text-2xs text-muted">4 · 先写几章正文</label>
-              <div className="mt-2 flex gap-1.5">
-                {[1, 3, 5].map((n) => (
+              <span className="label">1 · 频道</span>
+              <div className="mt-2 inline-flex gap-1 rounded-lg border border-line bg-surface2 p-1">
+                {(["女频", "男频"] as const).map((c) => (
                   <button
-                    key={n}
+                    key={c}
                     type="button"
-                    onClick={() => setChapters(n)}
-                    className={`flex-1 rounded-lg border py-1.5 text-xs transition ${
-                      chapters === n ? "border-primary/60 bg-primary/10 text-primary" : "border-line text-muted"
+                    onClick={() => setChannel(c)}
+                    className={`cursor-pointer rounded-md px-4 py-1.5 text-small transition-colors ${
+                      channel === c
+                        ? "bg-primary text-primary-ink"
+                        : "text-muted hover:bg-elevated hover:text-ink"
                     }`}
                   >
-                    {n} 章
+                    {c}
                   </button>
                 ))}
               </div>
             </div>
+
             <div>
-              <label className="text-2xs text-muted">全书规划章数</label>
-              <input
-                type="number"
-                min={4}
-                max={500}
-                value={targetChapters}
-                onChange={(e) => setTargetChapters(Number(e.target.value))}
-                className="mt-2 w-full rounded-lg border border-line bg-canvas px-3 py-1.5 text-sm text-ink outline-none focus:border-primary/50"
-              />
-            </div>
-            <div>
-              <label className="text-2xs text-muted">每章字数</label>
-              <input
-                type="number"
-                min={1200}
-                max={4000}
-                step={100}
-                value={chapterWords}
-                onChange={(e) => setChapterWords(Number(e.target.value))}
-                className="mt-2 w-full rounded-lg border border-line bg-canvas px-3 py-1.5 text-sm text-ink outline-none focus:border-primary/50"
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3 pt-1">
-            <button
-              type="button"
-              onClick={() => void startBook()}
-              disabled={busy}
-              className="btn-primary text-sm disabled:opacity-50"
-            >
-              {busy ? "正在写，请稍等…" : "一键开书"}
-            </button>
-            {busy && (
-              <button type="button" onClick={() => void stop()} className="btn-ghost text-xs">
-                停下来
-              </button>
-            )}
-            <span className="text-2xs text-muted">
-              全程自动：立项 → 总览 → 设定 → 大纲 → 章纲 → 正文
-            </span>
-          </div>
-          {error && (
-            <div className="space-y-1 text-xs text-danger">
-              <div>{error}</div>
-              {/less than or equal to|Array must contain at most|must be less than/i.test(error) && (
-                <div className="text-2xs text-muted">
-                  这是「大纲结构上限」类的报错：模型给出的卷数/卷号超过了模板限制。已支持到 120 卷（1800 章；单次规划最多 60 卷）；
-                  如果是老版本报错，点下面「打开项目」进「全书大纲」重试即可继续，不用重新开书。
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      </section>
-
-      {(job || busy) && (
-        <section className="mt-6 rounded-xl border border-line bg-elevated p-5 sm:p-6">
-          <div className="flex items-center justify-between">
-            <div className="text-xs text-ink">
-              {done ? "写完了" : failed ? "中途失败" : stopped ? "已停止" : "正在写"}
-              {start && (
-                <span className="ml-2 text-2xs text-muted">
-                  <a href={`/projects/${start.projectId}`} className="underline decoration-dotted">
-                    打开项目
-                  </a>
-                </span>
-              )}
-            </div>
-            {job?.progress.done != null && job?.progress.total ? (
-              <div className="text-2xs text-primary/80">
-                第 {job.progress.done}/{job.progress.total} 章
-              </div>
-            ) : null}
-          </div>
-
-          <ol className="mt-4 grid gap-2">
-            {STEPS.map((label, i) => {
-              const idx = i + 1;
-              const active = !done && !failed && !stopped && step === idx;
-              const finished = done || step > idx;
-              return (
-                <li key={label} className="flex items-center gap-2.5 text-xs">
-                  <span
-                    className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-[10px] ${
-                      finished
-                        ? "border-ok/50 text-ok"
-                        : active
-                          ? "border-primary/60 text-primary"
-                          : "border-line text-muted/60"
+              <span className="label">2 · 题材</span>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {families.map((f) => (
+                  <button
+                    key={f.family}
+                    type="button"
+                    onClick={() => setGenre(f.family)}
+                    className={`cursor-pointer rounded-full border px-3.5 py-1 text-small transition-colors ${
+                      genre === f.family
+                        ? "border-primary/50 bg-primary/10 text-primary"
+                        : "border-line text-muted hover:border-lineStrong hover:text-ink2"
                     }`}
                   >
-                    {finished ? "✓" : idx}
-                  </span>
-                  <span className={finished ? "text-muted" : active ? "text-ink" : "text-muted/60"}>{label}</span>
-                  {active && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-primary" />}
-                </li>
-              );
-            })}
-          </ol>
-
-          {job?.progress.message && !done && (
-            <div className="mt-4 truncate text-2xs text-muted">{job.progress.message}</div>
-          )}
-
-          {job?.progress.liveText && !done && (
-            <pre className="mt-3 max-h-56 overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-canvas p-3 text-[11px] leading-relaxed text-muted">
-              {job.progress.liveText.slice(-800)}
-            </pre>
-          )}
-
-          {done && (
-            <div className="mt-5 rounded-lg border border-ok/30 bg-ok/5 p-4">
-              <div className="text-sm text-ink">《{title || "新书"}》已写好 {written} 章</div>
-              <div className="mt-1 text-2xs text-muted">
-                共 {words ? words.toLocaleString("zh-CN") : "—"} 字。可以点「打开项目」继续写，或回书架看看。
-              </div>
-              <div className="mt-3 flex gap-2">
-                {start && (
-                  <Link href={`/projects/${start.projectId}`} className="btn-primary text-2xs">
-                    打开项目 →
-                  </Link>
-                )}
-                <Link href="/" className="btn-ghost text-2xs">
-                  回书架
-                </Link>
+                    {f.family}
+                  </button>
+                ))}
               </div>
             </div>
+
+            <div>
+              <label className="label" htmlFor="quick-idea">
+                3 · 一句话点子
+                <span className="ml-2 text-micro font-normal text-faint">可以不写，留空让它自己想</span>
+              </label>
+              <textarea
+                id="quick-idea"
+                value={idea}
+                onChange={(e) => setIdea(e.target.value)}
+                rows={2}
+                maxLength={300}
+                placeholder="例：被逐出宗门的外门弟子，捡到一本只记仇不记恩的生死簿。"
+                className="input mt-2 resize-none"
+              />
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-3">
+              <div>
+                <span className="label">4 · 先写几章正文</span>
+                <div className="mt-2 flex gap-1.5">
+                  {[1, 3, 5].map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => setChapters(n)}
+                      className={`flex-1 cursor-pointer rounded-lg border py-1.5 text-small transition-colors ${
+                        chapters === n
+                          ? "border-primary/50 bg-primary/10 text-primary"
+                          : "border-line text-muted hover:border-lineStrong hover:text-ink2"
+                      }`}
+                    >
+                      {n} 章
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <label className="label" htmlFor="quick-target">
+                  全书规划章数
+                </label>
+                <input
+                  id="quick-target"
+                  type="number"
+                  min={4}
+                  max={500}
+                  value={targetChapters}
+                  onChange={(e) => setTargetChapters(Number(e.target.value))}
+                  className="input mt-2"
+                />
+              </div>
+              <div>
+                <label className="label" htmlFor="quick-words">
+                  每章字数
+                </label>
+                <input
+                  id="quick-words"
+                  type="number"
+                  min={1200}
+                  max={4000}
+                  step={100}
+                  value={chapterWords}
+                  onChange={(e) => setChapterWords(Number(e.target.value))}
+                  className="input mt-2"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 border-t border-line pt-5">
+              <button type="button" onClick={() => void startBook()} disabled={busy} className="btn-primary btn-lg">
+                {busy ? "正在写，请稍等…" : "一键开书"}
+              </button>
+              {busy && (
+                <button type="button" onClick={() => void stop()} className="btn-secondary">
+                  停下来
+                </button>
+              )}
+              <span className="text-micro text-faint">全程自动：立项 → 总览 → 设定 → 大纲 → 章纲 → 正文</span>
+            </div>
+
+            {error && (
+              <div className="rounded-lg border border-danger/30 bg-danger/10 px-3.5 py-2.5 text-small leading-relaxed text-danger">
+                <div>{error}</div>
+                {/less than or equal to|Array must contain at most|must be less than/i.test(error) && (
+                  <div className="mt-1.5 text-micro text-muted">
+                    这是「大纲结构上限」类的报错：模型给出的卷数/卷号超过了模板限制。已支持到 120 卷（1800 章；单次规划最多 60
+                    卷）；如果是老版本报错，点「打开项目」进「全书大纲」重试即可继续，不用重新开书。
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </Panel>
+
+        <div className="space-y-5 lg:sticky lg:top-20 lg:self-start">
+          <Panel
+            title={done ? "写完了" : failed ? "中途失败" : stopped ? "已停止" : busy || job ? "正在写" : "流水线"}
+            desc={!busy && !job ? "点「一键开书」后这里会显示进度。" : undefined}
+          >
+            {job?.progress.done != null && job?.progress.total ? (
+              <div className="mb-4">
+                <div className="mb-1.5 flex items-center justify-between text-micro">
+                  <span className="text-muted">正文进度</span>
+                  <span className="tabular-nums text-ink2">
+                    第 {job.progress.done}/{job.progress.total} 章
+                  </span>
+                </div>
+                <ProgressBar value={chapterPct} />
+              </div>
+            ) : null}
+
+            <ol className="space-y-2.5">
+              {STEPS.map((label, i) => {
+                const idx = i + 1;
+                const active = !done && !failed && !stopped && step === idx;
+                const finished = done || step > idx;
+                return (
+                  <li key={label} className="flex items-center gap-3 text-small">
+                    <span
+                      className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-micro ${
+                        finished
+                          ? "border-ok/50 text-ok"
+                          : active
+                            ? "border-primary/60 text-primary"
+                            : "border-line text-faint"
+                      }`}
+                    >
+                      {finished ? "✓" : idx}
+                    </span>
+                    <span className={finished ? "text-muted" : active ? "text-ink" : "text-faint"}>{label}</span>
+                    {active && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-primary" />}
+                  </li>
+                );
+              })}
+            </ol>
+
+            {job?.progress.message && !done && (
+              <div className="mt-4 truncate border-t border-line pt-3 text-micro text-muted">{job.progress.message}</div>
+            )}
+
+            {job?.progress.liveText && !done && (
+              <pre className="mt-3 max-h-64 overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-surface2 p-3.5 font-prose text-small leading-[1.9] text-ink2">
+                {job.progress.liveText.slice(-800)}
+              </pre>
+            )}
+
+            {done && (
+              <div className="mt-4 rounded-lg border border-ok/30 bg-ok/10 p-4">
+                <div className="text-small text-ink">
+                  《{title || "新书"}》已写好 {written} 章
+                </div>
+                <div className="mt-1 text-micro text-muted">
+                  共 {words ? words.toLocaleString("zh-CN") : "—"} 字。可以点「打开项目」继续写，或回书架看看。
+                </div>
+                <div className="mt-3 flex gap-2">
+                  {start && (
+                    <Link href={`/projects/${start.projectId}`} className="btn-primary btn-sm">
+                      打开项目 →
+                    </Link>
+                  )}
+                  <Link href="/" className="btn-quiet btn-sm">
+                    回书架
+                  </Link>
+                </div>
+              </div>
+            )}
+          </Panel>
+
+          {start && (
+            <Panel>
+              <div className="text-micro text-faint">当前任务</div>
+              <a
+                href={`/projects/${start.projectId}`}
+                className="mt-1 inline-block text-small text-primary transition-colors hover:text-primary-hover"
+              >
+                打开项目 →
+              </a>
+              <p className="mt-2 text-micro leading-relaxed text-faint">
+                离开这个页面不会中断生成，回到项目里能看到实时进度。
+              </p>
+            </Panel>
           )}
-        </section>
-      )}
+        </div>
+      </div>
     </div>
   );
 }

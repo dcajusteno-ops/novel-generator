@@ -3,6 +3,7 @@ import { dialogAlert, dialogConfirm, dialogPrompt } from "@/components/ui/AppDia
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "next/navigation";
+import { EmptyState, PageHeader, Panel } from "@/components/ui/primitives";
 
 type KbKind = "character" | "location" | "faction" | "item" | "power" | "term" | "event" | "rule" | "other";
 type KbStatus = "canon" | "draft" | "archived";
@@ -154,7 +155,7 @@ function splitList(s: string): string[] {
 
 function Stars({ n }: { n: number }) {
   return (
-    <span className="text-[10px] tracking-tight text-warn" title={`重要度 ${n}/5`}>
+    <span className="text-2xs tracking-tight text-warn" title={`重要度 ${n}/5`}>
       {"★".repeat(Math.max(0, Math.min(5, n)))}
       <span className="text-muted/25">{"★".repeat(Math.max(0, 5 - n))}</span>
     </span>
@@ -624,60 +625,83 @@ export default function KnowledgePage() {
   const conflicts = data?.conflicts ?? [];
   const totalMentioned = useMemo(() => entries.filter((e) => e.mentionChapters > 0).length, [entries]);
 
-  return (
-    <div className="mx-auto max-w-7xl px-6 py-8">
-      <div className="mb-5 flex flex-wrap items-start gap-4">
-        <div className="min-w-0 flex-1">
-          <h1 className="font-ui text-xl font-semibold text-ink">小说知识库</h1>
-          <p className="mt-1 text-xs text-muted">
-            人物、地点、势力、物品、力量体系与规则的单一事实来源。写作时【知识库】段会自动带进上下文，抽取与同步都不改正文。
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button className="btn-ghost text-2xs" onClick={() => void runMaintenance("sync")} disabled={busyAction !== null}>
-            {busyAction === "sync" ? "同步中…" : "同步既有设定"}
-          </button>
-          <button className="btn-ghost text-2xs" onClick={() => void runMaintenance("scan")} disabled={busyAction !== null}>
-            {busyAction === "scan" ? "扫描中…" : "扫正文引用"}
-          </button>
-          <button className="btn-primary text-2xs" onClick={() => void startExtract()} disabled={busyAction !== null}>
-            {busyAction === "extract" ? "抽取中…" : "从正文抽取"}
-          </button>
-          <button className="btn-ghost text-2xs" onClick={() => void exportKb()}>
-            导出
-          </button>
-          <button className="btn-ghost text-2xs" onClick={() => fileRef.current?.click()}>
-            导入
-          </button>
-          <input
-            ref={fileRef}
-            type="file"
-            accept="application/json,.json"
-            className="hidden"
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) void onImportFile(f);
-            }}
-          />
-        </div>
-      </div>
+  const catRow = (active: boolean) =>
+    `relative flex h-9 w-full items-center gap-2 rounded-lg px-2.5 text-left text-small transition-colors ${
+      active ? "bg-primary/10 text-ink" : "text-muted hover:bg-elevated/70 hover:text-ink"
+    }`;
 
-      {progress && (
-        <div className="mb-3 rounded-lg border border-primary/30 bg-primary/10 px-3 py-2 text-2xs text-primary">{progress}</div>
+  const pickKind = (next: KbKind | "all") => {
+    setKind(next);
+    void load({ q, kind: next, status }).catch((err: Error) => setError(err.message));
+  };
+
+  return (
+    <>
+      <PageHeader
+        title="小说知识库"
+        desc="人物、地点、势力、物品、力量体系与规则的单一事实来源。写作时【知识库】段会自动带进上下文，抽取与同步都不改正文。"
+        actions={
+          <>
+            <button
+              className="btn-secondary btn-sm"
+              onClick={() => void runMaintenance("sync")}
+              disabled={busyAction !== null}
+            >
+              {busyAction === "sync" ? "同步中…" : "同步既有设定"}
+            </button>
+            <button
+              className="btn-secondary btn-sm"
+              onClick={() => void runMaintenance("scan")}
+              disabled={busyAction !== null}
+            >
+              {busyAction === "scan" ? "扫描中…" : "扫正文引用"}
+            </button>
+            <button className="btn-secondary btn-sm" onClick={() => void exportKb()}>
+              导出
+            </button>
+            <button className="btn-secondary btn-sm" onClick={() => fileRef.current?.click()}>
+              导入
+            </button>
+            <button className="btn-primary btn-sm" onClick={() => void startExtract()} disabled={busyAction !== null}>
+              {busyAction === "extract" ? "抽取中…" : "从正文抽取"}
+            </button>
+            <input
+              ref={fileRef}
+              type="file"
+              accept="application/json,.json"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void onImportFile(f);
+              }}
+            />
+          </>
+        }
+      />
+
+      {(progress || error || notice) && (
+        <div className="space-y-2">
+          {progress && (
+            <div className="rounded-lg border border-primary/30 bg-primary/10 px-4 py-2.5 text-small text-primary">
+              {progress}
+            </div>
+          )}
+          {error && (
+            <div className="rounded-lg border border-danger/30 bg-danger/10 px-4 py-2.5 text-small text-danger">{error}</div>
+          )}
+          {notice && (
+            <div className="rounded-lg border border-ok/30 bg-ok/10 px-4 py-2.5 text-small text-ok">{notice}</div>
+          )}
+        </div>
       )}
-      {error && (
-        <div className="mb-3 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-2xs text-danger">{error}</div>
-      )}
-      {notice && (
-        <div className="mb-3 rounded-lg border border-ok/30 bg-ok/10 px-3 py-2 text-2xs text-ok">{notice}</div>
-      )}
+
       {conflicts.length > 0 && (
-        <div className="mb-3 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-2xs text-warn">
+        <div className="mt-3 rounded-lg border border-warn/30 bg-warn/10 px-4 py-2.5 text-small text-warn">
           发现 {conflicts.length} 处称呼冲突：
           {conflicts.slice(0, 6).map((c, i) => (
             <button
               key={`${c.type}-${c.term}-${i}`}
-              className="ml-1.5 underline hover:text-ink"
+              className="ml-1.5 underline decoration-warn/40 underline-offset-2 hover:text-ink"
               onClick={() => setSelected(c.entries[0]?.id ?? null)}
               title={c.entries.map((e) => `${e.name}（${labels.kinds[e.kind] ?? e.kind}）`).join(" / ")}
             >
@@ -689,34 +713,98 @@ export default function KnowledgePage() {
       )}
 
       {stats && (
-        <div className="mb-4 flex flex-wrap items-center gap-x-5 gap-y-1 rounded-lg border border-line bg-elevated px-3 py-2 text-2xs text-muted">
+        <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-1.5 text-micro text-faint">
           <span>
-            词条 <b className="text-ink">{stats.total}</b>
-          </span>
-          {KIND_ORDER.map((k) =>
-            (stats.byKind[k] ?? 0) > 0 ? (
-              <button key={k} className="hover:text-ink" onClick={() => setKind(k)}>
-                {labels.kinds[k] ?? k} {stats.byKind[k]}
-              </button>
-            ) : null,
-          )}
-          <span>
-            关系 <b className="text-ink">{stats.relations}</b>
+            词条 <span className="font-medium tabular-nums text-ink">{stats.total}</span>
           </span>
           <span>
-            有引用 <b className="text-ink">{stats.mentionedEntries}</b> 条 / 覆盖 <b className="text-ink">{stats.mentionedChapters}</b> 章
+            关系 <span className="font-medium tabular-nums text-ink">{stats.relations}</span>
           </span>
-          {totalMentioned > 0 && <span className="text-muted/60">当前筛选内 {totalMentioned} 条有正文引用</span>}
+          <span>
+            有引用 <span className="font-medium tabular-nums text-ink">{stats.mentionedEntries}</span> 条 · 覆盖{" "}
+            <span className="font-medium tabular-nums text-ink">{stats.mentionedChapters}</span> 章
+          </span>
+          {totalMentioned > 0 && <span>当前筛选内 {totalMentioned} 条有正文引用</span>}
         </div>
       )}
 
-      <div className="grid gap-4 lg:grid-cols-[320px_minmax(0,1fr)]">
-        <section className="card flex max-h-[calc(100vh-240px)] min-h-[420px] flex-col overflow-hidden">
-          <div className="space-y-2 border-b border-line px-3 py-3">
-            <div className="flex gap-2">
+      <div className="mt-4 grid gap-4 xl:grid-cols-[200px_minmax(0,1fr)_360px]">
+        {/* ---------- 分类 ---------- */}
+        <Panel
+          title="分类"
+          actions={<span className="text-micro tabular-nums text-faint">{stats?.total ?? 0} 条</span>}
+          className="flex h-[calc(100vh-268px)] min-h-[560px] flex-col overflow-hidden"
+          bodyClass="flex min-h-0 flex-1 flex-col overflow-hidden p-0"
+        >
+          <div className="border-b border-line p-3">
+            <label className="label" htmlFor="kb-status-filter">
+              状态
+            </label>
+            <select
+              id="kb-status-filter"
+              className="input"
+              value={status}
+              onChange={(e) => {
+                const v = e.target.value as KbStatus | "all";
+                setStatus(v);
+                void load({ q, kind, status: v }).catch((err: Error) => setError(err.message));
+              }}
+            >
+              <option value="all">全部状态</option>
+              {STATUS_ORDER.map((s) => (
+                <option key={s} value={s}>
+                  {labels.statuses[s] ?? s}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <nav className="min-h-0 flex-1 space-y-0.5 overflow-y-auto p-2">
+            <button className={catRow(kind === "all")} onClick={() => pickKind("all")}>
+              {kind === "all" && (
+                <span className="absolute inset-y-2 left-0 w-0.5 rounded-full bg-primary" aria-hidden="true" />
+              )}
+              <span className="min-w-0 flex-1 truncate">全部</span>
+              <span className="shrink-0 text-micro tabular-nums text-faint">{stats?.total ?? 0}</span>
+            </button>
+            {KIND_ORDER.map((k) => (
+              <button key={k} className={catRow(kind === k)} onClick={() => pickKind(k)}>
+                {kind === k && (
+                  <span className="absolute inset-y-2 left-0 w-0.5 rounded-full bg-primary" aria-hidden="true" />
+                )}
+                <span className="min-w-0 flex-1 truncate">{labels.kinds[k] ?? k}</span>
+                <span className="shrink-0 text-micro tabular-nums text-faint">{stats?.byKind[k] ?? 0}</span>
+              </button>
+            ))}
+          </nav>
+
+          {(stats?.byStatus?.draft ?? 0) > 0 && (
+            <div className="border-t border-line p-3">
+              <button
+                className="btn-secondary btn-sm w-full"
+                disabled={bulkBusy}
+                onClick={() => void confirmDrafts()}
+                title="把模型抽取出来的草稿一次转成正史设定"
+              >
+                {bulkBusy ? "确认中…" : `确认草稿 ${stats?.byStatus?.draft ?? 0}`}
+              </button>
+            </div>
+          )}
+        </Panel>
+
+        {/* ---------- 词条列表 ---------- */}
+        <Panel
+          title="词条"
+          actions={<span className="text-micro tabular-nums text-faint">共 {total} 条</span>}
+          className="flex h-[calc(100vh-268px)] min-h-[560px] flex-col overflow-hidden"
+          bodyClass="flex min-h-0 flex-1 flex-col overflow-hidden p-0"
+        >
+          <div className="border-b border-line p-3">
+            <div className="flex items-center gap-2">
               <input
-                className="input w-full py-1.5 text-xs"
+                className="input"
                 placeholder="搜名字 / 别名 / 设定…"
+                aria-label="搜索词条"
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
                 onKeyDown={(e) => {
@@ -724,7 +812,7 @@ export default function KnowledgePage() {
                 }}
               />
               <button
-                className="btn-ghost shrink-0 px-2 text-2xs"
+                className="btn-secondary btn-sm shrink-0"
                 onClick={() => {
                   void load({ q, kind, status }).catch((err: Error) => setError(err.message));
                 }}
@@ -732,72 +820,30 @@ export default function KnowledgePage() {
                 搜索
               </button>
             </div>
-            <div className="flex flex-wrap gap-1">
-              <button
-                className={`rounded px-1.5 py-0.5 text-[10px] ${kind === "all" ? "bg-primary/20 text-primary" : "text-muted hover:text-ink"}`}
-                onClick={() => {
-                  setKind("all");
-                  void load({ q, kind: "all", status }).catch((err: Error) => setError(err.message));
-                }}
-              >
-                全部
-              </button>
-              {KIND_ORDER.map((k) => (
-                <button
-                  key={k}
-                  className={`rounded px-1.5 py-0.5 text-[10px] ${kind === k ? "bg-primary/20 text-primary" : "text-muted hover:text-ink"}`}
-                  onClick={() => {
-                    setKind(k);
-                    void load({ q, kind: k, status }).catch((err: Error) => setError(err.message));
-                  }}
-                >
-                  {labels.kinds[k] ?? k}
-                </button>
-              ))}
-            </div>
-            <div className="flex items-center justify-between">
-              <select
-                className="input py-1 text-[10px]"
-                value={status}
-                onChange={(e) => {
-                  const v = e.target.value as KbStatus | "all";
-                  setStatus(v);
-                  void load({ q, kind, status: v }).catch((err: Error) => setError(err.message));
-                }}
-              >
-                <option value="all">全部状态</option>
-                {STATUS_ORDER.map((s) => (
-                  <option key={s} value={s}>
-                    {labels.statuses[s] ?? s}
-                  </option>
-                ))}
-              </select>
-              <div className="flex items-center gap-1">
-                {(stats?.byStatus?.draft ?? 0) > 0 && (
-                  <button
-                    className="btn-ghost px-2 py-1 text-[10px] text-warn"
-                    disabled={bulkBusy}
-                    onClick={() => void confirmDrafts()}
-                    title="把模型抽取出来的草稿一次转成正史设定"
-                  >
-                    {bulkBusy ? "确认中…" : `确认草稿 ${stats?.byStatus?.draft ?? 0}`}
-                  </button>
-                )}
-                <button className="btn-primary px-2 py-1 text-[10px]" onClick={startCreate}>
-                  + 新建词条
-                </button>
-              </div>
-            </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto">
+          <div className="min-h-0 flex-1 overflow-y-auto">
             {loading ? (
-              <div className="px-3 py-8 text-center text-2xs text-muted">加载中…</div>
+              <div className="space-y-2 p-3">
+                {[0, 1, 2].map((i) => (
+                  <div key={i} className="h-16 animate-pulse rounded-lg bg-elevated" />
+                ))}
+              </div>
             ) : entries.length === 0 ? (
-              <div className="px-3 py-8 text-center text-2xs text-muted">
-                没有词条。
-                <br />
-                先点右上角「同步既有设定」，或直接新建。
+              <div className="p-4">
+                <EmptyState
+                  title="还没有词条"
+                  desc="先同步既有设定，或直接新建一条。"
+                  action={
+                    <button
+                      className="btn-secondary btn-sm"
+                      onClick={() => void runMaintenance("sync")}
+                      disabled={busyAction !== null}
+                    >
+                      同步既有设定
+                    </button>
+                  }
+                />
               </div>
             ) : (
               entries.map((e) => (
@@ -807,190 +853,253 @@ export default function KnowledgePage() {
                     setSelected(e.id);
                     setCreating(false);
                   }}
-                  className={`block w-full border-b border-line/60 px-3 py-2 text-left transition-colors ${
-                    selected === e.id ? "bg-primary/12" : "hover:bg-elevated"
+                  className={`relative block w-full border-b border-line/60 px-4 py-3 text-left transition-colors ${
+                    selected === e.id ? "bg-primary/10" : "hover:bg-elevated/50"
                   }`}
                 >
-                  <div className="flex items-center gap-1.5">
-                    <span className="shrink-0 rounded bg-elevated px-1 py-0.5 text-[9px] text-muted">
-                      {labels.kinds[e.kind] ?? e.kind}
-                    </span>
-                    <span className="min-w-0 flex-1 truncate text-xs text-ink">{e.name}</span>
-                    {e.locked && <span className="shrink-0 text-[9px] text-warn">锁</span>}
+                  {selected === e.id && (
+                    <span className="absolute inset-y-2 left-0 w-0.5 rounded-full bg-primary" aria-hidden="true" />
+                  )}
+                  <div className="flex items-center gap-2">
+                    <span className="badge-muted shrink-0">{labels.kinds[e.kind] ?? e.kind}</span>
+                    <span className="min-w-0 flex-1 truncate text-small font-medium text-ink">{e.name}</span>
+                    {e.locked && <span className="badge-warn shrink-0">锁定</span>}
                     <Stars n={e.importance} />
                   </div>
-                  <div className="mt-0.5 truncate text-[10px] text-muted/80">{e.summary || "（暂无一句话说明）"}</div>
-                  <div className="mt-0.5 flex items-center gap-2 text-[9px] text-muted/50">
+                  <p className="mt-1 truncate text-micro text-muted">{e.summary || "（暂无一句话说明）"}</p>
+                  <div className="mt-1 flex items-center gap-2 text-2xs text-faint">
                     <span>{labels.statuses[e.status] ?? e.status}</span>
-                    <span>· {SOURCE_LABEL[e.source] ?? e.source}</span>
-                    {e.mentionChapters > 0 && <span>· {e.mentionChapters} 章出现</span>}
+                    <span aria-hidden="true">·</span>
+                    <span>{SOURCE_LABEL[e.source] ?? e.source}</span>
+                    {e.mentionChapters > 0 && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="tabular-nums">{e.mentionChapters} 章出现</span>
+                      </>
+                    )}
                   </div>
                 </button>
               ))
             )}
-            {total > PAGE_SIZE && (
-              <div className="flex items-center justify-between border-t border-line px-3 py-2 text-[10px] text-muted">
-                <button
-                  className="btn-ghost px-2 py-0.5 text-[10px] disabled:opacity-40"
-                  disabled={pageNo === 0}
-                  onClick={() => goPage(pageNo - 1)}
-                >
-                  上一页
-                </button>
-                <span>
-                  {pageNo * PAGE_SIZE + 1}–{Math.min(total, (pageNo + 1) * PAGE_SIZE)} / 共 {total}
-                </span>
-                <button
-                  className="btn-ghost px-2 py-0.5 text-[10px] disabled:opacity-40"
-                  disabled={(pageNo + 1) * PAGE_SIZE >= total}
-                  onClick={() => goPage(pageNo + 1)}
-                >
-                  下一页
-                </button>
-              </div>
-            )}
           </div>
-        </section>
 
-        <section className="card min-h-[420px] p-4">
+          {total > PAGE_SIZE && (
+            <div className="flex items-center justify-between gap-2 border-t border-line px-3 py-2">
+              <button className="btn-quiet btn-sm" disabled={pageNo === 0} onClick={() => goPage(pageNo - 1)}>
+                上一页
+              </button>
+              <span className="text-2xs tabular-nums text-faint">
+                {pageNo * PAGE_SIZE + 1}–{Math.min(total, (pageNo + 1) * PAGE_SIZE)} / 共 {total}
+              </span>
+              <button
+                className="btn-quiet btn-sm"
+                disabled={(pageNo + 1) * PAGE_SIZE >= total}
+                onClick={() => goPage(pageNo + 1)}
+              >
+                下一页
+              </button>
+            </div>
+          )}
+        </Panel>
+
+        {/* ---------- 详情 ---------- */}
+        <section className="panel flex h-[calc(100vh-268px)] min-h-[560px] flex-col overflow-hidden">
           {detailLoading ? (
-            <div className="py-16 text-center text-2xs text-muted">读取词条…</div>
-          ) : creating || !selected || !detail ? (
-            creating ? (
-              <EntryForm
-                title="新建词条"
-                form={form}
-                labels={labels}
-                dirty={dirty}
-                saving={saving}
-                error={formError}
-                onChange={patchForm}
-                onSave={() => void save()}
-                onCancel={() => {
-                  setCreating(false);
-                  setSelected(data?.entries[0]?.id ?? null);
-                }}
-              />
-            ) : (
-              <div className="flex h-full flex-col items-center justify-center gap-2 py-16 text-center">
-                <div className="text-xs text-muted">左侧选一个词条，或新建一条。</div>
-                <button className="btn-primary text-2xs" onClick={startCreate}>
-                  新建词条
-                </button>
+            <div className="flex flex-1 flex-col items-center justify-center gap-2 text-small text-faint">
+              <span className="dot animate-pulse bg-primary" aria-hidden="true" />
+              读取词条…
+            </div>
+          ) : creating ? (
+            <>
+              <div className="panel-head">
+                <h2 className="panel-title">新建词条</h2>
+                <span className="text-micro text-faint">保存后写入知识库</span>
               </div>
-            )
+              <div className="min-h-0 flex-1 overflow-y-auto panel-body">
+                <EntryForm
+                  title=""
+                  form={form}
+                  labels={labels}
+                  dirty={dirty}
+                  saving={saving}
+                  error={formError}
+                  onChange={patchForm}
+                  onSave={() => void save()}
+                  onCancel={() => {
+                    setCreating(false);
+                    setSelected(null);
+                  }}
+                />
+              </div>
+            </>
+          ) : !selected || !detail ? (
+            <div className="flex flex-1 flex-col justify-center p-5">
+              <EmptyState
+                title="选一个词条"
+                desc="左侧选一个词条查看与编辑；也可以直接新建一条。"
+                action={
+                  <button className="btn-primary btn-sm" onClick={startCreate}>
+                    新建词条
+                  </button>
+                }
+              />
+            </div>
           ) : (
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="rounded bg-elevated px-1.5 py-0.5 text-[10px] text-muted">
-                  {labels.kinds[detail.entry.kind] ?? detail.entry.kind}
-                </span>
-                <h2 className="min-w-0 flex-1 truncate font-ui text-lg font-semibold text-ink">{detail.entry.name}</h2>
-                <span className="text-2xs text-muted">{labels.statuses[detail.entry.status] ?? detail.entry.status}</span>
-                {detail.entry.locked && <span className="text-2xs text-warn">已锁定</span>}
-                <button className="btn-ghost px-2 py-1 text-2xs" onClick={() => void remove()}>
+            <>
+              <div className="panel-head">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="badge-muted">{labels.kinds[detail.entry.kind] ?? detail.entry.kind}</span>
+                    <span
+                      className={
+                        detail.entry.status === "canon"
+                          ? "badge-ok"
+                          : detail.entry.status === "draft"
+                            ? "badge-warn"
+                            : "badge-muted"
+                      }
+                    >
+                      {labels.statuses[detail.entry.status] ?? detail.entry.status}
+                    </span>
+                    {detail.entry.locked && <span className="badge-warn">已锁定</span>}
+                  </div>
+                  <h2 className="panel-title mt-1.5 truncate" title={detail.entry.name}>
+                    {detail.entry.name}
+                  </h2>
+                </div>
+                <button
+                  className="btn-quiet btn-sm shrink-0 text-danger hover:bg-danger/10"
+                  onClick={() => void remove()}
+                >
                   删除
                 </button>
               </div>
-              <div className="flex flex-wrap gap-x-4 gap-y-1 text-[10px] text-muted/70">
-                <span>来源：{SOURCE_LABEL[detail.entry.source] ?? detail.entry.source}</span>
-                <span>首次出现：{detail.entry.firstChapter == null ? "未记录" : `第 ${detail.entry.firstChapter} 章`}</span>
-                <span>
-                  引用：{detail.entry.mentionChapters} 章 / {detail.entry.mentionTotal} 次
-                </span>
-                <span>更新：{new Date(detail.entry.updatedAt).toLocaleString("zh-CN")}</span>
-              </div>
 
-              <EntryForm
-                title=""
-                form={form}
-                labels={labels}
-                dirty={dirty}
-                saving={saving}
-                error={formError}
-                onChange={patchForm}
-                onSave={() => void save()}
-                onCancel={() => {
-                  setForm(toForm(detail.entry));
-                  setDirty(false);
-                  setFormError(null);
-                }}
-              />
-
-              <div className="rounded-lg border border-line bg-elevated p-3">
-                <div className="mb-2 text-2xs font-medium text-ink">关系（{detail.relations.length}）</div>
-                <div className="space-y-1">
-                  {detail.relations.length === 0 && <div className="text-2xs text-muted/60">还没有关系。</div>}
-                  {detail.relations.map((r) => {
-                    const dir = r.direction === "out" ? `${labels.relations[r.kind] ?? r.kind} →` : `← ${labels.relations[r.kind] ?? r.kind}`;
-                    const other = r.direction === "out" ? r.toName : r.fromName;
-                    return (
-                      <div key={r.id} className="flex items-center gap-2 text-2xs">
-                        <span className="text-muted/70">{dir}</span>
-                        <span className="min-w-0 flex-1 truncate text-ink" title={r.note || undefined}>
-                          {other}
-                          {r.note ? <span className="text-muted/60">（{r.note}）</span> : null}
-                        </span>
-                        <button className="text-muted/50 hover:text-danger" onClick={() => void removeRelation(r.id)}>
-                          删
-                        </button>
-                      </div>
-                    );
-                  })}
+              <div className="min-h-0 flex-1 space-y-4 overflow-y-auto panel-body">
+                <div className="flex flex-wrap gap-x-4 gap-y-1 text-micro text-faint">
+                  <span>来源 {SOURCE_LABEL[detail.entry.source] ?? detail.entry.source}</span>
+                  <span>
+                    首次出现 {detail.entry.firstChapter == null ? "未记录" : `第 ${detail.entry.firstChapter} 章`}
+                  </span>
+                  <span className="tabular-nums">
+                    引用 {detail.entry.mentionChapters} 章 / {detail.entry.mentionTotal} 次
+                  </span>
+                  <span>更新 {new Date(detail.entry.updatedAt).toLocaleString("zh-CN")}</span>
                 </div>
-                <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                  <select className="input w-24 py-1 text-[10px]" value={relKind} onChange={(e) => setRelKind(e.target.value as RelKind)}>
-                    {REL_ORDER.map((k) => (
-                      <option key={k} value={k}>
-                        {labels.relations[k] ?? k}
-                      </option>
-                    ))}
-                  </select>
-                  <select className="input max-w-[180px] flex-1 py-1 text-[10px]" value={relTarget} onChange={(e) => setRelTarget(e.target.value)}>
-                    <option value="">选一个词条…</option>
-                    {entries
-                      .filter((e) => e.id !== detail.entry.id)
-                      .map((e) => (
-                        <option key={e.id} value={e.id}>
-                          {labels.kinds[e.kind] ?? e.kind}：{e.name}
-                        </option>
-                      ))}
-                  </select>
-                  <input
-                    className="input w-28 py-1 text-[10px]"
-                    placeholder="备注（可选）"
-                    value={relNote}
-                    onChange={(e) => setRelNote(e.target.value)}
-                  />
-                  <button className="btn-ghost px-2 py-1 text-[10px]" onClick={() => void addRelation()} disabled={!relTarget || relBusy}>
-                    加关系
-                  </button>
-                </div>
-              </div>
 
-              <div className="rounded-lg border border-line bg-elevated p-3">
-                <div className="mb-2 text-2xs font-medium text-ink">正文引用（{detail.mentions.length} 章）</div>
-                {detail.mentions.length === 0 ? (
-                  <div className="text-2xs text-muted/60">还没在正文里找到这个名字。点上方「扫正文引用」更新。</div>
-                ) : (
-                  <div className="flex flex-wrap gap-1">
-                    {detail.mentions.map((m) => (
-                      <span
-                        key={m.chapterIdx}
-                        className="rounded border border-line px-1.5 py-0.5 text-[10px] text-muted"
-                        title={m.firstQuote}
-                      >
-                        第 {m.chapterIdx} 章 ×{m.count}
-                      </span>
-                    ))}
+                <EntryForm
+                  title=""
+                  form={form}
+                  labels={labels}
+                  dirty={dirty}
+                  saving={saving}
+                  error={formError}
+                  onChange={patchForm}
+                  onSave={() => void save()}
+                  onCancel={() => {
+                    setForm(toForm(detail.entry));
+                    setDirty(false);
+                    setFormError(null);
+                  }}
+                />
+
+                <div className="inset p-3">
+                  <h3 className="mb-2 text-micro font-medium text-ink2">关系（{detail.relations.length}）</h3>
+                  <div className="space-y-1">
+                    {detail.relations.length === 0 && <p className="text-micro text-faint">还没有关系。</p>}
+                    {detail.relations.map((r) => {
+                      const dir =
+                        r.direction === "out"
+                          ? `${labels.relations[r.kind] ?? r.kind} →`
+                          : `← ${labels.relations[r.kind] ?? r.kind}`;
+                      const other = r.direction === "out" ? r.toName : r.fromName;
+                      return (
+                        <div key={r.id} className="flex items-center gap-2 text-micro">
+                          <span className="shrink-0 text-faint">{dir}</span>
+                          <span className="min-w-0 flex-1 truncate text-ink2" title={r.note || undefined}>
+                            {other}
+                            {r.note ? <span className="text-faint">（{r.note}）</span> : null}
+                          </span>
+                          <button
+                            className="btn-quiet btn-sm shrink-0 text-faint hover:bg-danger/10 hover:text-danger"
+                            onClick={() => void removeRelation(r.id)}
+                            aria-label={`删除与 ${other} 的关系`}
+                          >
+                            删除
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
-                )}
+                  <div className="mt-3 space-y-2">
+                    <div className="grid grid-cols-2 gap-2">
+                      <select
+                        className="input"
+                        aria-label="关系类型"
+                        value={relKind}
+                        onChange={(e) => setRelKind(e.target.value as RelKind)}
+                      >
+                        {REL_ORDER.map((k) => (
+                          <option key={k} value={k}>
+                            {labels.relations[k] ?? k}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        className="input"
+                        aria-label="关系对象"
+                        value={relTarget}
+                        onChange={(e) => setRelTarget(e.target.value)}
+                      >
+                        <option value="">选一个词条…</option>
+                        {entries
+                          .filter((e) => e.id !== detail.entry.id)
+                          .map((e) => (
+                            <option key={e.id} value={e.id}>
+                              {labels.kinds[e.kind] ?? e.kind}：{e.name}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        className="input"
+                        placeholder="备注（可选）"
+                        aria-label="关系备注"
+                        value={relNote}
+                        onChange={(e) => setRelNote(e.target.value)}
+                      />
+                      <button
+                        className="btn-secondary btn-sm shrink-0"
+                        onClick={() => void addRelation()}
+                        disabled={!relTarget || relBusy}
+                      >
+                        加关系
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="inset p-3">
+                  <h3 className="mb-2 text-micro font-medium text-ink2">正文引用（{detail.mentions.length} 章）</h3>
+                  {detail.mentions.length === 0 ? (
+                    <p className="text-micro text-faint">还没在正文里找到这个名字。点上方「扫正文引用」更新。</p>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5">
+                      {detail.mentions.map((m) => (
+                        <span key={m.chapterIdx} className="chip tabular-nums" title={m.firstQuote}>
+                          第 {m.chapterIdx} 章 ×{m.count}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
-            </div>
+            </>
           )}
         </section>
       </div>
-    </div>
+    </>
   );
 }
 
@@ -1007,12 +1116,12 @@ function EntryForm(props: {
 }) {
   const { title, form, labels, dirty, saving, error, onChange, onSave, onCancel } = props;
   return (
-    <div className="space-y-3">
-      {title && <div className="text-xs font-medium text-ink">{title}</div>}
-      <div className="grid gap-2 sm:grid-cols-2">
-        <label className="text-2xs text-muted">
-          类型
-          <select className="input mt-1 w-full py-1.5 text-xs" value={form.kind} onChange={(e) => onChange("kind", e.target.value as KbKind)}>
+    <div className="space-y-4">
+      {title && <h3 className="panel-title">{title}</h3>}
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="block">
+          <span className="label">类型</span>
+          <select className="input" value={form.kind} onChange={(e) => onChange("kind", e.target.value as KbKind)}>
             {KIND_ORDER.map((k) => (
               <option key={k} value={k}>
                 {labels.kinds[k] ?? k}
@@ -1020,26 +1129,30 @@ function EntryForm(props: {
             ))}
           </select>
         </label>
-        <label className="text-2xs text-muted">
-          名称
-          <input className="input mt-1 w-full py-1.5 text-xs" value={form.name} onChange={(e) => onChange("name", e.target.value)} />
+        <label className="block">
+          <span className="label">名称</span>
+          <input className="input" value={form.name} onChange={(e) => onChange("name", e.target.value)} />
         </label>
-        <label className="text-2xs text-muted">
-          别名（逗号分隔）
+        <label className="block">
+          <span className="label">别名（逗号分隔）</span>
           <input
-            className="input mt-1 w-full py-1.5 text-xs"
+            className="input"
             value={form.aliases}
             onChange={(e) => onChange("aliases", e.target.value)}
             placeholder="小名、外号、旧称"
           />
         </label>
-        <label className="text-2xs text-muted">
-          标签（逗号分隔）
-          <input className="input mt-1 w-full py-1.5 text-xs" value={form.tags} onChange={(e) => onChange("tags", e.target.value)} />
+        <label className="block">
+          <span className="label">标签（逗号分隔）</span>
+          <input className="input" value={form.tags} onChange={(e) => onChange("tags", e.target.value)} />
         </label>
-        <label className="text-2xs text-muted">
-          状态
-          <select className="input mt-1 w-full py-1.5 text-xs" value={form.status} onChange={(e) => onChange("status", e.target.value as KbStatus)}>
+        <label className="block">
+          <span className="label">状态</span>
+          <select
+            className="input"
+            value={form.status}
+            onChange={(e) => onChange("status", e.target.value as KbStatus)}
+          >
             {STATUS_ORDER.map((s) => (
               <option key={s} value={s}>
                 {labels.statuses[s] ?? s}
@@ -1047,10 +1160,10 @@ function EntryForm(props: {
             ))}
           </select>
         </label>
-        <label className="text-2xs text-muted">
-          重要度
+        <label className="block">
+          <span className="label">重要度</span>
           <select
-            className="input mt-1 w-full py-1.5 text-xs"
+            className="input"
             value={form.importance}
             onChange={(e) => onChange("importance", Number(e.target.value))}
           >
@@ -1061,42 +1174,44 @@ function EntryForm(props: {
             ))}
           </select>
         </label>
-        <label className="text-2xs text-muted">
-          首次出现章节
+        <label className="block">
+          <span className="label">首次出现章节</span>
           <input
-            className="input mt-1 w-full py-1.5 text-xs"
+            className="input"
             value={form.firstChapter}
             onChange={(e) => onChange("firstChapter", e.target.value)}
             placeholder="如 3"
           />
         </label>
-        <label className="flex items-end gap-2 pb-1 text-2xs text-muted">
+        <label className="flex items-center gap-2 self-end pb-2 text-micro text-muted">
           <input type="checkbox" checked={form.locked} onChange={(e) => onChange("locked", e.target.checked)} />
-          锁定（抽取/同步不覆盖）
+          锁定（抽取 / 同步不覆盖）
         </label>
       </div>
-      <label className="block text-2xs text-muted">
-        一句话说明（写作时优先带进上下文）
-        <input className="input mt-1 w-full py-1.5 text-xs" value={form.summary} onChange={(e) => onChange("summary", e.target.value)} />
+      <label className="block">
+        <span className="label">一句话说明（写作时优先带进上下文）</span>
+        <input className="input" value={form.summary} onChange={(e) => onChange("summary", e.target.value)} />
       </label>
-      <label className="block text-2xs text-muted">
-        详细设定
+      <label className="block">
+        <span className="label">详细设定</span>
         <textarea
-          className="input mt-1 min-h-[180px] w-full py-2 font-prose text-xs leading-relaxed"
+          className="input min-h-[180px] font-prose text-body leading-[1.9]"
           value={form.detail}
           onChange={(e) => onChange("detail", e.target.value)}
           placeholder="身份、能力、限制、代价、归属、位置、已知规则…"
         />
       </label>
-      {error && <div className="rounded border border-danger/40 bg-danger/10 px-2 py-1 text-2xs text-danger">{error}</div>}
-      <div className="flex items-center gap-2">
-        <button className="btn-primary text-2xs" onClick={onSave} disabled={saving}>
+      {error && (
+        <div className="rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-small text-danger">{error}</div>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        <button className="btn-primary btn-sm" onClick={onSave} disabled={saving}>
           {saving ? "保存中…" : "保存"}
         </button>
-        <button className="btn-ghost text-2xs" onClick={onCancel} disabled={saving}>
+        <button className="btn-secondary btn-sm" onClick={onCancel} disabled={saving}>
           {dirty ? "放弃修改" : "取消"}
         </button>
-        {dirty && <span className="text-[10px] text-warn">有未保存的修改</span>}
+        {dirty && <span className="text-2xs text-warn">有未保存的修改</span>}
       </div>
     </div>
   );

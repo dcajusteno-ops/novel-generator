@@ -62,23 +62,19 @@ export function ChapterPreview({ projectId, chapterIdx, maxChars = 1200 }: Props
   }, [projectId, chapterIdx]);
 
   if (error) {
-    return (
-      <div className="rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-2xs text-danger">
-        正文加载失败：{error}
-      </div>
-    );
+    return <div className="rounded-lg bg-danger/10 px-3 py-2.5 text-micro text-danger">正文加载失败：{error}</div>;
   }
 
   if (!data) {
-    return <div className="rounded-lg border border-line bg-elevated px-3 py-2 text-2xs text-muted">正文加载中…</div>;
+    return <div className="rounded-lg bg-surface2 px-3 py-2.5 text-micro text-muted">正文加载中…</div>;
   }
 
   const ch = data.chapter;
   if (!ch?.content) {
     return (
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-elevated px-3 py-2">
-        <span className="text-2xs text-muted">这一章还没有正文</span>
-        <Link href={`/projects/${projectId}/chapters/${chapterIdx}`} className="text-2xs text-primary hover:underline">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface2 px-3 py-2.5">
+        <span className="text-micro text-muted">这一章还没有正文</span>
+        <Link href={`/projects/${projectId}/chapters/${chapterIdx}`} className="btn-quiet btn-sm">
           去写这一章 →
         </Link>
       </div>
@@ -89,36 +85,33 @@ export function ChapterPreview({ projectId, chapterIdx, maxChars = 1200 }: Props
   const text = expanded || !long ? ch.content : `${ch.content.slice(0, maxChars)}…`;
 
   return (
-    <div className="rounded-lg border border-line bg-[#1d1622] p-3">
-      <div className="mb-2 flex flex-wrap items-center gap-2">
-        <span className="text-2xs text-ink">第 {ch.chapterIdx} 章</span>
-        {ch.title && <span className="min-w-0 flex-1 truncate text-2xs text-muted">{ch.title}</span>}
-        <span className="text-2xs text-ok">{ch.wordCount} 字</span>
-        <span className="chip text-[10px]">{STATUS_LABEL[ch.status] ?? ch.status}</span>
-        <span className="text-[10px] text-muted/50">v{ch.version}</span>
+    <div className="rounded-lg bg-surface2 p-3.5">
+      <div className="mb-2.5 flex flex-wrap items-center gap-2">
+        <span className="text-micro font-medium text-ink">第 {ch.chapterIdx} 章</span>
+        {ch.title && <span className="min-w-0 flex-1 truncate text-micro text-muted">{ch.title}</span>}
+        <span className="text-micro text-ok">
+          <span className="tabular-nums">{ch.wordCount.toLocaleString("zh-CN")}</span> 字
+        </span>
+        <span className="chip">{STATUS_LABEL[ch.status] ?? ch.status}</span>
+        <span className="text-2xs tabular-nums text-faint">v{ch.version}</span>
         {long && (
-          <button className="text-2xs text-primary hover:underline" onClick={() => setExpanded((v) => !v)}>
+          <button className="btn-quiet btn-sm" onClick={() => setExpanded((v) => !v)}>
             {expanded ? "收起" : "展开全文"}
           </button>
         )}
-        <Link
-          href={`/projects/${projectId}/chapters/${chapterIdx}`}
-          className="text-2xs text-primary hover:underline"
-        >
+        <Link href={`/projects/${projectId}/chapters/${chapterIdx}`} className="btn-quiet btn-sm">
           打开编辑器 →
         </Link>
       </div>
 
       {data.outline?.goal && (
-        <div className="mb-2 rounded border border-line/60 bg-elevated px-2 py-1 text-[10px] leading-relaxed text-muted">
+        <div className="mb-2.5 rounded-lg bg-elevated px-2.5 py-1.5 text-micro leading-relaxed text-muted">
           本章目标：{data.outline.goal}
         </div>
       )}
 
       <pre
-        className={`whitespace-pre-wrap font-prose text-[14px] leading-[1.9] text-ink/90 ${
-          expanded ? "max-h-[520px] overflow-auto" : "max-h-72 overflow-auto"
-        }`}
+        className={`prose-body whitespace-pre-wrap ${expanded ? "max-h-[520px] overflow-auto" : "max-h-72 overflow-auto"}`}
       >
         {text}
       </pre>

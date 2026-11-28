@@ -5,6 +5,8 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { EmptyState, PageHeader, Panel, Stat } from "@/components/ui/primitives";
+
 type Severity = "error" | "warn" | "info";
 type RunMode = "audit" | "fix" | "repair";
 
@@ -70,10 +72,10 @@ interface TaskView {
   error?: { message?: string };
 }
 
-const SEVERITY: Record<Severity, { label: string; cls: string; dot: string; btn: string }> = {
-  error: { label: "错误", cls: "border-danger/40 bg-danger/10 text-danger", dot: "bg-danger", btn: "border-danger/50" },
-  warn: { label: "警告", cls: "border-warn/40 bg-warn/10 text-warn", dot: "bg-warn", btn: "border-warn/50" },
-  info: { label: "提示", cls: "border-line bg-elevated text-muted", dot: "bg-muted/60", btn: "border-line" },
+const SEVERITY: Record<Severity, { label: string; badge: string; btn: string }> = {
+  error: { label: "错误", badge: "badge-danger", btn: "btn-danger" },
+  warn: { label: "警告", badge: "badge-warn", btn: "btn-secondary" },
+  info: { label: "提示", badge: "badge-muted", btn: "btn-secondary" },
 };
 
 const QUEUE_STATUS: Record<string, { label: string; cls: string; dot: string }> = {
@@ -397,40 +399,83 @@ export default function AuditPage() {
   const queueSkipped = fixQueue.filter((q) => q.status === "skipped").length;
   const queueNeeds = fixQueue.filter((q) => q.status === "needsRewrite").length;
 
-  return (
-    <main className="mx-auto max-w-5xl px-6 py-8">
-      <div className="mb-5">
-        <Link href={`/projects/${id}`} className="text-2xs text-muted hover:text-ink">
-          ← 工作台
-        </Link>
-        <h1 className="mt-2 font-ui text-xl font-semibold">全文检测</h1>
-        <p className="mt-1 text-xs text-muted">
-          检查人物、时间线、能力、物品、设定和伏笔的跨章矛盾。只统计能在正文里找到原句的问题，摘要只用于定位；
-          跨段线索也会回正文核对后再计入。
-        </p>
-      </div>
+  const visibleIssues = report
+    ? report.issues
+        .map((issue, i) => ({ issue, i }))
+        .filter(({ issue }) => !ignored.includes(fpOf(issue)) && !adjudicated.includes(issue.id ?? ""))
+    : [];
+  const visibleFixable = visibleIssues.filter(({ issue }) => isFixable(issue)).length;
+  const involvedChapters = new Set(visibleIssues.flatMap(({ issue }) => issue.chapters)).size;
+  const resolvedCount = report?.counts?.resolved ?? report?.diff?.resolvedCount ?? 0;
 
-      <div className="mb-4 rounded-lg border border-primary/30 bg-primary/6 px-4 py-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="min-w-0 flex-1">
-            <div className="text-xs text-ink">连续性审校</div>
-            <div className="mt-0.5 text-2xs leading-relaxed text-muted">
-              {report
-                ? `上次检测：${fmtTime(report.createdAt)} · 第 ${report.range.from}–${report.range.to} 章 · ${report.stats.chapters} 章 / ${report.stats.words.toLocaleString("zh-CN")} 字`
-                : "还没有检测记录。建议每写完一卷或一批章节后跑一次。"}
-            </div>
-            {running && progress && <div className="mt-1 text-2xs text-primary">{progress}</div>}
-            {error && <div className="mt-1 text-2xs text-danger">{error}</div>}
-            {notice && !error && <div className="mt-1 text-2xs text-ok">{notice}</div>}
-          </div>
-          {running ? (
-            <button className="btn-ghost text-2xs" onClick={stop}>
+  return (
+    <>
+      <PageHeader
+        kicker="质检"
+        title="全文检测"
+        desc="检查人物、时间线、能力、物品、设定和伏笔的跨章矛盾。只统计能在正文里找到原句的问题，摘要只用于定位；跨段线索也会回正文核对后再计入。"
+        actions={
+          running ? (
+            <button className="btn-danger" onClick={stop}>
               {mode === "repair" ? "停止自动修复" : mode === "fix" ? "停止修复" : "停止检测"}
             </button>
           ) : (
-            <div className="flex items-center gap-2">
+            <>
+              <button className="btn-primary" onClick={start} disabled={loading}>
+                {report ? "重新检测" : "开始检测"}
+              </button>
+              {fixableCount > 0 && (
+                <button
+                  className="btn-secondary"
+                  onClick={async () => {
+                    const go = await dialogConfirm({
+                      title: "逐条定点修复",
+                      message: `将逐条修复 ${fixableCount} 条问题。每条约 2 次模型调用，数值/物品类通常 1–2 分钟一条，可随时停止。`,
+                      confirmText: "开始修复",
+                    });
+                    if (!go) return;
+                    void startFix();
+                  }}
+                  disabled={loading}
+                >
+                  一键修复全部（{fixableCount}）
+                </button>
+              )}
+            </>
+          )
+        }
+      />
+
+      <section className="mt-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Stat
+          label="问题总数"
+          value={visibleIssues.length}
+          unit="条"
+          hint={report ? `报告共 ${report.issues.length} 条` : "尚未检测"}
+        />
+        <Stat label="已修复" value={resolvedCount} unit="条" hint="较上一份报告不再出现" />
+        <Stat label="待修" value={visibleFixable} unit="条" hint={report ? "可逐条定点修复" : "尚未检测"} />
+        <Stat
+          label="涉及章数"
+          value={involvedChapters}
+          unit="章"
+          hint={report ? `检测范围 第 ${report.range.from}–${report.range.to} 章` : "尚未检测"}
+        />
+      </section>
+
+      <Panel
+        className="mt-6"
+        title="连续性审校"
+        desc={
+          report
+            ? `上次检测：${fmtTime(report.createdAt)} · 第 ${report.range.from}–${report.range.to} 章 · ${report.stats.chapters} 章 / ${report.stats.words.toLocaleString("zh-CN")} 字 · 章纲 ${report.stats.outlines}/${report.stats.chapters} · 摘要 ${report.stats.summaries}/${report.stats.chapters}`
+            : "还没有检测记录。建议每写完一卷或一批章节后跑一次。"
+        }
+        actions={
+          running ? undefined : (
+            <>
               <button
-                className="btn-primary text-2xs"
+                className="btn-secondary"
                 onClick={async () => {
                   const go = await dialogConfirm({
                     title: "全书自动修复",
@@ -447,362 +492,410 @@ export default function AuditPage() {
               >
                 自动修复全书
               </button>
-              <select
-                className="input text-2xs"
-                value={auditMode}
-                onChange={(e) => setAuditMode(e.target.value === "facts" ? "facts" : "full")}
-                disabled={loading}
-                title="完整检测让模型逐段读正文，能发现叙事性矛盾但调用多；快速规则检测不调用模型，只核对数值/物品/任务/别名等确定性事实，秒级返回"
-              >
-                <option value="full">完整检测</option>
-                <option value="facts">快速（规则检测）</option>
-              </select>
-              <button className="btn-ghost text-2xs" onClick={start} disabled={loading}>
-                {report ? "重新检测" : "开始检测"}
-              </button>
               <button
-                className="btn-ghost text-2xs"
+                className="btn-secondary"
                 onClick={() => void resyncLocal()}
                 disabled={loading || localBusy}
                 title="按章纲回放伏笔状态，并只重算缺章/未完成/章纲/卷结构/到期伏笔这些本地问题，不调用模型"
               >
                 {localBusy ? "重算中…" : "重算本地检查"}
               </button>
-              {fixableCount > 0 && (
-                <button
-                  className="btn-ghost text-2xs"
-                  onClick={async () => {
-                    const go = await dialogConfirm({
-                      title: "逐条定点修复",
-                      message: `将逐条修复 ${fixableCount} 条问题。每条约 2 次模型调用，数值/物品类通常 1–2 分钟一条，可随时停止。`,
-                      confirmText: "开始修复",
-                    });
-                    if (!go) return;
-                    void startFix();
-                  }}
-                  disabled={loading}
-                >
-                  一键修复全部（{fixableCount}）
-                </button>
-              )}
-            </div>
-          )}
+            </>
+          )
+        }
+        bodyClass="p-0"
+      >
+        {((running && progress) || error || notice) && (
+          <div className="space-y-1.5 border-b border-line px-5 py-3 text-small">
+            {running && progress && <div className="text-primary">{progress}</div>}
+            {error && <div className="text-danger">{error}</div>}
+            {!error && notice && <div className="text-ok">{notice}</div>}
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-2 px-5 py-3">
+          <span className="shrink-0 text-micro text-faint">检测模式</span>
+          <button
+            type="button"
+            className={`chip cursor-pointer transition-colors ${
+              auditMode === "full"
+                ? "border-primary/40 bg-primary/10 text-primary"
+                : "border-line bg-elevated text-muted hover:text-ink"
+            }`}
+            onClick={() => setAuditMode("full")}
+            disabled={loading || running}
+            aria-pressed={auditMode === "full"}
+            title="完整检测让模型逐段读正文，能发现叙事性矛盾但调用多"
+          >
+            完整检测
+          </button>
+          <button
+            type="button"
+            className={`chip cursor-pointer transition-colors ${
+              auditMode === "facts"
+                ? "border-primary/40 bg-primary/10 text-primary"
+                : "border-line bg-elevated text-muted hover:text-ink"
+            }`}
+            onClick={() => setAuditMode("facts")}
+            disabled={loading || running}
+            aria-pressed={auditMode === "facts"}
+            title="快速规则检测不调用模型，只核对数值/物品/任务/别名等确定性事实，秒级返回"
+          >
+            快速（规则检测）
+          </button>
+          <span className="ml-auto text-micro text-faint">
+            {report ? `检测范围：第 ${report.range.from}–${report.range.to} 章` : "尚未检测"}
+            {ignored.length > 0 ? ` · 已人工处理 ${ignored.length} 条` : ""}
+          </span>
         </div>
-      </div>
+      </Panel>
+
+      {!report && !loading && (
+        <div className="mt-6">
+          <EmptyState
+            title="还没有检测报告"
+            desc="点「开始检测」把整本书拉一遍：只统计能在正文里找到原句的问题，摘要只用于定位。"
+            action={
+              <button className="btn-primary btn-sm" onClick={start}>
+                开始检测
+              </button>
+            }
+          />
+        </div>
+      )}
 
       {fixQueue.length > 0 && (
-        <div className="mb-4 rounded-lg border border-line bg-elevated px-4 py-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="text-xs text-ink">修复列表</div>
-            <span className="text-2xs text-muted">
-              已解决 {queueDone} / 共 {fixQueue.length}
-              {queueFailed > 0 ? ` · 仍存在 ${queueFailed}` : ""}
-              {queueSkipped > 0 ? ` · 跳过 ${queueSkipped}` : ""}
-              {queueNeeds > 0 ? ` · 待重写 ${queueNeeds}` : ""}
-            </span>
-            <div className="ml-auto flex items-center gap-2">
-              {running && mode === "fix" && <span className="text-2xs text-primary">逐条修复中…</span>}
-              {!running && (
-                <button className="text-2xs text-muted hover:text-ink" onClick={() => setFixQueue([])}>
-                  收起
-                </button>
-              )}
-            </div>
-          </div>
-          <ul className="mt-2 max-h-52 space-y-1.5 overflow-auto pr-1">
+        <Panel
+          className="mt-5"
+          title="修复列表"
+          desc={
+            `已解决 ${queueDone} / 共 ${fixQueue.length}` +
+            (queueFailed > 0 ? ` · 仍存在 ${queueFailed}` : "") +
+            (queueSkipped > 0 ? ` · 跳过 ${queueSkipped}` : "") +
+            (queueNeeds > 0 ? ` · 待重写 ${queueNeeds}` : "")
+          }
+          actions={
+            running && mode === "fix" ? (
+              <span className="chip border-accent/40 text-accent">
+                <span className="dot animate-pulse bg-accent" />
+                逐条修复中…
+              </span>
+            ) : (
+              <button className="btn-quiet btn-sm" onClick={() => setFixQueue([])}>
+                收起
+              </button>
+            )
+          }
+          bodyClass="p-0"
+        >
+          <ul className="max-h-64 divide-y divide-line overflow-auto">
             {fixQueue.map((q) => {
               const stopped = q.status === "running" && !running;
               const meta = stopped
                 ? { label: "已停止", cls: "text-warn", dot: "bg-warn" }
                 : (QUEUE_STATUS[q.status] ?? QUEUE_STATUS.pending);
               return (
-                <li key={`${q.index}-${q.label}`} className="flex items-center gap-2 text-2xs">
-                  <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${meta.dot}`} />
-                  <span className="min-w-0 flex-1 truncate text-ink/80" title={q.label}>
+                <li key={`${q.index}-${q.label}`} className="flex items-center gap-2.5 px-5 py-2.5 text-small">
+                  <span className={`dot ${meta.dot}`} />
+                  <span className="min-w-0 flex-1 truncate text-ink2" title={q.label}>
                     {q.label}
                   </span>
                   {q.note && (
-                    <span className="max-w-[220px] shrink-0 truncate text-[10px] text-muted/60" title={q.note}>
+                    <span className="max-w-[220px] shrink-0 truncate text-micro text-faint" title={q.note}>
                       {q.note}
                     </span>
                   )}
-                  <span className={`w-12 shrink-0 text-right ${meta.cls}`}>{meta.label}</span>
+                  <span className={`w-14 shrink-0 text-right text-micro ${meta.cls}`}>{meta.label}</span>
                 </li>
               );
             })}
           </ul>
-        </div>
+        </Panel>
+      )}
+
+      {!report && loading && (
+        <Panel className="mt-5" bodyClass="panel-body">
+          <p className="text-small text-muted">读取上次报告…</p>
+          <div className="mt-3 space-y-2">
+            <div className="h-3 w-40 animate-pulse rounded bg-elevated" />
+            <div className="h-3 w-64 animate-pulse rounded bg-elevated" />
+            <div className="h-3 w-52 animate-pulse rounded bg-elevated" />
+          </div>
+        </Panel>
       )}
 
       {report && (
         <>
-          <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
-            <Stat label="检测章节" value={`${report.stats.chapters} 章`} />
-            <Stat label="检测字数" value={`${(report.stats.words / 10000).toFixed(1)} 万`} />
-            <Stat label="章纲覆盖" value={`${report.stats.outlines}/${report.stats.chapters}`} />
-            <Stat label="摘要覆盖" value={`${report.stats.summaries}/${report.stats.chapters}`} />
+          <div className="mt-4 space-y-2">
+            {report.mode === "facts" && (
+              <div className="rounded-lg border border-warn/30 bg-warn/[0.07] px-4 py-2.5 text-small leading-relaxed text-warn">
+                这份报告来自「快速（规则检测）」：不调用模型，只核对数值算术、物品复得、任务重复、别名冲突等确定性事实，秒级返回。叙事性矛盾（人物动机、信息越界、时间线说法）仍需「完整检测」。
+              </div>
+            )}
+
+            {(report.stats.failedChunks ?? 0) > 0 && (
+              <div className="rounded-lg border border-warn/30 bg-warn/[0.07] px-4 py-2.5 text-small leading-relaxed text-warn">
+                有 {report.stats.failedChunks} 个分段检测失败（超时/接口错误）
+                {report.stats.failedRanges?.length ? `：第 ${report.stats.failedRanges.join("、")} 章` : ""}
+                ，这几段里的问题本次没检出；建议等模型稳定后对这几段单独再跑一次。
+              </div>
+            )}
+
+            {(report.stats.unverified ?? 0) > 0 && (
+              <div className="rounded-lg border border-line bg-elevated px-4 py-2.5 text-small leading-relaxed text-muted">
+                已过滤 {report.stats.unverified} 条
+                {report.stats.rawLlm ? `（模型共报出 ${report.stats.rawLlm} 条）` : ""}
+                无法在正文中定位的问题：摘要转述、回忆当成本次发生、或模型臆测，都不计入下面的列表。
+              </div>
+            )}
+
+            {report.issues.some((i) => i.source === "llm" && (i.evidence?.length ?? 0) === 0) && (
+              <div className="rounded-lg border border-warn/30 bg-warn/[0.07] px-4 py-2.5 text-small leading-relaxed text-warn">
+                这份报告来自旧版检测：模型问题没有原文依据，不能自动修复。请先点「重新检测」生成可核对的新报告。
+              </div>
+            )}
           </div>
 
-          {report.mode === "facts" && (
-            <div className="mb-3 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-2xs text-warn">
-              这份报告来自「快速（规则检测）」：不调用模型，只核对数值算术、物品复得、任务重复、别名冲突等确定性事实，秒级返回。叙事性矛盾（人物动机、信息越界、时间线说法）仍需「完整检测」。
-            </div>
-          )}
-
-          {(report.stats.failedChunks ?? 0) > 0 && (
-            <div className="mb-3 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-2xs text-warn">
-              有 {report.stats.failedChunks} 个分段检测失败（超时/接口错误）
-              {report.stats.failedRanges?.length ? `：第 ${report.stats.failedRanges.join("、")} 章` : ""}
-              ，这几段里的问题本次没检出；建议等模型稳定后对这几段单独再跑一次。
-            </div>
-          )}
-
-          {(report.stats.unverified ?? 0) > 0 && (
-            <div className="mb-3 rounded-lg border border-line bg-elevated px-3 py-2 text-2xs text-muted">
-              已过滤 {report.stats.unverified} 条
-              {report.stats.rawLlm ? `（模型共报出 ${report.stats.rawLlm} 条）` : ""}
-              无法在正文中定位的问题：摘要转述、回忆当成本次发生、或模型臆测，都不计入下面的列表。
-            </div>
-          )}
-
-          {report.issues.some((i) => i.source === "llm" && (i.evidence?.length ?? 0) === 0) && (
-            <div className="mb-3 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-2xs text-warn">
-              这份报告来自旧版检测：模型问题没有原文依据，不能自动修复。请先点「重新检测」生成可核对的新报告。
-            </div>
-          )}
-
-          <div className="mb-3 flex flex-wrap items-center gap-2">
-            <span className={`chip border ${SEVERITY.error.cls}`}>错误 {report.summary.errors}</span>
-            <span className={`chip border ${SEVERITY.warn.cls}`}>警告 {report.summary.warnings}</span>
-            <span className={`chip border ${SEVERITY.info.cls}`}>提示 {report.summary.infos}</span>
+          <div className="mt-4 flex flex-wrap items-center gap-2">
+            <span className="badge-danger">错误 {report.summary.errors}</span>
+            <span className="badge-warn">警告 {report.summary.warnings}</span>
+            <span className="badge-muted">提示 {report.summary.infos}</span>
             {report.counts && (
-              <span className="text-2xs text-muted/70">
+              <span className="text-micro text-faint">
                 本轮 {report.counts.total} 条：沿续 {report.counts.carried} · 新检出 {report.counts.newFound}
                 {report.counts.resolved > 0 ? ` · 上轮已消失 ${report.counts.resolved}` : ""}
               </span>
             )}
             {report.diff && (report.diff.resolvedCount > 0 || report.diff.addedCount > 0) && (
               <>
-                <span className="text-2xs text-ok">不再出现 {report.diff.resolvedCount}</span>
-                <span className="text-2xs text-danger">新发现 {report.diff.addedCount}</span>
-                <span className="text-2xs text-muted/70">仍在 {report.diff.retained}</span>
+                <span className="text-micro text-ok">不再出现 {report.diff.resolvedCount}</span>
+                <span className="text-micro text-danger">新发现 {report.diff.addedCount}</span>
+                <span className="text-micro text-faint">仍在 {report.diff.retained}</span>
               </>
             )}
             {fixableCount > 0 && (
-              <span className="text-2xs text-primary/80">
+              <span className="text-micro text-primary/80">
                 全部 {fixableCount} 条可逐条定点修复：模型只给最小替换片段，跨章结构问题会转「整章重写」
               </span>
             )}
-            <span className="ml-auto text-2xs text-muted/50">
+            <span className="ml-auto text-micro text-faint">
               检测范围：第 {report.range.from}–{report.range.to} 章
               {ignored.length > 0 ? ` · 已人工处理 ${ignored.length} 条` : ""}
             </span>
           </div>
 
-          {report.issues.length === 0 ? (
-            <div className="card px-6 py-14 text-center">
-              <p className="text-sm text-ok">
-                {(report.stats.failedChunks ?? 0) > 0 ? "这一段没检出问题（但有分段检测失败，不能当作全书没问题）" : "没有发现明显问题"}
-              </p>
-              <p className="mt-1 text-2xs text-muted/60">结构完整，跨章检查也没有报出矛盾。</p>
-            </div>
-          ) : (
-            <div className="space-y-2">
-              {report.issues
-                .map((issue, i) => ({ issue, i }))
-                .filter(({ issue }) => !ignored.includes(fpOf(issue)) && !adjudicated.includes(issue.id ?? ""))
-                .map(({ issue, i }) => {
-                const meta = SEVERITY[issue.severity];
-                const fixable = isFixable(issue);
-                return (
-                  <div key={i} className={`rounded-lg border px-4 py-3 ${meta.cls}`}>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className={`h-1.5 w-1.5 rounded-full ${meta.dot}`} />
-                      <span className="text-2xs font-medium">{meta.label}</span>
-                      <span className="chip border border-current/20 text-2xs">{issue.type}</span>
-                      <span className="text-2xs opacity-70">
-                        {issue.source === "local" ? "结构检查" : "模型审校"}
-                      </span>
-                      <span className="ml-auto flex flex-wrap items-center gap-2 text-2xs">
-                        <span className="flex flex-wrap gap-1.5">
-                          {Array.from(new Set(issue.chapters))
-                            .slice(0, 6)
-                            .map((n) => (
-                              <Link
-                                key={`ch-${n}`}
-                                href={`/projects/${id}/chapters/${n}`}
-                                className="underline hover:no-underline"
+          <Panel
+            className="mt-4"
+            title="问题列表"
+            desc={
+              report.issues.length
+                ? `检测范围 第 ${report.range.from}–${report.range.to} 章 · 列表 ${visibleIssues.length} 条`
+                : undefined
+            }
+            bodyClass="p-0"
+          >
+            {report.issues.length === 0 ? (
+              <div className="p-5">
+                <EmptyState
+                  title={(report.stats.failedChunks ?? 0) > 0 ? "这一段没检出问题" : "没有发现明显问题"}
+                  desc={
+                    (report.stats.failedChunks ?? 0) > 0
+                      ? "有分段检测失败，不能当作全书没问题；建议对失败分段单独再跑一次。"
+                      : "结构完整，跨章检查也没有报出矛盾。"
+                  }
+                />
+              </div>
+            ) : visibleIssues.length === 0 ? (
+              <div className="p-5">
+                <EmptyState
+                  title="这一轮的问题都已处理"
+                  desc="标记为已人工处理、或以某章为准锁定的条目，不再出现在列表里。"
+                />
+              </div>
+            ) : (
+              <ul className="divide-y divide-line">
+                {visibleIssues.map(({ issue, i }) => {
+                  const meta = SEVERITY[issue.severity];
+                  const fixable = isFixable(issue);
+                  return (
+                    <li key={i} className="px-5 py-3.5">
+                      <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
+                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                          <span className={meta.badge}>{meta.label}</span>
+                          <span className="badge-primary">{issue.type}</span>
+                          <span className="text-micro text-faint">
+                            {issue.source === "local" ? "结构检查" : "模型审校"}
+                          </span>
+                          <span className="flex flex-wrap items-center gap-1">
+                            {Array.from(new Set(issue.chapters))
+                              .slice(0, 6)
+                              .map((n) => (
+                                <Link
+                                  key={`ch-${n}`}
+                                  href={`/projects/${id}/chapters/${n}`}
+                                  className="chip cursor-pointer text-primary hover:border-primary/40"
+                                >
+                                  第{n}章
+                                </Link>
+                              ))}
+                          </span>
+                        </div>
+                        <div className="ml-auto flex shrink-0 flex-wrap items-center gap-2">
+                          <span className={fixable ? "badge-warn" : "badge-muted"}>
+                            {fixable ? "待修复" : "结构问题"}
+                          </span>
+                          {fixable &&
+                            (needsRewrite(issue) ? (
+                              <button
+                                className={`btn-sm ${meta.btn}`}
+                                onClick={async () => {
+                                  const go = await dialogConfirm({
+                                    title: "整章重写",
+                                    message:
+                                      "跨章结构问题用最小补丁修不干净，将整章重写较晚的一章并复检。可能膨胀字数、耗时 5–10 分钟。",
+                                    confirmText: "整章重写",
+                                    danger: true,
+                                  });
+                                  if (!go) return;
+                                  void startFix([i], true);
+                                }}
+                                disabled={running}
+                                title="整章重写：跨章结构问题的最小补丁容易改坏，改用整章重写"
                               >
-                                第{n}章
-                              </Link>
+                                整章重写
+                              </button>
+                            ) : (
+                              <button
+                                className="btn-secondary btn-sm"
+                                onClick={() => void startFix([i])}
+                                disabled={running}
+                                title="只修这一条：模型给最小替换片段，程序校验后原地改写，再单独验证"
+                              >
+                                定点修复
+                              </button>
                             ))}
-                        </span>
-                        {fixable ? (
-                          needsRewrite(issue) ? (
+                          {fpOf(issue) && (
                             <button
-                              className={`rounded border bg-transparent px-1.5 py-0.5 text-2xs hover:bg-current/10 ${meta.btn}`}
+                              className="btn-quiet btn-sm"
                               onClick={async () => {
-                                const go = await dialogConfirm({
-                                  title: "整章重写",
-                                  message:
-                                    "跨章结构问题用最小补丁修不干净，将整章重写较晚的一章并复检。可能膨胀字数、耗时 5–10 分钟。",
-                                  confirmText: "整章重写",
-                                  danger: true,
-                                });
-                                if (!go) return;
-                                void startFix([i], true);
-                              }}
-                              disabled={running}
-                              title="整章重写：跨章结构问题的最小补丁容易改坏，改用整章重写"
-                            >
-                              整章重写
-                            </button>
-                          ) : (
-                            <button
-                              className={`rounded border bg-transparent px-1.5 py-0.5 text-2xs hover:bg-current/10 ${meta.btn}`}
-                              onClick={() => void startFix([i])}
-                              disabled={running}
-                              title="只修这一条：模型给最小替换片段，程序校验后原地改写，再单独验证"
-                            >
-                              定点修复
-                            </button>
-                          )
-                        ) : (
-                          <span className="text-[10px] opacity-60">结构问题</span>
-                        )}
-                        {fpOf(issue) && (
-                          <button
-                            className="rounded border border-line bg-transparent px-1.5 py-0.5 text-2xs text-muted hover:text-ink"
-                            onClick={async () => {
-                              const fp = fpOf(issue);
-                              if (!(await dialogConfirm("标记为已人工处理？之后检测和修复队列都不再显示这一条。"))) return;
-                              await fetch(`/api/projects/${id}/audit/ignore`, {
-                                method: "POST",
-                                headers: { "content-type": "application/json" },
-                                body: JSON.stringify({ fingerprint: fp }),
-                              });
-                              setIgnored((v) => (v.includes(fp) ? v : [...v, fp]));
-                            }}
-                            disabled={running}
-                            title="已人工确认不是问题：从列表中隐藏，不再反复修复"
-                          >
-                            已人工处理
-                          </button>
-                        )}
-                        {(() => {
-                          const info = adjudicateInfo(issue);
-                          if (!info) return null;
-                          return (
-                            <button
-                              className="rounded border border-primary/40 bg-transparent px-1.5 py-0.5 text-2xs text-primary hover:bg-primary/10"
-                              onClick={async () => {
-                                let kind: string;
-                                let keyName: string;
-                                let value: unknown;
-                                if (info.kind === "item") {
-                                  const raw = await dialogPrompt({
-                                    title: "锁定物品状态",
-                                    message: `以第 ${info.chapter} 章为准，「${info.key}」的状态是？（held 持有 / lost 已失去 / used 已用掉 / destroyed 已毁）`,
-                                    defaultValue: "held",
-                                  });
-                                  if (raw == null) return;
-                                  const t = raw.trim();
-                                  if (!["held", "lost", "used", "destroyed"].includes(t)) {
-                                    dialogAlert("状态只能是 held / lost / used / destroyed");
-                                    return;
-                                  }
-                                  kind = "item";
-                                  keyName = info.key;
-                                  value = t;
-                                } else {
-                                  const raw = await dialogPrompt({
-                                    title: "锁定数值",
-                                    message: `以第 ${info.chapter} 章为准，把「${info.metric}」锁定为多少？（倒计时用 mm:ss）`,
-                                    defaultValue: String(info.pre),
-                                  });
-                                  if (raw == null) return;
-                                  const t = raw.trim();
-                                  let num: number;
-                                  if (/^\d{1,3}:\d{2}(?::\d{2})?$/.test(t)) {
-                                    const p = t.split(":").map(Number);
-                                    num = p.length === 2 ? p[0] * 60 + p[1] : p[0] * 3600 + p[1] * 60 + p[2];
-                                  } else {
-                                    num = Number(t.replace(/[,，\s]/g, ""));
-                                  }
-                                  if (!Number.isFinite(num)) {
-                                    dialogAlert("数值不合法");
-                                    return;
-                                  }
-                                  kind = info.kind;
-                                  keyName = info.metric;
-                                  value = num;
-                                }
-                                const res = await fetch(`/api/projects/${id}/continuity/facts`, {
+                                const fp = fpOf(issue);
+                                if (!(await dialogConfirm("标记为已人工处理？之后检测和修复队列都不再显示这一条。"))) return;
+                                await fetch(`/api/projects/${id}/audit/ignore`, {
                                   method: "POST",
                                   headers: { "content-type": "application/json" },
-                                  body: JSON.stringify({
-                                    kind,
-                                    key: keyName,
-                                    chapterIdx: info.chapter,
-                                    value,
-                                    issueId: issue.id,
-                                    note: "审计页人工裁决",
-                                  }),
+                                  body: JSON.stringify({ fingerprint: fp }),
                                 });
-                                const json = (await res.json()) as {
-                                  ok?: boolean;
-                                  data?: { applied?: { applied: number; rejected: number } | null };
-                                  error?: { message?: string };
-                                };
-                                if (!res.ok || !json.ok) {
-                                  dialogAlert(json.error?.message ?? "锁定失败");
-                                  return;
-                                }
-                                if (issue.id) setAdjudicated((v) => (v.includes(issue.id!) ? v : [...v, issue.id!]));
-                                setNotice(
-                                  `已锁定：${keyName} 以第 ${info.chapter} 章为准` +
-                                    (json.data?.applied ? `（回写 ${json.data.applied.applied} 处）` : ""),
-                                );
-                                await loadReport();
+                                setIgnored((v) => (v.includes(fp) ? v : [...v, fp]));
                               }}
                               disabled={running}
-                              title="一次选边：把这一章的数值/物品状态定为全书事实，之后修复与终检都以它为准"
+                              title="已人工确认不是问题：从列表中隐藏，不再反复修复"
                             >
-                              以本章为准
+                              已人工处理
                             </button>
-                          );
-                        })()}
-                      </span>
-                    </div>
-                    <div className="mt-1.5 text-xs leading-relaxed text-ink/90">{issue.description}</div>
-                    {issue.evidence && issue.evidence.length > 0 && (
-                      <div className="mt-1 space-y-0.5 border-l-2 border-current/20 pl-2 text-2xs italic text-muted/80">
-                        {issue.evidence.map((e, k) => (
-                          <div key={`${e.chapter}-${k}`}>
-                            第{e.chapter}章原文：{e.quote}
-                          </div>
-                        ))}
+                          )}
+                          {(() => {
+                            const info = adjudicateInfo(issue);
+                            if (!info) return null;
+                            return (
+                              <button
+                                className="btn-primary btn-sm"
+                                onClick={async () => {
+                                  let kind: string;
+                                  let keyName: string;
+                                  let value: unknown;
+                                  if (info.kind === "item") {
+                                    const raw = await dialogPrompt({
+                                      title: "锁定物品状态",
+                                      message: `以第 ${info.chapter} 章为准，「${info.key}」的状态是？（held 持有 / lost 已失去 / used 已用掉 / destroyed 已毁）`,
+                                      defaultValue: "held",
+                                    });
+                                    if (raw == null) return;
+                                    const t = raw.trim();
+                                    if (!["held", "lost", "used", "destroyed"].includes(t)) {
+                                      dialogAlert("状态只能是 held / lost / used / destroyed");
+                                      return;
+                                    }
+                                    kind = "item";
+                                    keyName = info.key;
+                                    value = t;
+                                  } else {
+                                    const raw = await dialogPrompt({
+                                      title: "锁定数值",
+                                      message: `以第 ${info.chapter} 章为准，把「${info.metric}」锁定为多少？（倒计时用 mm:ss）`,
+                                      defaultValue: String(info.pre),
+                                    });
+                                    if (raw == null) return;
+                                    const t = raw.trim();
+                                    let num: number;
+                                    if (/^\d{1,3}:\d{2}(?::\d{2})?$/.test(t)) {
+                                      const p = t.split(":").map(Number);
+                                      num = p.length === 2 ? p[0] * 60 + p[1] : p[0] * 3600 + p[1] * 60 + p[2];
+                                    } else {
+                                      num = Number(t.replace(/[,，\s]/g, ""));
+                                    }
+                                    if (!Number.isFinite(num)) {
+                                      dialogAlert("数值不合法");
+                                      return;
+                                    }
+                                    kind = info.kind;
+                                    keyName = info.metric;
+                                    value = num;
+                                  }
+                                  const res = await fetch(`/api/projects/${id}/continuity/facts`, {
+                                    method: "POST",
+                                    headers: { "content-type": "application/json" },
+                                    body: JSON.stringify({
+                                      kind,
+                                      key: keyName,
+                                      chapterIdx: info.chapter,
+                                      value,
+                                      issueId: issue.id,
+                                      note: "审计页人工裁决",
+                                    }),
+                                  });
+                                  const json = (await res.json()) as {
+                                    ok?: boolean;
+                                    data?: { applied?: { applied: number; rejected: number } | null };
+                                    error?: { message?: string };
+                                  };
+                                  if (!res.ok || !json.ok) {
+                                    dialogAlert(json.error?.message ?? "锁定失败");
+                                    return;
+                                  }
+                                  if (issue.id) setAdjudicated((v) => (v.includes(issue.id!) ? v : [...v, issue.id!]));
+                                  setNotice(
+                                    `已锁定：${keyName} 以第 ${info.chapter} 章为准` +
+                                      (json.data?.applied ? `（回写 ${json.data.applied.applied} 处）` : ""),
+                                  );
+                                  await loadReport();
+                                }}
+                                disabled={running}
+                                title="一次选边：把这一章的数值/物品状态定为全书事实，之后修复与终检都以它为准"
+                              >
+                                以本章为准
+                              </button>
+                            );
+                          })()}
+                        </div>
                       </div>
-                    )}
-                    {issue.suggestion && <div className="mt-1 text-2xs text-muted">建议：{issue.suggestion}</div>}
-                  </div>
-                );
-              })}
-            </div>
-          )}
+                      <p className="mt-2 text-body leading-relaxed text-ink">{issue.description}</p>
+                      {issue.evidence && issue.evidence.length > 0 && (
+                        <div className="inset mt-2 space-y-1 px-3 py-2 text-micro italic text-muted">
+                          {issue.evidence.map((e, k) => (
+                            <div key={`${e.chapter}-${k}`}>
+                              第{e.chapter}章原文：{e.quote}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {issue.suggestion && <p className="mt-1.5 text-small text-muted">建议：{issue.suggestion}</p>}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </Panel>
         </>
       )}
-
-      {!report && loading && <div className="card px-6 py-14 text-center text-sm text-muted">读取上次报告…</div>}
-    </main>
-  );
-}
-
-function Stat({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-lg border border-line bg-elevated px-3 py-2">
-      <div className="text-[10px] text-muted">{label}</div>
-      <div className="mt-0.5 text-sm text-ink">{value}</div>
-    </div>
+    </>
   );
 }

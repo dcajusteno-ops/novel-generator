@@ -1,6 +1,8 @@
 "use client";
 
 import Link from "next/link";
+
+import { PageHeader } from "@/components/ui/primitives";
 import { useEffect, useState } from "react";
 import { STAGE_MODEL_GROUPS, keySlotOf, type ApiFormat, type AuthType, type CustomProvider } from "@/core/llm/providers";
 import { ROLE_PRESETS, defaultRoleText, roleText, DEFAULT_ROLE_BY_STAGE, type RoleCategory } from "@/core/llm/rolePresets";
@@ -493,30 +495,22 @@ export default function SettingsPage() {
   }
 
   return (
-    <main className="mx-auto max-w-5xl px-6 py-10">
-      <div className="mb-6 flex items-baseline justify-between">
-        <div>
-          <Link href="/" className="text-2xs text-muted hover:text-ink">
-            ← 返回
-          </Link>
-          <h1 className="mt-2 font-ui text-xl font-semibold">模型配置</h1>
-          <p className="mt-1 text-sm text-muted">选内置模板，或选「自定义平台」接任意端点。所有请求直连你填的地址，不经任何中转。</p>
-        </div>
-        <div className="flex items-center gap-2">
-          <Link href="/settings/image" className="btn-ghost text-2xs">
-            生图 API 配置 →
-          </Link>
-          <Link href="/settings/terms" className="btn-ghost text-2xs">
-            名词替换 →
-          </Link>
-          {view?.source === "db" && <span className="chip">已保存在本地</span>}
-          {view?.source === "env" && <span className="chip">来自环境变量</span>}
-        </div>
-      </div>
+    <div className="page py-10">
+      <PageHeader
+        kicker="设置"
+        title="模型配置"
+        desc="选内置模板，或选「自定义平台」接任意端点。所有请求直连你填的地址，不经任何中转。"
+        actions={
+          <>
+            {view?.source === "db" && <span className="badge-muted">已保存在本地</span>}
+            {view?.source === "env" && <span className="badge-muted">来自环境变量</span>}
+          </>
+        }
+      />
 
-      <div className="grid gap-4 lg:grid-cols-[340px_1fr]">
-        <section className="card p-3">
-          <h2 className="mb-2 px-1 text-xs font-medium text-muted">一键模板</h2>
+      <div className="grid gap-5 lg:grid-cols-[300px_minmax(0,1fr)]">
+        <section className="panel p-3 lg:sticky lg:top-[124px] lg:self-start">
+          <h2 className="mb-2 px-1 text-micro font-semibold uppercase tracking-[0.14em] text-faint">一键模板</h2>
           <div className="space-y-1.5">
             {presets.map((p) => {
               const isCustomCard = p.id === "custom";
@@ -534,25 +528,25 @@ export default function SettingsPage() {
                   }`}
                 >
                   <div className="flex items-center justify-between">
-                    <span className="text-sm font-medium text-ink">
+                    <span className="text-body font-medium text-ink">
                       {isCustomCard ? "＋ 新建自定义平台" : p.label}
                     </span>
-                    {active && <span className="text-2xs text-primary">当前</span>}
+                    {active && <span className="text-micro text-primary">当前</span>}
                   </div>
-                  <div className="mt-0.5 text-2xs text-muted">
+                  <div className="mt-0.5 text-micro text-muted">
                     {isCustomCard ? "可保存多个端点，各自独立 Key" : p.defaultModel || "按需填写"}
                   </div>
                   {!isCustomCard && keySlots[p.id] && (
-                    <div className="mt-0.5 text-2xs text-ok">Key 已保存</div>
+                    <div className="mt-0.5 text-micro text-ok">Key 已保存</div>
                   )}
                   {p.notes && !isCustomCard && (
-                    <div className="mt-1 text-2xs leading-snug text-muted/70">{p.notes}</div>
+                    <div className="mt-1 text-micro leading-snug text-faint">{p.notes}</div>
                   )}
                 </button>
               );
             })}
             {customProviders.length > 0 && (
-              <div className="px-1 pt-2 text-2xs text-muted/60">已保存的自定义平台</div>
+              <div className="px-1 pt-2 text-micro text-faint">已保存的自定义平台</div>
             )}
             {customProviders.map((p) => {
               const active = form.profileId === "custom" && form.customProviderId === p.id;
@@ -567,12 +561,12 @@ export default function SettingsPage() {
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-sm font-medium text-ink">{p.label || p.model}</span>
-                    {active && <span className="shrink-0 text-2xs text-primary">当前</span>}
+                    <span className="truncate text-body font-medium text-ink">{p.label || p.model}</span>
+                    {active && <span className="shrink-0 text-micro text-primary">当前</span>}
                   </div>
-                  <div className="mt-0.5 truncate font-mono text-2xs text-muted">{p.baseUrl}</div>
-                  <div className="mt-0.5 flex flex-wrap gap-1.5 text-2xs">
-                    <span className="truncate text-muted/60">{p.model}</span>
+                  <div className="mt-0.5 truncate font-mono text-micro text-muted">{p.baseUrl}</div>
+                  <div className="mt-0.5 flex flex-wrap gap-1.5 text-micro">
+                    <span className="truncate text-faint">{p.model}</span>
                     {keySlots[keySlotOf("custom", p.baseUrl)] && <span className="text-ok">Key 已保存</span>}
                   </div>
                 </button>
@@ -581,7 +575,7 @@ export default function SettingsPage() {
           </div>
         </section>
 
-        <section className="card p-5">
+        <section className="panel p-5">
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="sm:col-span-2">
               <label className="label" htmlFor="baseUrl">
@@ -589,13 +583,13 @@ export default function SettingsPage() {
               </label>
               <input
                 id="baseUrl"
-                className="input font-mono text-xs"
+                className="input font-mono text-micro"
                 value={form.baseUrl}
                 onChange={(e) => setForm((f) => ({ ...f, baseUrl: e.target.value }))}
                 placeholder="https://api.deepseek.com/v1"
                 spellCheck={false}
               />
-              <p className="mt-1 text-2xs text-muted/70">
+              <p className="mt-1 text-micro text-faint">
                 多数供应商需要以 /v1 结尾；Gemini 填到 /v1beta，Anthropic 填到 /v1。
               </p>
             </div>
@@ -606,7 +600,7 @@ export default function SettingsPage() {
               </label>
               <select
                 id="apiFormat"
-                className="input text-xs"
+                className="input text-micro"
                 value={form.apiFormat}
                 onChange={(e) => {
                   const next = e.target.value as ApiFormat;
@@ -624,7 +618,7 @@ export default function SettingsPage() {
                   </option>
                 ))}
               </select>
-              <p className="mt-1 text-2xs text-muted/70">
+              <p className="mt-1 text-micro text-faint">
                 {API_FORMAT_OPTIONS.find((o) => o.value === form.apiFormat)?.hint}
               </p>
             </div>
@@ -636,13 +630,13 @@ export default function SettingsPage() {
               <input
                 id="apiKey"
                 type="password"
-                className="input font-mono text-xs"
+                className="input font-mono text-micro"
                 value={form.apiKey}
                 onChange={(e) => setForm((f) => ({ ...f, apiKey: e.target.value }))}
                 placeholder={savedKeyMask || activePreset?.keyHint || "sk-…"}
                 autoComplete="off"
               />
-              <p className="mt-1 text-2xs text-muted/70">
+              <p className="mt-1 text-micro text-faint">
                 {savedKeyMask
                   ? `已保存：${savedKeyMask}（留空表示不修改）`
                   : (activePreset?.keyHint ?? "Ollama 本地可留空")}
@@ -655,7 +649,7 @@ export default function SettingsPage() {
               </label>
               <input
                 id="model"
-                className="input font-mono text-xs"
+                className="input font-mono text-micro"
                 value={form.model}
                 onChange={(e) => setForm((f) => ({ ...f, model: e.target.value }))}
                 list="model-suggestions"
@@ -680,7 +674,7 @@ export default function SettingsPage() {
                           type="button"
                           title={m.note || meta?.name || m.id}
                           onClick={() => chooseModel(meta ?? { id: m.id })}
-                          className={`rounded border px-1.5 py-0.5 text-[10px] ${
+                          className={`rounded border px-1.5 py-0.5 text-2xs ${
                             form.model === m.id
                               ? "border-primary text-primary"
                               : "border-line text-muted hover:border-primary/50 hover:text-ink"
@@ -694,7 +688,7 @@ export default function SettingsPage() {
                     })}
                   </div>
                   {form.profileId === "opencode" && (
-                    <label className="mt-2 flex items-center gap-1.5 text-2xs text-muted">
+                    <label className="mt-2 flex items-center gap-1.5 text-micro text-muted">
                       <input
                         type="checkbox"
                         checked={freeOnly}
@@ -716,7 +710,7 @@ export default function SettingsPage() {
               </label>
               <input
                 id="writerModel"
-                className="input font-mono text-xs"
+                className="input font-mono text-micro"
                 value={form.writerModel}
                 onChange={(e) => setForm((f) => ({ ...f, writerModel: e.target.value }))}
                 placeholder="更便宜的模型，降低写稿成本"
@@ -733,11 +727,11 @@ export default function SettingsPage() {
                 type="number"
                 min={4096}
                 step={1024}
-                className="input font-mono text-xs"
+                className="input font-mono text-micro"
                 value={form.maxContext}
                 onChange={(e) => setForm((f) => ({ ...f, maxContext: Number(e.target.value) }))}
               />
-              <p className="mt-1 text-2xs text-muted/70">按模型实际窗口填。同一个供应商不同模型差别很大，不确定就留模板默认。</p>
+              <p className="mt-1 text-micro text-faint">按模型实际窗口填。同一个供应商不同模型差别很大，不确定就留模板默认。</p>
             </div>
 
             <div>
@@ -752,7 +746,7 @@ export default function SettingsPage() {
                 step={0.05}
                 value={form.tempText}
                 onChange={(e) => setForm((f) => ({ ...f, tempText: Number(e.target.value) }))}
-                className="w-full accent-[#A479C3]"
+                className="w-full accent-primary"
               />
             </div>
             <div>
@@ -767,17 +761,17 @@ export default function SettingsPage() {
                 step={0.05}
                 value={form.tempJson}
                 onChange={(e) => setForm((f) => ({ ...f, tempJson: Number(e.target.value) }))}
-                className="w-full accent-[#A479C3]"
+                className="w-full accent-primary"
               />
             </div>
           </div>
 
           {form.profileId === "custom" && (
             <div className="mt-5 border-t border-line pt-4">
-              <h3 className="text-xs font-medium text-muted">
+              <h3 className="text-micro font-semibold uppercase tracking-[0.14em] text-faint">
                 {form.customProviderId ? "编辑自定义平台" : "新建自定义平台"}
               </h3>
-              <p className="mt-0.5 text-2xs text-muted/60">
+              <p className="mt-0.5 text-micro text-faint">
                 保存后会出现在左侧「已保存的自定义平台」里，可保存多个并随时切换；每个平台独立保存 Key。
               </p>
               <div className="mt-3 grid gap-3 sm:grid-cols-2">
@@ -787,7 +781,7 @@ export default function SettingsPage() {
                   </label>
                   <input
                     id="label"
-                    className="input text-xs"
+                    className="input text-micro"
                     value={form.label}
                     onChange={(e) => setForm((f) => ({ ...f, label: e.target.value }))}
                     placeholder="例：Azure OpenAI / 公司内网网关"
@@ -799,7 +793,7 @@ export default function SettingsPage() {
                   </label>
                   <select
                     id="auth"
-                    className="input text-xs"
+                    className="input text-micro"
                     value={form.auth}
                     onChange={(e) => setForm((f) => ({ ...f, auth: e.target.value as "" | AuthType }))}
                   >
@@ -816,13 +810,13 @@ export default function SettingsPage() {
                   </label>
                   <input
                     id="chatPath"
-                    className="input font-mono text-xs"
+                    className="input font-mono text-micro"
                     value={form.chatPath}
                     onChange={(e) => setForm((f) => ({ ...f, chatPath: e.target.value }))}
                     placeholder="chat/completions"
                     spellCheck={false}
                   />
-                  <p className="mt-1 text-2xs text-muted/60">
+                  <p className="mt-1 text-micro text-faint">
                     Azure 示例：deployments/部署名/chat/completions?api-version=2024-10-21
                   </p>
                 </div>
@@ -832,7 +826,7 @@ export default function SettingsPage() {
                   </label>
                   <input
                     id="modelsPath"
-                    className="input font-mono text-xs"
+                    className="input font-mono text-micro"
                     value={form.modelsPath}
                     onChange={(e) => setForm((f) => ({ ...f, modelsPath: e.target.value }))}
                     placeholder="models"
@@ -845,7 +839,7 @@ export default function SettingsPage() {
                   </label>
                   <textarea
                     id="extraHeaders"
-                    className="input min-h-[72px] font-mono text-xs"
+                    className="input min-h-[72px] font-mono text-micro"
                     value={form.extraHeaders}
                     onChange={(e) => setForm((f) => ({ ...f, extraHeaders: e.target.value }))}
                     placeholder='{"HTTP-Referer":"https://example.com","X-Title":"Novel Generator"}'
@@ -853,7 +847,7 @@ export default function SettingsPage() {
                   />
                 </div>
               </div>
-              <div className="mt-3 flex flex-wrap gap-4 text-2xs text-muted">
+              <div className="mt-3 flex flex-wrap gap-4 text-micro text-muted">
                 <label className="flex items-center gap-1.5">
                   <input
                     type="checkbox"
@@ -879,7 +873,7 @@ export default function SettingsPage() {
                   温度锁定
                 </label>
               </div>
-              <p className="mt-2 text-2xs leading-relaxed text-muted/60">
+              <p className="mt-2 text-micro leading-relaxed text-faint">
                 常用 Base URL：OpenRouter https://openrouter.ai/api/v1 · 硅基流动 https://api.siliconflow.cn/v1 ·
                 Azure 填到 /openai/deployments/部署名。本地网关可把认证设为「无鉴权」。
               </p>
@@ -889,26 +883,26 @@ export default function SettingsPage() {
           <div className="mt-5 border-t border-line pt-4">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <div>
-                <h3 className="text-xs font-medium text-muted">分阶段模型与身份（可选）</h3>
-                <p className="mt-0.5 text-2xs text-muted/60">
+                <h3 className="text-micro font-semibold uppercase tracking-[0.14em] text-faint">分阶段模型与身份（可选）</h3>
+                <p className="mt-0.5 text-micro text-faint">
                   模型留空 = 使用主线模型。所有阶段默认选中「通用」身份；需要差异化时再单独换模板或改职责。
                   身份模板按「策划 / 结构 / 写作 / 编辑 / 审校」分类，频道与题材保持中立。
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button
-                  className="text-2xs text-primary hover:underline disabled:opacity-40"
+                  className="text-micro text-primary hover:underline disabled:opacity-40"
                   onClick={() => void fetchModels()}
                   disabled={fetchingModels}
                 >
                   {fetchingModels ? "拉取中…" : liveModels.length ? "刷新模型列表" : "拉取可选模型"}
                 </button>
-                <button className="text-2xs text-primary hover:underline" onClick={applyDefaultRoles}>
+                <button className="text-micro text-primary hover:underline" onClick={applyDefaultRoles}>
                   全部设为通用身份
                 </button>
                 {hasStageConfig && (
                   <button
-                    className="text-2xs text-muted hover:text-ink"
+                    className="text-micro text-muted hover:text-ink"
                     onClick={() => {
                       setStageModels({});
                       setStageRoles({});
@@ -932,7 +926,7 @@ export default function SettingsPage() {
                     </label>
                     <select
                       id={`stage-${g.id}`}
-                      className="input font-mono text-xs"
+                      className="input font-mono text-micro"
                       value={isCustom ? "__custom__" : value}
                       onChange={(e) => {
                         const v = e.target.value;
@@ -955,7 +949,7 @@ export default function SettingsPage() {
                     </select>
                     {isCustom && (
                       <input
-                        className="input mt-1 font-mono text-xs"
+                        className="input mt-1 font-mono text-micro"
                         value={value}
                         onChange={(e) => setStageModels((m) => ({ ...m, [g.id]: e.target.value }))}
                         placeholder="输入模型 ID，例如 moonshotai/kimi-k3.1-pro"
@@ -963,7 +957,7 @@ export default function SettingsPage() {
                       />
                     )}
                     <select
-                      className="input mt-1 text-xs"
+                      className="input mt-1 text-micro"
                       value={stageRolePreset[g.id] ?? ""}
                       onChange={(e) => {
                         const presetId = e.target.value;
@@ -990,7 +984,7 @@ export default function SettingsPage() {
                       })}
                     </select>
                     <textarea
-                      className="input mt-1 min-h-[88px] text-xs leading-relaxed"
+                      className="input mt-1 min-h-[88px] text-micro leading-relaxed"
                       value={stageRoles[g.id] ?? ""}
                       onChange={(e) => {
                         setStageRoles((r) => ({ ...r, [g.id]: e.target.value }));
@@ -1001,7 +995,7 @@ export default function SettingsPage() {
                       rows={4}
                       spellCheck={false}
                     />
-                    <p className="mt-0.5 text-2xs text-muted/50">{g.desc}</p>
+                    <p className="mt-0.5 text-micro text-faint">{g.desc}</p>
                   </div>
                 );
               })}
@@ -1009,32 +1003,32 @@ export default function SettingsPage() {
           </div>
 
           <div className="mt-5 flex flex-wrap items-center gap-2">
-            <button className="btn-primary" onClick={runTest} disabled={test.kind === "running"}>
+            <button className="btn-secondary" onClick={runTest} disabled={test.kind === "running"}>
               {test.kind === "running" ? "测试中…" : "测试连接"}
             </button>
-            <button className="btn-ghost" onClick={save} disabled={saving}>
+            <button className="btn-primary" onClick={save} disabled={saving}>
               {saving ? "保存中…" : "保存"}
             </button>
             <button className="btn-quiet" onClick={() => void fetchModels()} disabled={fetchingModels}>
               {fetchingModels ? "拉取中…" : liveModels.length ? "刷新模型列表" : "拉取可用模型"}
             </button>
-            {toast && <span className="text-2xs text-muted">{toast}</span>}
+            {toast && <span className="text-micro text-muted">{toast}</span>}
           </div>
 
           {test.kind === "ok" && (
-            <div className="mt-3 rounded-lg border border-ok/40 bg-ok/10 px-3 py-2 text-xs text-ok">
+            <div className="mt-3 rounded-lg border border-ok/30 bg-ok/10 px-3.5 py-2.5 text-small text-ok">
               连接成功 · {test.ms}ms · 回复「{test.reply}」
             </div>
           )}
           {test.kind === "fail" && (
-            <div className="mt-3 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger">
+            <div className="mt-3 rounded-lg border border-danger/30 bg-danger/10 px-3.5 py-2.5 text-small text-danger">
               {test.message}
             </div>
           )}
 
           {activePreset && (
             <div className="mt-5 border-t border-line pt-4">
-              <h3 className="mb-2 text-xs font-medium text-muted">当前接入能力</h3>
+              <h3 className="mb-2 text-micro font-semibold uppercase tracking-[0.14em] text-faint">当前接入能力</h3>
               <div className="flex flex-wrap gap-1.5">
                 <Chip on={caps.jsonObject} label="JSON 模式" />
                 <Chip on={caps.jsonSchema} label="JSON Schema" />
@@ -1042,12 +1036,12 @@ export default function SettingsPage() {
                 <Chip on={caps.prefixCache} label="前缀缓存" />
                 <Chip on={!caps.temperatureLocked} label="可调温度" />
               </div>
-              <p className="mt-2 text-2xs leading-relaxed text-muted/70">
+              <p className="mt-2 text-micro leading-relaxed text-faint">
                 协议：{API_FORMAT_OPTIONS.find((o) => o.value === form.apiFormat)?.label ?? form.apiFormat}
                 {" · 认证："}
                 {AUTH_OPTIONS.find((o) => o.value === form.auth)?.label ?? "自动"}
               </p>
-              <p className="mt-1 text-2xs leading-relaxed text-muted/70">
+              <p className="mt-1 text-micro leading-relaxed text-faint">
                 缺 JSON 模式时会自动降级为「prompt 强约束 + 修复器」，不会中断流程，但结构化成功率会低一些。
               </p>
             </div>
@@ -1059,11 +1053,11 @@ export default function SettingsPage() {
       </div>
 
       <div className="mt-5">
-        <Link href="/projects/new" className="btn-ghost">
+        <Link href="/projects/new" className="btn-secondary">
           去立项 →
         </Link>
       </div>
-    </main>
+    </div>
   );
 }
 
@@ -1107,25 +1101,25 @@ function VerifyModelCard() {
   }
 
   return (
-    <section className="card mt-4 p-5">
-      <h2 className="text-xs font-medium text-muted">复核模型（可选）</h2>
-      <p className="mt-1 text-2xs leading-relaxed text-muted/70">
+    <section className="panel p-5">
+      <h2 className="text-micro font-semibold uppercase tracking-[0.14em] text-faint">复核模型（可选）</h2>
+      <p className="mt-1 text-micro leading-relaxed text-faint">
         独立验证层：自动修复后用另一个模型判断矛盾是否真的解决，避免「同一个模型自己改、自己说好了」。
         留空则沿用主线模型。模型名必须与当前平台可用；这里只改模型名，不换平台。
       </p>
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <input
-          className="input max-w-xs font-mono text-xs"
+          className="input max-w-xs font-mono text-micro"
           value={model}
           onChange={(e) => setModel(e.target.value)}
           placeholder="例如 deepseek-reasoner / kimi-k2"
           spellCheck={false}
         />
-        <button className="btn-ghost" onClick={() => void save()} disabled={busy}>
+        <button className="btn-primary btn-sm" onClick={() => void save()} disabled={busy}>
           {busy ? "保存中…" : "保存"}
         </button>
-        {msg && <span className="text-2xs text-ok">{msg}</span>}
-        {err && <span className="text-2xs text-danger">{err}</span>}
+        {msg && <span className="text-micro text-ok">{msg}</span>}
+        {err && <span className="text-micro text-danger">{err}</span>}
       </div>
     </section>
   );
@@ -1153,17 +1147,17 @@ function BackupCard() {
   }
 
   return (
-    <section className="card mt-4 p-5">
-      <h2 className="text-xs font-medium text-muted">数据备份</h2>
-      <p className="mt-1 text-2xs leading-relaxed text-muted/70">
+    <section className="panel p-5">
+      <h2 className="text-micro font-medium text-muted">数据备份</h2>
+      <p className="mt-1 text-micro leading-relaxed text-faint">
         写库前建议先备份：整库复制到 data/ 下，自动只保留最近 10 份。大批量修复、重建状态卡之前先点一次。
       </p>
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <button className="btn-ghost" onClick={() => void run()} disabled={busy}>
           {busy ? "备份中…" : "立即备份"}
         </button>
-        {msg && <span className="break-all text-2xs text-ok">已备份：{msg}</span>}
-        {err && <span className="text-2xs text-danger">{err}</span>}
+        {msg && <span className="break-all text-micro text-ok">已备份：{msg}</span>}
+        {err && <span className="text-micro text-danger">{err}</span>}
       </div>
     </section>
   );

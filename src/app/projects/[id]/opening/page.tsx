@@ -4,6 +4,8 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { EmptyState, PageHeader, Panel } from "@/components/ui/primitives";
+
 interface Beat {
   beatType: string;
   goal: string;
@@ -298,66 +300,64 @@ export default function OpeningPage() {
   const warns = plan?.validation.filter((v) => v.level === "warn") ?? [];
 
   return (
-    <main className="mx-auto max-w-6xl px-6 py-8">
-      <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <Link href={`/projects/${id}`} className="text-2xs text-muted hover:text-ink">
-            ← 工作台
-          </Link>
-          <h1 className="mt-2 font-ui text-xl font-semibold">
-            开篇方案 <span className="ml-2 text-sm font-normal text-muted">{title}</span>
-          </h1>
-          <p className="mt-1 text-xs text-muted">
-            黄金三章的节拍表。<span className="text-ink">这一步是可选的</span>：不写也能直接让「章纲」生成第 1–3 章，伏笔 key
-            天然和全书大纲同源，不会出现「前三章埋的伏笔大纲里没有」这种错位。
-          </p>
-          <p className="mt-1 text-2xs text-muted">
-            已经写过前三章正文的话，也可以用「章纲」页的「一键修复」把错位的伏笔顺延到后面可写的章。
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          {confirmed && <span className="chip border-ok/40 text-ok">✓ 已确认</span>}
-          <button className="btn-ghost" onClick={generate} disabled={busy || batchBusy}>
-            {busy ? "生成中…" : plan?.planId ? "重新生成" : "生成方案"}
-          </button>
-          <button
-            className="btn-primary"
-            onClick={confirm}
-            disabled={busy || batchBusy || confirmed || !plan?.canConfirm}
-            title={plan?.canConfirm ? "" : errors.length ? "有必须修的问题" : "先生成方案"}
-          >
-            确认方案 →
-          </button>
-        </div>
-      </div>
+    <>
+      <PageHeader
+        kicker={title}
+        title="开篇方案"
+        desc="黄金三章的节拍表。这一步可选：不写也能直接让「章纲」生成第 1–3 章，伏笔 key 天然与全书大纲同源。"
+        actions={
+          <>
+            {confirmed && <span className="chip border-ok/40 text-ok">✓ 已确认</span>}
+            <button className="btn-secondary" onClick={generate} disabled={busy || batchBusy}>
+              {busy ? "生成中…" : plan?.planId ? "重新生成" : "生成方案"}
+            </button>
+            <button
+              className="btn-primary"
+              onClick={confirm}
+              disabled={busy || batchBusy || confirmed || !plan?.canConfirm}
+              title={plan?.canConfirm ? "" : errors.length ? "有必须修的问题" : "先生成方案"}
+            >
+              确认方案 →
+            </button>
+          </>
+        }
+      />
 
       {error && (
-        <div className="mb-4 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger">
+        <div className="mb-5 rounded-lg border border-danger/30 bg-danger/10 px-4 py-3 text-small text-danger">
           {error}
         </div>
       )}
 
       {!plan?.planId ? (
-        <div className="card px-6 py-20 text-center">
-          <p className="text-sm text-muted">还没有开篇方案</p>
-          <p className="mt-1 text-2xs text-muted/60">
-            会按「第 1 章异常+金手指 / 第 2 章第一次小胜 / 第 3 章明确敌人+悬念」拆成三章节拍
-          </p>
-          <button className="btn-primary mt-4" onClick={generate} disabled={busy}>
-            {busy ? "生成中…" : "生成开篇方案"}
-          </button>
-        </div>
+        <Panel bodyClass="py-16">
+          <EmptyState
+            title="还没有开篇方案"
+            desc="会按「第 1 章异常+金手指 / 第 2 章第一次小胜 / 第 3 章明确敌人+悬念」拆成三章节拍。"
+            action={
+              <button className="btn-primary" onClick={generate} disabled={busy}>
+                {busy ? "生成中…" : "生成开篇方案"}
+              </button>
+            }
+          />
+        </Panel>
       ) : (
-        <>
+        <div className="space-y-5">
           {(errors.length > 0 || warns.length > 0) && (
-            <div className="mb-4 space-y-1.5">
+            <div className="space-y-2">
               {errors.map((v, i) => (
-                <div key={`e${i}`} className="rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger">
+                <div
+                  key={`e${i}`}
+                  className="rounded-lg border border-danger/30 bg-danger/10 px-4 py-2.5 text-small text-danger"
+                >
                   必须修 · {v.field}：{v.message}
                 </div>
               ))}
               {warns.map((v, i) => (
-                <div key={`w${i}`} className="rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">
+                <div
+                  key={`w${i}`}
+                  className="rounded-lg border border-warn/30 bg-warn/10 px-4 py-2.5 text-small text-warn"
+                >
                   建议 · {v.field}：{v.message}
                 </div>
               ))}
@@ -365,9 +365,8 @@ export default function OpeningPage() {
           )}
 
           {plan.contract && (
-            <section className="card mb-4 p-4">
-              <h2 className="mb-3 text-xs font-medium text-muted">开篇契约</h2>
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <Panel title="开篇契约" desc="这三章的硬性约定，后面每一章都要遵守。">
+              <div className="grid gap-x-6 gap-y-4 sm:grid-cols-2 lg:grid-cols-3">
                 <Field label="核心冲突" value={plan.contract.coreConflict} />
                 <Field
                   label="金手指亮相"
@@ -383,8 +382,8 @@ export default function OpeningPage() {
                 <Field label="字数预算" value={plan.contract.wordBudget.join(" / ")} sub="三章分别" />
               </div>
               {plan.contract.forbidden.length > 0 && (
-                <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                  <span className="text-2xs text-muted">禁止：</span>
+                <div className="mt-4 flex flex-wrap items-center gap-1.5 border-t border-line pt-4">
+                  <span className="mr-1 text-micro text-faint">禁止</span>
                   {plan.contract.forbidden.map((f) => (
                     <span key={f} className="chip border-danger/30 text-danger/90">
                       {f}
@@ -392,39 +391,39 @@ export default function OpeningPage() {
                   ))}
                 </div>
               )}
-            </section>
+            </Panel>
           )}
 
-          <div className="grid gap-3 lg:grid-cols-3">
+          <div className="grid gap-5 lg:grid-cols-3">
             {plan.chapters.map((ch) => (
-              <section key={ch.chapterIdx} className="card p-4">
-                <div className="flex items-baseline justify-between">
-                  <h3 className="font-ui text-sm font-medium text-ink">第 {ch.chapterIdx} 章</h3>
-                  <span className="chip text-2xs">{ch.hookType || "未定"}</span>
-                </div>
+              <Panel
+                key={ch.chapterIdx}
+                title={`第 ${ch.chapterIdx} 章`}
+                actions={<span className="chip">{ch.hookType || "钩子未定"}</span>}
+              >
                 {ch.hookText && (
-                  <p className="mt-2 border-l-2 border-accent/50 pl-2 text-2xs leading-relaxed text-accent/90">
+                  <p className="mb-3 border-l-2 border-accent/50 pl-3 text-small leading-relaxed text-accent/90">
                     章末：{ch.hookText}
                   </p>
                 )}
-                <div className="mt-3 space-y-2.5">
+                <div className="space-y-2.5">
                   {ch.beats.map((b, i) => (
-                    <div key={i} className="rounded-lg border border-line bg-elevated px-2.5 py-2">
-                      <div className="flex items-center justify-between">
-                        <span className={`text-2xs font-medium ${BEAT_COLOR[b.beatType] ?? "text-muted"}`}>
+                    <div key={i} className="inset px-3.5 py-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={`text-micro font-medium ${BEAT_COLOR[b.beatType] ?? "text-muted"}`}>
                           {BEAT_LABEL[b.beatType] ?? b.beatType}
                         </span>
-                        <span className="text-2xs text-muted/60">{b.wordBudget} 字</span>
+                        <span className="text-micro tabular-nums text-faint">{b.wordBudget} 字</span>
                       </div>
-                      <p className="mt-1 text-xs leading-relaxed text-ink">{b.goal}</p>
-                      {b.conflict && <p className="mt-0.5 text-2xs text-muted">阻力：{b.conflict}</p>}
+                      <p className="mt-1.5 text-small leading-relaxed text-ink">{b.goal}</p>
+                      {b.conflict && <p className="mt-1 text-micro leading-relaxed text-muted">阻力：{b.conflict}</p>}
                       {b.cast.length > 0 && (
-                        <p className="mt-0.5 text-2xs text-muted/70">出场：{b.cast.join("、")}</p>
+                        <p className="mt-0.5 text-micro text-faint">出场：{b.cast.join("、")}</p>
                       )}
                       {b.mustHit.length > 0 && (
-                        <ul className="mt-1 space-y-0.5">
+                        <ul className="mt-1.5 space-y-1">
                           {b.mustHit.map((m, j) => (
-                            <li key={j} className="flex gap-1 text-2xs text-muted">
+                            <li key={j} className="flex gap-1.5 text-micro leading-relaxed text-muted">
                               <span className="text-ok">✓</span>
                               <span>{m}</span>
                             </li>
@@ -434,75 +433,70 @@ export default function OpeningPage() {
                     </div>
                   ))}
                 </div>
-              </section>
+              </Panel>
             ))}
           </div>
 
-          <section className="card mt-4 p-4">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <h2 className="text-xs font-medium text-muted">黄金三章正文</h2>
-                <p className="mt-1 text-2xs text-muted/70">
-                  串行生成：后一章会读取前一章正文与摘要。中断不丢稿，已写部分会保存。
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                {batchBusy ? (
-                  <button className="btn-ghost" onClick={stopBatch}>
-                    停止
-                  </button>
-                ) : (
-                  <>
-                    {missing.length > 0 && (
-                      <button
-                        className="btn-primary"
-                        onClick={generateOpening}
-                        disabled={!confirmed || busy || canonBusy}
-                        title={confirmed ? "" : "先确认开篇方案"}
-                      >
-                        生成第 {missing.join("、")} 章
-                      </button>
-                    )}
-                    {written.length > 0 && (
-                      <button className="btn-ghost" onClick={extractCanon} disabled={busy || canonBusy}>
-                        {canonBusy ? "抽取中…" : "抽取开篇契约"}
-                      </button>
-                    )}
-                  </>
-                )}
-              </div>
-            </div>
-
+          <Panel
+            title="黄金三章正文"
+            desc="串行生成：后一章会读取前一章正文与摘要。中断不丢稿，已写部分会保存。"
+            actions={
+              batchBusy ? (
+                <button className="btn-secondary btn-sm" onClick={stopBatch}>
+                  停止生成
+                </button>
+              ) : (
+                <>
+                  {missing.length > 0 && (
+                    <button
+                      className="btn-primary btn-sm"
+                      onClick={generateOpening}
+                      disabled={!confirmed || busy || canonBusy}
+                      title={confirmed ? "" : "先确认开篇方案"}
+                    >
+                      生成第 {missing.join("、")} 章
+                    </button>
+                  )}
+                  {written.length > 0 && (
+                    <button className="btn-quiet btn-sm" onClick={extractCanon} disabled={busy || canonBusy}>
+                      {canonBusy ? "抽取中…" : "抽取开篇契约"}
+                    </button>
+                  )}
+                </>
+              )
+            }
+          >
             {!confirmed && (
-              <p className="mt-2 rounded-lg border border-warn/40 bg-warn/10 px-3 py-1.5 text-2xs text-warn">
+              <p className="mb-3 rounded-lg border border-warn/30 bg-warn/10 px-3 py-2 text-micro text-warn">
                 方案确认后才能生成正文。
               </p>
             )}
 
-            <div className="mt-3 grid gap-2 sm:grid-cols-3">
+            <div className="grid gap-3 sm:grid-cols-3">
               {[1, 2, 3].map((i) => {
                 const c = chapters.find((x) => x.chapterIdx === i);
                 const isWriting = batchBusy && batchIdx === i;
+                const done = c && c.wordCount > 300;
                 return (
-                  <div key={i} className="rounded-lg border border-line bg-elevated px-3 py-2.5">
+                  <div key={i} className="inset flex flex-col gap-1.5 px-4 py-3.5">
                     <div className="flex items-baseline justify-between gap-2">
-                      <span className="text-xs text-ink">第 {i} 章</span>
+                      <span className="text-small text-ink">第 {i} 章</span>
                       {isWriting ? (
-                        <span className="text-2xs text-accent">生成中 · {batchChars} 字</span>
-                      ) : c && c.wordCount > 300 ? (
-                        <span className="text-2xs text-ok">✓ {c.wordCount} 字</span>
+                        <span className="text-micro tabular-nums text-accent">生成中 · {batchChars} 字</span>
+                      ) : done ? (
+                        <span className="text-micro tabular-nums text-ok">✓ {c.wordCount} 字</span>
                       ) : (
-                        <span className="text-2xs text-muted/70">未写</span>
+                        <span className="text-micro text-faint">未写</span>
                       )}
                     </div>
-                    <div className={`mt-0.5 text-2xs ${c && c.wordCount > 300 ? "text-ok/80" : "text-muted/60"}`}>
-                      {isWriting ? "正在写这一章…" : c ? CHAPTER_STATUS[c.status] ?? c.status : "—"}
+                    <div className={`text-micro ${done ? "text-ok/80" : "text-faint"}`}>
+                      {isWriting ? "正在写这一章…" : c ? (CHAPTER_STATUS[c.status] ?? c.status) : "—"}
                     </div>
                     <Link
                       href={`/projects/${id}/chapters/${i}`}
-                      className="mt-1.5 inline-block text-2xs text-primary hover:underline"
+                      className="mt-1 text-micro text-primary transition-colors hover:text-primary-hover"
                     >
-                      {c && c.wordCount > 300 ? "打开编辑器 →" : "去写这一章 →"}
+                      {done ? "打开编辑器 →" : "去写这一章 →"}
                     </Link>
                   </div>
                 );
@@ -510,36 +504,34 @@ export default function OpeningPage() {
             </div>
 
             {canon && (
-              <div className="mt-3 rounded-lg border border-primary/30 bg-primary/8 px-3 py-2 text-2xs text-primary">
+              <div className="mt-3 rounded-lg border border-primary/30 bg-primary/10 px-3.5 py-2.5 text-micro text-primary">
                 开篇契约 v{canon.revision}：{canon.constraints} 条锁定约束，覆盖 {canon.chapterCount} 章正文
               </div>
             )}
 
             {batchError && (
-              <div className="mt-3 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger">
+              <div className="mt-3 rounded-lg border border-danger/30 bg-danger/10 px-3.5 py-2.5 text-small text-danger">
                 {batchError}
               </div>
             )}
             {batchNotice && (
-              <div className="mt-3 rounded-lg border border-ok/40 bg-ok/10 px-3 py-2 text-xs text-ok">
+              <div className="mt-3 rounded-lg border border-ok/30 bg-ok/10 px-3.5 py-2.5 text-small text-ok">
                 {batchNotice}
               </div>
             )}
 
             {batchBusy && batchText && (
-              <div className="mt-3">
-                <div className="mb-1 text-2xs text-muted">
-                  第 {batchIdx} 章 · 实时正文（末尾预览）
-                </div>
-                <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-[#1d1622] p-3 font-prose text-xs leading-relaxed text-ink">
+              <div className="mt-4">
+                <div className="mb-1.5 text-micro text-faint">第 {batchIdx} 章 · 实时正文（末尾预览）</div>
+                <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-surface2 p-4 font-prose text-small leading-[1.9] text-ink">
                   {batchText.slice(-1500)}
                 </pre>
               </div>
             )}
-          </section>
+          </Panel>
 
-          <div className="mt-5 flex items-center justify-between rounded-lg border border-line bg-elevated px-4 py-3">
-            <div className="text-xs text-muted">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-surface px-5 py-3.5">
+            <div className="text-small text-muted">
               {!confirmed
                 ? "确认后会把这三章固化成章纲占位行，正文必须按它写"
                 : missing.length > 0
@@ -549,33 +541,33 @@ export default function OpeningPage() {
                     : "三章已写完，抽取开篇契约后即可进入全书大纲"}
             </div>
             {!confirmed ? (
-              <span className="btn-ghost pointer-events-none text-2xs opacity-40">下一步：黄金三章 →</span>
+              <span className="btn-secondary btn-sm pointer-events-none opacity-40">下一步：黄金三章 →</span>
             ) : missing.length > 0 ? (
-              <Link href={`/projects/${id}/chapters/${missing[0]}`} className="btn-ghost text-2xs">
+              <Link href={`/projects/${id}/chapters/${missing[0]}`} className="btn-secondary btn-sm">
                 下一步：写第 {missing[0]} 章 →
               </Link>
             ) : canon ? (
-              <Link href={`/projects/${id}/outline`} className="btn-ghost text-2xs">
+              <Link href={`/projects/${id}/outline`} className="btn-secondary btn-sm">
                 下一步：全书大纲 →
               </Link>
             ) : (
-              <button className="btn-ghost text-2xs" onClick={extractCanon} disabled={canonBusy}>
+              <button className="btn-secondary btn-sm" onClick={extractCanon} disabled={canonBusy}>
                 {canonBusy ? "抽取中…" : "下一步：抽取开篇契约 →"}
               </button>
             )}
           </div>
-        </>
+        </div>
       )}
-    </main>
+    </>
   );
 }
 
 function Field({ label, value, sub }: { label: string; value: string; sub?: string }) {
   return (
     <div>
-      <div className="text-2xs text-muted">{label}</div>
-      <div className="mt-0.5 text-xs leading-relaxed text-ink">{value}</div>
-      {sub && <div className="mt-0.5 text-2xs text-muted/60">{sub}</div>}
+      <div className="text-micro text-faint">{label}</div>
+      <div className="mt-1 text-small leading-relaxed text-ink">{value}</div>
+      {sub && <div className="mt-1 text-micro text-faint">{sub}</div>}
     </div>
   );
 }

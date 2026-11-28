@@ -1,7 +1,8 @@
 "use client";
 
-import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
+
+import { PageHeader, Panel } from "@/components/ui/primitives";
 
 interface Term {
   id: number;
@@ -253,42 +254,40 @@ export default function TermsSettingsPage() {
   const enabledCount = terms.filter((t) => t.enabled).length;
 
   return (
-    <main className="mx-auto max-w-6xl px-6 py-10">
-      <div className="mb-6 flex flex-wrap items-baseline justify-between gap-3">
-        <div>
-          <Link href="/settings" className="text-2xs text-muted hover:text-ink">
-            ← 返回设置
-          </Link>
-          <h1 className="mt-2 font-ui text-xl font-semibold">名词替换</h1>
-          <p className="mt-1 max-w-3xl text-sm text-muted">
-            正文里出现现实品牌会让人出戏。这里维护一张词表：默认是全局规则，所有作品、所有写作链路（生成落库、手动清洗、压缩、去
-            AI 味、MCP 工具）共用，改完立刻生效；也可以选中某一本书给某几条换成本书专属的叫法，不影响别的书。命中情况也会进「质量」的
-            「现实专名」门禁。
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="chip">
-            {enabledCount} / {terms.length} 条启用
-          </span>
-          <button className="btn-ghost text-2xs" disabled={busy} onClick={() => void reset("builtin")}>
-            恢复内置默认
-          </button>
-          <button className="btn-ghost text-2xs" disabled={busy} onClick={() => void reset("all")}>
-            清空并重置
-          </button>
-        </div>
-      </div>
+    <div className="page py-10">
+      <PageHeader
+        kicker="设置 · 术语表"
+        title="名词替换"
+        desc="正文里出现现实品牌会让人出戏。这里维护一张词表：默认全局生效，所有写作链路共用，改完立刻生效；也可以给某一本书单独换叫法。命中情况同时进「质检」的现实专名门禁。"
+        actions={
+          <>
+            <span className="badge-muted">
+              {enabledCount} / {terms.length} 条启用
+            </span>
+            <button className="btn-quiet btn-sm" disabled={busy} onClick={() => void reset("builtin")}>
+              恢复内置默认
+            </button>
+            <button className="btn-quiet btn-sm" disabled={busy} onClick={() => void reset("all")}>
+              清空并重置
+            </button>
+          </>
+        }
+      />
 
       {toast && (
-        <div className={`mb-4 rounded-lg border px-3 py-2 text-sm ${toast.kind === "ok" ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-200" : "border-red-500/40 bg-red-500/10 text-red-200"}`}>
+        <div
+          className={`mb-5 rounded-lg border px-4 py-3 text-small ${
+            toast.kind === "ok" ? "border-ok/30 bg-ok/10 text-ok" : "border-danger/30 bg-danger/10 text-danger"
+          }`}
+        >
           {toast.text}
         </div>
       )}
 
-      <section className="card mb-4 flex flex-wrap items-center gap-3 p-3">
-        <span className="text-xs text-muted">作用域</span>
+      <div className="mb-5 flex flex-wrap items-center gap-3 rounded-xl border border-line bg-surface px-4 py-3">
+        <span className="shrink-0 text-micro font-semibold uppercase tracking-[0.14em] text-faint">作用域</span>
         <select
-          className="input h-8 w-72 text-xs"
+          className="input w-full max-w-[280px]"
           value={scopeProject}
           disabled={busy}
           onChange={(e) => {
@@ -303,18 +302,17 @@ export default function TermsSettingsPage() {
             </option>
           ))}
         </select>
-        <span className="text-2xs text-muted">
+        <span className="min-w-0 flex-1 text-micro leading-relaxed text-faint">
           {scopeProject
-            ? "现在编辑的是这本书的词表：新增的规则只对本书生效，给全局规则点「本书改叫法」就能单独换掉，删掉覆盖即恢复全局。"
+            ? "现在编辑的是这本书的词表：新增规则只对本书生效，给全局规则点「本书改叫法」即可单独换掉，删掉覆盖恢复全局。"
             : "现在编辑的是全局词表：所有作品共用。想只给某一本书换叫法，在上面选中那本书。"}
         </span>
-      </section>
+      </div>
 
-      <div className="grid gap-4 lg:grid-cols-[1fr_360px]">
-        <div className="space-y-4">
-          <section className="card p-3">
-            <h2 className="mb-2 px-1 text-xs font-medium text-muted">新增一条</h2>
-            <div className="grid gap-2 sm:grid-cols-[1fr_1fr_120px_auto]">
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_340px]">
+        <div className="space-y-5">
+          <Panel title="新增一条" desc="默认按字面量匹配；勾上「正则」才按正则解释，替换里可用 $1。">
+            <div className="grid gap-2 sm:grid-cols-[1fr_1fr_140px_auto]">
               <input
                 className="input"
                 placeholder="原文（如：华为，或正则 华为(手机|机)）"
@@ -334,7 +332,7 @@ export default function TermsSettingsPage() {
                 onChange={(e) => setDraft({ ...draft, tag: e.target.value })}
               />
               <div className="flex items-center gap-2">
-                <label className="flex items-center gap-1.5 text-2xs text-muted">
+                <label className="flex cursor-pointer select-none items-center gap-1.5 text-micro text-muted">
                   <input
                     type="checkbox"
                     checked={draft.isRegex}
@@ -342,21 +340,20 @@ export default function TermsSettingsPage() {
                   />
                   正则
                 </label>
-                <button className="btn-primary text-2xs" disabled={busy} onClick={() => void create()}>
+                <button className="btn-primary btn-sm" disabled={busy} onClick={() => void create()}>
                   添加
                 </button>
               </div>
             </div>
-            <p className="mt-2 px-1 text-2xs text-muted">
-              默认按字面量匹配（字会原样找）。要匹配「华为手机 / 华为机」这种，勾上正则写 `华为(手机|机)`，替换为 `华威$1`。
+            <p className="mt-3 text-micro leading-relaxed text-faint">
               顺序按表和优先级从上到下执行，所以具体说法放前面、笼统的放后面。
             </p>
-          </section>
+          </Panel>
 
-          <section className="card overflow-hidden">
-            <div className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2">
+          <Panel title="词表" bodyClass="p-0" actions={<span className="text-micro text-faint">{visible.length} 条</span>}>
+            <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3">
               <input
-                className="input h-8 w-56 text-xs"
+                className="input h-8 w-56"
                 placeholder="搜索原文 / 代称 / 标签"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
@@ -365,93 +362,93 @@ export default function TermsSettingsPage() {
                 {tags.map((t) => (
                   <button
                     key={t}
-                    className={`rounded-full border px-2.5 py-1 text-2xs ${
-                      tagFilter === t ? "border-primary/60 bg-primary/15 text-ink" : "border-line bg-elevated text-muted"
-                    }`}
                     onClick={() => setTagFilter(t)}
+                    className={`cursor-pointer rounded-full border px-2.5 py-1 text-micro transition-colors ${
+                      tagFilter === t
+                        ? "border-primary/60 bg-primary/15 text-ink"
+                        : "border-line bg-surface2 text-muted hover:text-ink2"
+                    }`}
                   >
                     {t}
                   </button>
                 ))}
               </div>
-              <span className="ml-auto text-2xs text-muted">{visible.length} 条</span>
             </div>
 
             {loading ? (
-              <p className="p-4 text-sm text-muted">加载中…</p>
+              <p className="px-4 py-6 text-small text-muted">加载中…</p>
             ) : visible.length === 0 ? (
-              <p className="p-4 text-sm text-muted">没有匹配的规则。</p>
+              <p className="px-4 py-6 text-small text-muted">没有匹配的规则。</p>
             ) : (
-              <div className="max-h-[560px] overflow-y-auto">
-                <table className="w-full text-sm">
-                  <thead className="sticky top-0 bg-surface text-2xs text-muted">
+              <div className="max-h-[600px] overflow-y-auto">
+                <table className="table">
+                  <thead className="sticky top-0 z-10 bg-surface text-micro text-faint">
                     <tr className="border-b border-line">
-                      <th className="px-3 py-2 text-left font-medium">原文</th>
-                      <th className="px-3 py-2 text-left font-medium">替换为</th>
-                      <th className="px-3 py-2 text-left font-medium">标签</th>
-                      <th className="px-3 py-2 text-left font-medium">启用</th>
-                      <th className="px-3 py-2 text-right font-medium">操作</th>
+                      <th className="px-4 py-2.5 text-left font-medium">原文</th>
+                      <th className="px-4 py-2.5 text-left font-medium">替换为</th>
+                      <th className="px-4 py-2.5 text-left font-medium">标签</th>
+                      <th className="px-4 py-2.5 text-left font-medium">启用</th>
+                      <th className="px-4 py-2.5 text-right font-medium">操作</th>
                     </tr>
                   </thead>
                   <tbody>
                     {visible.map((t) => {
                       const isEditing = editing?.id === t.id;
                       return (
-                        <tr key={t.id} className="border-b border-line/60 align-middle">
-                          <td className="px-3 py-2">
+                        <tr key={t.id} className="border-b border-line/60 align-middle transition-colors hover:bg-elevated/60">
+                          <td className="px-4 py-2.5">
                             {isEditing ? (
                               <input
-                                className="input h-8 text-xs"
+                                className="input h-8"
                                 value={editing.source}
                                 onChange={(e) => setEditing({ ...editing, source: e.target.value })}
                               />
                             ) : (
-                              <span className="font-mono text-xs">{t.source}</span>
+                              <span className="font-mono text-micro text-ink2">{t.source}</span>
                             )}
-                            {t.builtin && <span className="chip ml-2 px-1.5 py-0.5 text-[10px]">内置</span>}
-                            {t.isRegex && <span className="chip ml-1 px-1.5 py-0.5 text-[10px]">正则</span>}
-                            {t.scope === "project" && (
-                              <span className="chip ml-1 border-primary/50 px-1.5 py-0.5 text-[10px] text-primary">本书覆盖</span>
-                            )}
+                            {t.builtin && <span className="badge-muted ml-2">内置</span>}
+                            {t.isRegex && <span className="badge-muted ml-1">正则</span>}
+                            {t.scope === "project" && <span className="badge-primary ml-1">本书覆盖</span>}
                             {t.scope === "global" && scopeProject && t.overriddenByProject && (
-                              <span className="ml-1 text-[10px] text-amber-300/80">（本书已换叫法）</span>
+                              <span className="ml-1.5 text-2xs text-warn">（本书已换叫法）</span>
                             )}
                           </td>
-                          <td className="px-3 py-2">
+                          <td className="px-4 py-2.5">
                             {isEditing ? (
                               <input
-                                className="input h-8 text-xs"
+                                className="input h-8"
                                 value={editing.target}
                                 onChange={(e) => setEditing({ ...editing, target: e.target.value })}
                               />
                             ) : (
-                              <span className="text-xs">{t.target}</span>
+                              <span className="text-micro text-ink2">{t.target}</span>
                             )}
                           </td>
-                          <td className="px-3 py-2">
+                          <td className="px-4 py-2.5">
                             {isEditing ? (
                               <input
-                                className="input h-8 text-xs"
+                                className="input h-8"
                                 value={editing.tag}
                                 onChange={(e) => setEditing({ ...editing, tag: e.target.value })}
                               />
                             ) : (
-                              <span className="text-2xs text-muted">{t.tag}</span>
+                              <span className="text-micro text-muted">{t.tag}</span>
                             )}
                           </td>
-                          <td className="px-3 py-2">
+                          <td className="px-4 py-2.5">
                             <input
                               type="checkbox"
+                              className="cursor-pointer"
                               checked={t.enabled}
                               disabled={busy}
                               onChange={(e) => void patch(t.id, { enabled: e.target.checked })}
                             />
                           </td>
-                          <td className="px-3 py-2 text-right">
+                          <td className="px-4 py-2.5 text-right">
                             {isEditing ? (
                               <span className="inline-flex gap-1">
                                 <button
-                                  className="btn-primary px-2 py-1 text-2xs"
+                                  className="btn-primary btn-sm"
                                   disabled={busy}
                                   onClick={async () => {
                                     const okk = await patch(t.id, {
@@ -465,7 +462,7 @@ export default function TermsSettingsPage() {
                                 >
                                   保存
                                 </button>
-                                <button className="btn-quiet px-2 py-1 text-2xs" onClick={() => setEditing(null)}>
+                                <button className="btn-quiet btn-sm" onClick={() => setEditing(null)}>
                                   取消
                                 </button>
                               </span>
@@ -473,7 +470,7 @@ export default function TermsSettingsPage() {
                               <span className="inline-flex gap-1">
                                 {t.scope === "global" && scopeProject && (
                                   <button
-                                    className="btn-quiet px-2 py-1 text-2xs text-primary"
+                                    className="btn-quiet btn-sm text-primary"
                                     disabled={busy || Boolean(t.overriddenByProject)}
                                     title={t.overriddenByProject ? "本书已经覆盖过这条" : "给这本书单独换一个叫法"}
                                     onClick={() => void makeOverride(t)}
@@ -482,7 +479,7 @@ export default function TermsSettingsPage() {
                                   </button>
                                 )}
                                 <button
-                                  className="btn-quiet px-2 py-1 text-2xs"
+                                  className="btn-quiet btn-sm"
                                   onClick={() =>
                                     setEditing({
                                       id: t.id,
@@ -496,7 +493,7 @@ export default function TermsSettingsPage() {
                                   编辑
                                 </button>
                                 <button
-                                  className="btn-quiet px-2 py-1 text-2xs text-red-300 hover:text-red-200"
+                                  className="btn-quiet btn-sm text-danger hover:text-danger"
                                   disabled={busy}
                                   onClick={() => void remove(t.id)}
                                 >
@@ -512,56 +509,61 @@ export default function TermsSettingsPage() {
                 </table>
               </div>
             )}
-          </section>
+          </Panel>
         </div>
 
-        <aside className="space-y-4">
-          <section className="card p-3">
-            <h2 className="mb-2 px-1 text-xs font-medium text-muted">试改一段</h2>
+        <aside className="space-y-5">
+          <Panel
+            title="试改一段"
+            actions={
+              <button className="btn-primary btn-sm" disabled={previewBusy} onClick={() => void runPreview()}>
+                {previewBusy ? "试改中…" : "试改"}
+              </button>
+            }
+          >
             <textarea
-              className="input min-h-[140px] font-prose text-sm leading-relaxed"
+              className="input min-h-[140px] font-prose text-body leading-[1.9]"
               value={previewIn}
               onChange={(e) => setPreviewIn(e.target.value)}
             />
-            <div className="mt-2 flex items-center justify-between">
-              <span className="text-2xs text-muted">用当前词表跑一遍，不会写库</span>
-              <button className="btn-primary text-2xs" disabled={previewBusy} onClick={() => void runPreview()}>
-                {previewBusy ? "试改中…" : "试改"}
-              </button>
-            </div>
+            <p className="mt-2 text-micro text-faint">用当前词表跑一遍，不会写库。</p>
             {preview && (
               <div className="mt-3 space-y-2">
-                <div className="rounded-lg border border-line bg-[#1d1622] p-2 text-sm leading-relaxed">{preview.output}</div>
-                <p className="text-2xs text-muted">命中 {preview.count} 处</p>
+                <div className="inset p-3 font-prose text-small leading-[1.9] text-ink2">{preview.output}</div>
+                <p className="text-micro text-muted">
+                  命中 <span className="tabular-nums text-ink">{preview.count}</span> 处
+                </p>
                 {preview.hits.length > 0 && (
                   <ul className="space-y-1">
                     {preview.hits.map((h) => (
-                      <li key={`${h.source}-${h.tag}`} className="flex items-center justify-between gap-2 text-2xs text-muted">
+                      <li
+                        key={`${h.source}-${h.tag}`}
+                        className="flex items-center justify-between gap-2 text-micro text-muted"
+                      >
                         <span className="font-mono">{h.source}</span>
-                        <span>→ {h.target}</span>
-                        <span>×{h.count}</span>
+                        <span className="truncate">→ {h.target}</span>
+                        <span className="shrink-0 tabular-nums">×{h.count}</span>
                       </li>
                     ))}
                   </ul>
                 )}
               </div>
             )}
-          </section>
+          </Panel>
 
-          <section className="card p-3 text-2xs leading-relaxed text-muted">
-            <h2 className="mb-1.5 px-1 text-xs font-medium text-muted">说明</h2>
-            <ul className="list-disc space-y-1 pl-5">
+          <Panel title="说明">
+            <ul className="space-y-2 text-micro leading-relaxed text-muted">
               <li>默认全局：换一本书、换一个项目都用这张表；在顶部选中某本书可以只改那本书的叫法。</li>
               <li>本书覆盖优先于全局：同一「原文」本书有覆盖时只用本书的；删掉覆盖即回到全局叫法。</li>
               <li>执行顺序按优先级从上到下：先写具体说法（华为手机），再写笼统的（华为）。</li>
               <li>新增的普通词默认按字面量匹配，不用转义；勾「正则」才按正则解释。</li>
               <li>停用（取消勾选）只是不替换，不会删规则；「清空并重置」会删掉自定义规则。</li>
               <li>已经写好的章节不会自动回改，需要重新清洗或重新生成才会用上新词表。</li>
-              <li>词表外的专名不会被删，交给「质量」里的 27 现实专名门禁提醒。</li>
+              <li>词表外的专名不会被删，交给「质检」里的现实专名门禁提醒。</li>
             </ul>
-          </section>
+          </Panel>
         </aside>
       </div>
-    </main>
+    </div>
   );
 }

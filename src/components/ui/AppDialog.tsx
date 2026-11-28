@@ -199,29 +199,29 @@ export function DialogHost() {
         role="dialog"
         aria-modal="true"
         aria-label={state.title}
-        className="w-full max-w-md overflow-hidden rounded-xl2 border border-line bg-elevated shadow-card"
+        className="w-full max-w-[440px] overflow-hidden rounded-xl border border-lineStrong bg-elevated shadow-pop"
         style={{ animation: "dialogRiseIn 140ms ease-out" }}
         onMouseDown={(e) => e.stopPropagation()}
       >
-        <div className="flex items-start gap-3 px-5 pt-5">
+        <div className="flex items-start gap-3.5 px-6 pt-6">
           <span
             aria-hidden
-            className={`mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-full text-xs font-medium ${
+            className={`mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-full text-small font-semibold ${
               state.danger ? "bg-danger/15 text-danger" : "bg-primary/15 text-primary"
             }`}
           >
             {state.danger ? "!" : "i"}
           </span>
           <div className="min-w-0 flex-1">
-            <h2 className="text-sm font-medium text-ink">{state.title}</h2>
-            <p className="mt-1.5 whitespace-pre-wrap break-words text-xs leading-relaxed text-muted">
+            <h2 className="text-h3 font-semibold text-ink">{state.title}</h2>
+            <p className="mt-2 whitespace-pre-wrap break-words text-small leading-[1.75] text-ink2">
               {state.message}
             </p>
           </div>
         </div>
 
         {state.kind === "prompt" ? (
-          <div className="px-5 pt-4">
+          <div className="px-6 pt-4">
             <input
               ref={inputRef}
               value={draft}
@@ -232,16 +232,16 @@ export function DialogHost() {
           </div>
         ) : null}
 
-        <div className="mt-5 flex items-center justify-end gap-2 border-t border-line/70 px-5 py-3">
+        <div className="mt-6 flex items-center justify-end gap-2 border-t border-line bg-surface2/50 px-6 py-3.5">
           {state.cancelText ? (
-            <button ref={cancelRef} type="button" className="btn-ghost" onClick={() => settle(cancelValue(state))}>
+            <button ref={cancelRef} type="button" className="btn-secondary" onClick={() => settle(cancelValue(state))}>
               {state.cancelText}
             </button>
           ) : null}
           <button
             ref={okayRef}
             type="button"
-            className={state.danger ? "btn-primary !bg-danger hover:!bg-danger/90" : "btn-primary"}
+            className={state.danger ? "btn-danger" : "btn-primary"}
             onClick={() => settle(state.kind === "prompt" ? draft.trim() : true)}
           >
             {state.confirmText}

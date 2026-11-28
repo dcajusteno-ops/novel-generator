@@ -1,7 +1,8 @@
 "use client";
 
-import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
+
+import { PageHeader, Panel } from "@/components/ui/primitives";
 
 interface ImageView {
   provider: "pollinations" | "cloudflare";
@@ -115,255 +116,249 @@ export default function ImageSettingsPage() {
   }
 
   return (
-    <main className="mx-auto max-w-4xl px-6 py-10">
-      <div className="mb-6 flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <Link href="/settings" className="text-2xs text-muted hover:text-ink">
-            ← 模型配置
-          </Link>
-          <h1 className="mt-2 font-ui text-xl font-semibold">生图 API 配置</h1>
-          <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
-            封面提示词由小说信息自动生成，这里只选「用哪家生图」。两家都有免费额度，默认 Pollinations 无需任何 Key。
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          {view?.source === "db" && <span className="chip">已保存在本地</span>}
-          {view?.source === "env" && <span className="chip">来自环境变量</span>}
-        </div>
-      </div>
+    <div className="page py-10">
+      <PageHeader
+        kicker="设置"
+        title="生图 API"
+        desc="封面提示词由小说信息自动生成，这里只选「用哪家生图」。两家都有免费额度，默认 Pollinations 无需任何 Key。"
+        actions={
+          <>
+            {view?.source === "db" && <span className="badge-muted">已保存在本地</span>}
+            {view?.source === "env" && <span className="badge-muted">来自环境变量</span>}
+          </>
+        }
+      />
 
       {toast && (
         <div
-          className={`mb-4 rounded-lg border px-3 py-2 text-xs ${
+          className={`mb-5 rounded-lg border px-4 py-3 text-small ${
             toast.kind === "ok"
-              ? "border-ok/40 bg-ok/10 text-ok"
-              : "border-danger/40 bg-danger/10 text-danger"
+              ? "border-ok/30 bg-ok/10 text-ok"
+              : "border-danger/30 bg-danger/10 text-danger"
           }`}
         >
           {toast.text}
         </div>
       )}
 
-      <div className="grid gap-2 sm:grid-cols-2">
+      <div className="grid gap-3 sm:grid-cols-2">
         <button
           onClick={() => setProvider("pollinations")}
-          className={`rounded-xl2 border p-4 text-left transition-colors ${
+          className={`cursor-pointer rounded-xl border p-5 text-left transition-colors ${
             provider === "pollinations"
-              ? "border-primary bg-primary/10"
-              : "border-line bg-surface hover:border-primary/50"
+              ? "border-primary/60 bg-primary/10"
+              : "border-line bg-surface hover:border-lineStrong"
           }`}
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="text-sm font-medium text-ink">Pollinations</span>
-            <span className="rounded-full border border-ok/35 px-2 py-0.5 text-[10px] text-ok">免费 · 无需 Key</span>
+            <span className="text-h3 font-medium text-ink">Pollinations</span>
+            <span className="badge-ok">免费 · 无需 Key</span>
           </div>
-          <p className="mt-1 text-2xs leading-relaxed text-muted">
+          <p className="mt-2 text-small leading-relaxed text-muted">
             开箱即用，直接根据提示词出图。匿名约 45 秒 1 张，右下角带小水印；配置免费账号 Token 可提升额度。
           </p>
-          <div className="mt-2 text-[10px] text-muted/55">
-            {view?.provider === "pollinations" ? "当前使用中" : "点击切换"}
+          <div className="mt-3 text-micro text-faint">
+            {view?.provider === "pollinations" ? "✓ 当前使用中" : "点击切换"}
           </div>
         </button>
 
         <button
           onClick={() => setProvider("cloudflare")}
-          className={`rounded-xl2 border p-4 text-left transition-colors ${
+          className={`cursor-pointer rounded-xl border p-5 text-left transition-colors ${
             provider === "cloudflare"
-              ? "border-primary bg-primary/10"
-              : "border-line bg-surface hover:border-primary/50"
+              ? "border-primary/60 bg-primary/10"
+              : "border-line bg-surface hover:border-lineStrong"
           }`}
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="text-sm font-medium text-ink">Cloudflare Workers AI</span>
-            <span className="rounded-full border border-primary/40 px-2 py-0.5 text-[10px] text-primary">
-              免费日额度 · 无水印
-            </span>
+            <span className="text-h3 font-medium text-ink">Cloudflare Workers AI</span>
+            <span className="badge-primary">免费日额度 · 无水印</span>
           </div>
-          <p className="mt-1 text-2xs leading-relaxed text-muted">
+          <p className="mt-2 text-small leading-relaxed text-muted">
             用 FLUX.1 schnell 出图，免费 Neurons 额度每天重置，个人做封面一般够用；需要 Account ID 和 API Token。
           </p>
-          <div className="mt-2 text-[10px] text-muted/55">
-            {view?.provider === "cloudflare" ? "当前使用中" : "点击切换"}
+          <div className="mt-3 text-micro text-faint">
+            {view?.provider === "cloudflare" ? "✓ 当前使用中" : "点击切换"}
           </div>
         </button>
       </div>
 
-      <div className="mt-4 grid gap-4 lg:grid-cols-[1fr_320px]">
-        <section className="card p-5">
+      <div className="mt-5 grid gap-5 lg:grid-cols-[minmax(0,1fr)_340px]">
+        <Panel
+          title={provider === "pollinations" ? "Pollinations 设置" : "Cloudflare Workers AI 设置"}
+          desc={
+            provider === "pollinations"
+              ? "全部可留空。留空 Token 时继续使用匿名免费额度；模型默认 flux。"
+              : undefined
+          }
+          actions={
+            <>
+              <button className="btn-primary btn-sm" onClick={save} disabled={busy || testing}>
+                {busy ? "保存中…" : "保存配置"}
+              </button>
+              <button className="btn-secondary btn-sm" onClick={runTest} disabled={busy || testing}>
+                {testing ? "测试中…" : "测试生图"}
+              </button>
+            </>
+          }
+        >
           {provider === "pollinations" ? (
             <>
-              <h2 className="text-sm font-medium text-ink">Pollinations 设置</h2>
-              <p className="mt-1 text-2xs text-muted">
-                全部可留空。留空 Token 时继续使用匿名免费额度；模型默认 flux。
-              </p>
-
-              <div className="mt-4">
-                <label className="label" htmlFor="poll-token">
-                  Token（可选）
-                </label>
-                <input
-                  id="poll-token"
-                  type="password"
-                  className="input"
-                  value={pollToken}
-                  onChange={(e) => setPollToken(e.target.value)}
-                  placeholder={
-                    view?.pollinations.hasToken
-                      ? `${view.pollinations.tokenMasked}（已保存，留空表示不修改）`
-                      : "留空 = 匿名免费；注册 Token 可提升额度"
-                  }
-                />
-              </div>
-
-              <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              <div className="grid gap-4">
                 <div>
-                  <label className="label" htmlFor="poll-model">
-                    模型
-                  </label>
-                  <select
-                    id="poll-model"
-                    className="input"
-                    value={pollModel}
-                    onChange={(e) => setPollModel(e.target.value)}
-                  >
-                    <option value="flux">flux（质量更好）</option>
-                    <option value="turbo">turbo（速度更快）</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="label" htmlFor="poll-base">
-                    Base URL（进阶）
+                  <label className="label" htmlFor="poll-token">
+                    Token（可选）
                   </label>
                   <input
-                    id="poll-base"
+                    id="poll-token"
+                    type="password"
                     className="input"
-                    value={pollBaseUrl}
-                    onChange={(e) => setPollBaseUrl(e.target.value)}
-                    placeholder="https://image.pollinations.ai"
+                    value={pollToken}
+                    onChange={(e) => setPollToken(e.target.value)}
+                    placeholder={
+                      view?.pollinations.hasToken
+                        ? `${view.pollinations.tokenMasked}（已保存，留空表示不修改）`
+                        : "留空 = 匿名免费；注册 Token 可提升额度"
+                    }
                   />
                 </div>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div>
+                    <label className="label" htmlFor="poll-model">
+                      模型
+                    </label>
+                    <select
+                      id="poll-model"
+                      className="input"
+                      value={pollModel}
+                      onChange={(e) => setPollModel(e.target.value)}
+                    >
+                      <option value="flux">flux（质量更好）</option>
+                      <option value="turbo">turbo（速度更快）</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="label" htmlFor="poll-base">
+                      Base URL（进阶）
+                    </label>
+                    <input
+                      id="poll-base"
+                      className="input"
+                      value={pollBaseUrl}
+                      onChange={(e) => setPollBaseUrl(e.target.value)}
+                      placeholder="https://image.pollinations.ai"
+                    />
+                  </div>
+                </div>
               </div>
+              <p className="mt-4 text-micro text-faint">匿名免费额度约 45 秒 1 张。</p>
             </>
           ) : (
             <>
-              <h2 className="text-sm font-medium text-ink">Cloudflare Workers AI 设置</h2>
-              <p className="mt-1 text-2xs leading-relaxed text-muted">
+              <p className="mb-4 text-small leading-relaxed text-muted">
                 到 Cloudflare 控制台创建具备 <span className="text-ink">Workers AI</span> 权限的 API Token，并复制
                 Account ID。密钥只存在本机数据库，不会经过第三方中转。
               </p>
-
-              <div className="mt-4">
-                <label className="label" htmlFor="cf-account">
-                  Account ID
-                </label>
-                <input
-                  id="cf-account"
-                  className="input"
-                  value={cfAccountId}
-                  onChange={(e) => setCfAccountId(e.target.value)}
-                  placeholder="在 Cloudflare 控制台右侧或 Workers AI 页面复制"
-                />
+              <div className="grid gap-4">
+                <div>
+                  <label className="label" htmlFor="cf-account">
+                    Account ID
+                  </label>
+                  <input
+                    id="cf-account"
+                    className="input"
+                    value={cfAccountId}
+                    onChange={(e) => setCfAccountId(e.target.value)}
+                    placeholder="在 Cloudflare 控制台右侧或 Workers AI 页面复制"
+                  />
+                </div>
+                <div>
+                  <label className="label" htmlFor="cf-token">
+                    API Token
+                  </label>
+                  <input
+                    id="cf-token"
+                    type="password"
+                    className="input"
+                    value={cfToken}
+                    onChange={(e) => setCfToken(e.target.value)}
+                    placeholder={
+                      view?.cloudflare.hasToken
+                        ? `${view.cloudflare.apiTokenMasked}（已保存，留空表示不修改）`
+                        : "粘贴 Workers AI 权限的 API Token"
+                    }
+                  />
+                </div>
+                <div>
+                  <label className="label" htmlFor="cf-model">
+                    模型
+                  </label>
+                  <select
+                    id="cf-model"
+                    className="input"
+                    value={cfModel}
+                    onChange={(e) => setCfModel(e.target.value)}
+                  >
+                    {CF_MODELS.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="mt-1.5 text-micro leading-relaxed text-faint">
+                    FLUX schnell 输出 1024×1024，封面展示时会自动裁成竖版。免费额度按 Neurons 每日重置。
+                  </p>
+                </div>
               </div>
 
-              <div className="mt-3">
-                <label className="label" htmlFor="cf-token">
-                  API Token
-                </label>
-                <input
-                  id="cf-token"
-                  type="password"
-                  className="input"
-                  value={cfToken}
-                  onChange={(e) => setCfToken(e.target.value)}
-                  placeholder={
-                    view?.cloudflare.hasToken
-                      ? `${view.cloudflare.apiTokenMasked}（已保存，留空表示不修改）`
-                      : "粘贴 Workers AI 权限的 API Token"
-                  }
-                />
-              </div>
-
-              <div className="mt-3">
-                <label className="label" htmlFor="cf-model">
-                  模型
-                </label>
-                <select
-                  id="cf-model"
-                  className="input"
-                  value={cfModel}
-                  onChange={(e) => setCfModel(e.target.value)}
-                >
-                  {CF_MODELS.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
-                <p className="mt-1 text-[10px] leading-relaxed text-muted/60">
-                  FLUX schnell 输出 1024×1024，封面展示时会自动裁成竖版。免费额度按 Neurons 每日重置。
-                </p>
-              </div>
-
-              <div className="mt-3 rounded-lg border border-warn/35 bg-warn/8 px-3 py-2 text-[10px] leading-relaxed text-warn/90">
+              <div className="mt-4 rounded-lg border border-warn/30 bg-warn/10 px-3.5 py-3 text-micro leading-relaxed text-warn">
                 注意：不要选 R2 / S3 模板，也不要使用 S3 访问密钥。必须创建带
                 <span className="mx-1 text-ink">Workers AI</span>
                 权限的 API Token，否则调用会返回 401/403。
               </div>
-
-              <div className="mt-2 rounded-lg border border-line bg-elevated px-3 py-2 text-[10px] leading-relaxed text-muted/70">
-                获取方式：Cloudflare Dashboard → My Profile → API Tokens → Create Token → Custom token →
-                Account 权限选 <span className="text-ink">Workers AI（Read 或 Edit）</span>；Account ID 在
-                Workers &amp; Pages 或 Workers AI 页面右侧可以找到。
+              <div className="mt-2 rounded-lg border border-line bg-surface2 px-3.5 py-3 text-micro leading-relaxed text-muted">
+                获取方式：Cloudflare Dashboard → My Profile → API Tokens → Create Token → Custom token → Account 权限选{" "}
+                <span className="text-ink">Workers AI（Read 或 Edit）</span>；Account ID 在 Workers &amp; Pages 或 Workers AI
+                页面右侧可以找到。
               </div>
             </>
           )}
+        </Panel>
 
-          <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-line pt-4">
-            <button className="btn-primary text-2xs" onClick={save} disabled={busy || testing}>
-              {busy ? "保存中…" : "保存配置"}
-            </button>
-            <button className="btn-ghost text-2xs" onClick={runTest} disabled={busy || testing}>
-              {testing ? "测试中…" : "测试生图"}
-            </button>
-            <span className="text-2xs text-muted/50">
-              {provider === "pollinations" ? "匿名免费额度约 45 秒 1 张" : "免费额度按 Cloudflare 账号计算"}
-            </span>
-          </div>
-        </section>
-
-        <aside className="space-y-3">
-          <section className="card p-4">
-            <h2 className="text-xs font-medium text-muted">测试结果</h2>
-            {!test && <p className="mt-2 text-2xs text-muted/55">点「测试生图」会生成一张小图，不会覆盖作品封面。</p>}
+        <aside className="space-y-5">
+          <Panel title="测试结果" desc={!test ? "点「测试生图」会生成一张小图，不会覆盖作品封面。" : undefined}>
             {test && (
-              <div className="mt-2">
+              <div>
                 <img
                   src={test.dataUrl}
                   alt="生图测试结果"
                   className="max-h-72 w-full rounded-lg border border-line object-contain"
                 />
-                <div className="mt-2 space-y-0.5 text-2xs text-muted">
-                  <div>供应商：<span className="text-ink">{test.provider}</span></div>
-                  <div>模型：<span className="text-ink">{test.model}</span></div>
+                <div className="mt-3 space-y-1 text-micro text-muted">
                   <div>
+                    供应商：<span className="text-ink2">{test.provider}</span>
+                  </div>
+                  <div>
+                    模型：<span className="text-ink2">{test.model}</span>
+                  </div>
+                  <div className="tabular-nums">
                     {Math.round(test.bytes / 1024)} KB · {test.ms} ms
                   </div>
                 </div>
               </div>
             )}
-          </section>
+          </Panel>
 
-          <section className="card p-4">
-            <h2 className="text-xs font-medium text-muted">封面会怎么用</h2>
-            <ol className="mt-2 list-decimal space-y-1 pl-4 text-2xs leading-relaxed text-muted/70">
-              <li>读取书名、题材、故事、主角和世界设定。</li>
-              <li>由文本模型自动写英文封面提示词。</li>
-              <li>用这里选定的生图 API 出图，存到本地。</li>
-              <li>首页和工作台自动显示，可随时换一张。</li>
+          <Panel title="封面会怎么用">
+            <ol className="space-y-2 text-small leading-relaxed text-muted">
+              <li>1. 读取书名、题材、故事、主角和世界设定。</li>
+              <li>2. 由文本模型自动写英文封面提示词。</li>
+              <li>3. 用这里选定的生图 API 出图，存到本地。</li>
+              <li>4. 首页和工作台自动显示，可随时换一张。</li>
             </ol>
-          </section>
+          </Panel>
         </aside>
       </div>
-    </main>
+    </div>
   );
 }

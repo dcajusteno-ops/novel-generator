@@ -1,9 +1,10 @@
 "use client";
 import { dialogAlert, dialogConfirm, dialogPrompt } from "@/components/ui/AppDialog.tsx";
+import { EmptyState, PageHeader, Panel, ProgressBar, Stat } from "@/components/ui/primitives";
 
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { ChapterPreview } from "../chapter-preview";
 
 interface Item {
@@ -81,13 +82,21 @@ function fmtDuration(ms: number): string {
   return m ? `${h} 小时 ${m} 分钟` : `${h} 小时`;
 }
 
-const STATUS_LABEL: Record<string, string> = {
-  planned: "待写",
-  pending_text: "待写",
-  derived: "已写",
-  needs_resync: "需同步",
-  confirmed: "已确认",
+/** 章节状态：中文 + 徽标配色，别在行里直出英文状态 */
+const STATUS_META: Record<string, { label: string; cls: string }> = {
+  planned: { label: "待写", cls: "badge-muted" },
+  pending_text: { label: "待写", cls: "badge-muted" },
+  derived: { label: "已完成", cls: "badge-ok" },
+  needs_resync: { label: "待审阅", cls: "badge-warn" },
+  confirmed: { label: "已完成", cls: "badge-ok" },
 };
+
+/** 没落字的章按章纲状态；已落字算完成；章末结算未对平的要审阅 */
+function chapterStatus(c: Item): { label: string; cls: string } {
+  if (c.settleStatus === "unresolved") return { label: "待审阅", cls: "badge-warn" };
+  if (c.wordCount > 300) return { label: "已完成", cls: "badge-ok" };
+  return STATUS_META[c.status] ?? { label: "待写", cls: "badge-muted" };
+}
 
 function shortTime(ts: number): string {
   return new Date(ts).toLocaleString("zh-CN", {
@@ -719,427 +728,536 @@ export default function ChaptersPage() {
     state?.volumes.find((v) => from >= v.from && from <= v.to) ??
     state?.volumes.find((v) => v.from >= from);
 
+  // 正在写的章号：一键生成看 bodyIdx，自动巡航看 autoCurrent；只用于行内「生成中」徽标
+  const writingIdx = bodyBusy ? bodyIdx : autoBusy && autoCurrent > 0 ? autoCurrent : null;
+
   return (
-    <main className="mx-auto max-w-5xl px-6 py-8">
-      <div className="mb-5">
-        <Link href={`/projects/${id}`} className="text-2xs text-muted hover:text-ink">
-          ← 工作台
-        </Link>
-        <h1 className="mt-2 font-ui text-xl font-semibold">章纲</h1>
-        <p className="mt-1 text-xs text-muted">
-          每 10 章一批，按卷自动切批。连续 3 章无爽点、连续 3 章断章同式、到期伏笔没回收、目标重复——任一命中整批打回。
-        </p>
-      </div>
-
-      {alignment ? (
-        <AlignPanel data={alignment} onFix={fixAlignment} busy={fixBusy} onRefresh={load} />
-      ) : null}
-
-      <div className="mb-3 flex flex-wrap items-end gap-3 rounded-lg border border-line bg-elevated px-4 py-3">
-        <div>
-          <label className="label" htmlFor="from">
-            从
-          </label>
-          <input
-            id="from"
-            type="number"
-            min={4}
-            max={total}
-            className="input w-24"
-            value={from}
-            onChange={(e) => {
-              rangeTouched.current = true;
-              setFrom(Number(e.target.value));
-            }}
-          />
-        </div>
-        <div>
-          <label className="label" htmlFor="to">
-            到
-          </label>
-          <input
-            id="to"
-            type="number"
-            min={from}
-            max={total}
-            className="input w-24"
-            value={to}
-            onChange={(e) => {
-              rangeTouched.current = true;
-              setTo(Number(e.target.value));
-            }}
-          />
-        </div>
-        <button className="btn-primary" onClick={generate} disabled={busy || bodyBusy || autoBusy}>
-          {busy ? "生成中…" : "生成这一段章纲"}
-        </button>
-        <button className="btn-ghost text-2xs" onClick={applyAutoRange} disabled={!state || busy || bodyBusy || autoBusy}>
-          自动匹配
-        </button>
-        <div className="ml-auto text-right">
-          <div className="text-2xs text-muted">
-            已排 {state?.planned ?? 0} / {total} 章
-            <span className="ml-1 text-muted/50">（含黄金三章）</span>
-          </div>
-          <div className="mt-0.5 text-2xs text-ok">
-            全书 {(statsWords ?? totalWords).toLocaleString("zh-CN")} 字
-          </div>
-          {rangeVolume && (
-            <div className="mt-0.5 text-2xs text-primary/80">
-              本段落在第 {rangeVolume.idx} 卷《{rangeVolume.title}》（{rangeVolume.from}–{rangeVolume.to} 章）
-            </div>
-          )}
-        </div>
-      </div>
-
-      <div className="mb-4 rounded-lg border border-primary/30 bg-primary/6 px-4 py-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="min-w-0 flex-1">
-            <div className="text-xs text-ink">一键生成正文</div>
-            <div className="mt-0.5 text-2xs leading-relaxed text-muted">
-              {nextWrite
-                ? `从第 ${nextWrite.chapterIdx} 章开始连续生成`
-                : planComplete
-                  ? "所有章节的正文都已写完"
-                  : "当前章纲已写完，将自动排下一段章纲再写"}
-              {bodyIdx ? ` · 正在写第 ${bodyIdx} 章（约 ${bodyChars} 字）` : ""}
-              <span className="ml-1 text-muted/60">· 跨卷会自动补齐下一卷卷纲与章纲</span>
-              <span
-                className="ml-1 text-muted/60"
-                title="一章写完会跑章末结算与质量门禁；结算没对平、必达点没落地、事实冲突、视角乱切、结尾截断、开头无冲突时，会自动按右侧未达成项把这章重写一遍（每章最多一次）"
-              >
-                · 结算/门禁没过会自动重写一遍
-              </span>
-            </div>
-          </div>
-          <select
-            className="input w-24 py-1 text-2xs"
-            value={bodyCount}
-            onChange={(e) => setBodyCount(Number(e.target.value))}
-            disabled={bodyBusy}
-            aria-label="本次连续生成章数"
-          >
-            {[1, 2, 3, 5].map((n) => (
-              <option key={n} value={n}>
-                {n} 章
-              </option>
-            ))}
-          </select>
-          {bodyBusy ? (
-            <button className="btn-ghost text-2xs" onClick={stopBody}>
-              停止
-            </button>
-          ) : (
-            <button className="btn-primary text-2xs" onClick={generateBody} disabled={!canBatch || busy || autoBusy}>
-              一键生成
-            </button>
-          )}
-          {settlePending > 0 && (
+    <main>
+      <PageHeader
+        back={{ href: `/projects/${id}`, label: "工作台" }}
+        title="章纲与正文"
+        desc="每 10 章一批，按卷自动切批。连续 3 章无爽点、连续 3 章断章同式、到期伏笔没回收、目标重复——任一命中整批打回。"
+        actions={
+          <>
             <button
-              className="btn-ghost text-2xs"
-              onClick={settleUnresolved}
-              disabled={settleBusy || bodyBusy || autoBusy || busy}
-              title="对未对平的章逐章重结算：抽状态卡 → 对账 → 必要时补写 → 复抽确认"
+              className="btn-quiet btn-sm"
+              onClick={applyAutoRange}
+              disabled={!state || busy || bodyBusy || autoBusy}
             >
-              {settleBusy ? "结算中…" : `待结算（${settlePending}）`}
+              自动匹配
             </button>
-          )}
-        </div>
-        {bodyError && (
-          <div className="mt-2 rounded-lg border border-danger/40 bg-danger/10 px-3 py-1.5 text-2xs text-danger">
-            {bodyError}
-          </div>
-        )}
-        {bodyNotice && !bodyError && (
-          <div className="mt-2 rounded-lg border border-ok/30 bg-ok/10 px-3 py-1.5 text-2xs text-ok">
-            {bodyNotice}
-          </div>
-        )}
-        {settleNotice && !bodyError && (
-          <div className="mt-2 rounded-lg border border-ok/30 bg-ok/10 px-3 py-1.5 text-2xs text-ok">
-            {settleNotice}
-          </div>
-        )}
-        {bodyLiveText && (
-          <div className="mt-2">
-            <div className="mb-1 text-[10px] text-muted">
-              第 {bodyIdx ?? ""} 章 · 实时写入（末尾自动跟随，向上滚动可回看）
-            </div>
-            <pre
-              ref={liveRef}
-              onScroll={() => {
-                const el = liveRef.current;
-                if (!el) return;
-                liveFollow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
-              }}
-              className="max-h-56 overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-[#1d1622] p-3 font-prose text-[13px] leading-relaxed text-ink/90"
-            >
-              {bodyLiveText}
-            </pre>
-          </div>
-        )}
-      </div>
-
-      <div className="mb-4 rounded-lg border border-accent/35 bg-accent/6 px-4 py-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="min-w-0 flex-1">
-            <div className="text-xs text-ink">自动巡航</div>
-            <div className="mt-0.5 text-2xs leading-relaxed text-muted">
-              以「写到第 N 章」为目标，内部每 10 章一批自动继续；可随时停止，也可以离开页面。
-            </div>
-            <div className="mt-0.5 text-[10px] leading-relaxed text-muted/55">
-              目标会保存下来，下次打开页面继续沿用；缺章纲、缺卷纲会自动补。
-            </div>
-            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-2xs text-muted/70">
-              <span>总章数 {total}</span>
-              <input
-                type="number"
-                min={1}
-                max={120}
-                className="input w-14 py-0.5 text-2xs"
-                value={extendCount}
-                onChange={(e) => setExtendCount(Number(e.target.value))}
-                disabled={extendBusy || autoBusy || bodyBusy}
-                aria-label="追加章节数"
-              />
-              <button
-                className="btn-ghost px-2 py-0.5 text-2xs"
-                onClick={extendBook}
-                disabled={extendBusy || autoBusy || bodyBusy || busy}
-              >
-                {extendBusy ? "追加中…" : "追加章节"}
+            <button className="btn-primary" onClick={generate} disabled={busy || bodyBusy || autoBusy}>
+              {busy ? "生成中…" : "生成这一段章纲"}
+            </button>
+            {bodyBusy ? (
+              <button className="btn-ghost" onClick={stopBody}>
+                停止
               </button>
-              {extendError && <span className="text-[10px] text-danger">{extendError}</span>}
+            ) : (
+              <button className="btn-secondary" onClick={generateBody} disabled={!canBatch || busy || autoBusy}>
+                一键生成
+              </button>
+            )}
+            {autoBusy ? (
+              <button className="btn-ghost" onClick={stopAutopilot}>
+                停止巡航
+              </button>
+            ) : (
+              <button className="btn-secondary" onClick={startAutopilot} disabled={!state || busy || bodyBusy}>
+                开始自动巡航
+              </button>
+            )}
+          </>
+        }
+      />
+
+      <div className="space-y-5">
+        {error && (
+          <div className="rounded-lg border border-danger/35 bg-danger/10 px-4 py-2.5 text-small text-danger">{error}</div>
+        )}
+        {notice && (
+          <div className="rounded-lg border border-ok/30 bg-ok/10 px-4 py-2.5 text-small text-ok">{notice}</div>
+        )}
+
+        {alignment ? (
+          <AlignPanel data={alignment} onFix={fixAlignment} busy={fixBusy} onRefresh={load} />
+        ) : null}
+
+        {/* ---------- 批量排章：参数 + 一键生成 + 自动巡航 ---------- */}
+        <Panel
+          title="批量排章"
+          desc="先定这一批从第几章排到第几章，再决定连续写几章；目标会保存，下次打开页面继续沿用。"
+        >
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <div>
+              <label className="label" htmlFor="from">
+                起始章
+              </label>
+              <input
+                id="from"
+                type="number"
+                min={4}
+                max={total}
+                className="input"
+                value={from}
+                onChange={(e) => {
+                  rangeTouched.current = true;
+                  setFrom(Number(e.target.value));
+                }}
+              />
+            </div>
+            <div>
+              <label className="label" htmlFor="to">
+                结束章
+              </label>
+              <input
+                id="to"
+                type="number"
+                min={from}
+                max={total}
+                className="input"
+                value={to}
+                onChange={(e) => {
+                  rangeTouched.current = true;
+                  setTo(Number(e.target.value));
+                }}
+              />
+            </div>
+            <div>
+              <label className="label" htmlFor="body-count">
+                本次连续生成
+              </label>
+              <select
+                id="body-count"
+                className="input"
+                value={bodyCount}
+                onChange={(e) => setBodyCount(Number(e.target.value))}
+                disabled={bodyBusy}
+                aria-label="本次连续生成章数"
+              >
+                {[1, 2, 3, 5].map((n) => (
+                  <option key={n} value={n}>
+                    {n} 章
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="label" htmlFor="extend-count">
+                追加章节
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  id="extend-count"
+                  type="number"
+                  min={1}
+                  max={120}
+                  className="input w-24"
+                  value={extendCount}
+                  onChange={(e) => setExtendCount(Number(e.target.value))}
+                  disabled={extendBusy || autoBusy || bodyBusy}
+                  aria-label="追加章节数"
+                />
+                <button
+                  className="btn-secondary btn-sm shrink-0"
+                  onClick={extendBook}
+                  disabled={extendBusy || autoBusy || bodyBusy || busy}
+                >
+                  {extendBusy ? "追加中…" : "追加章节"}
+                </button>
+              </div>
+              <div className="hint">
+                当前共 <span className="tabular-nums">{total}</span> 章
+              </div>
+            </div>
+            <div>
+              <label className="label" htmlFor="auto-until">
+                目标：写到第
+              </label>
+              <input
+                id="auto-until"
+                type="number"
+                min={4}
+                max={total}
+                className="input"
+                value={autoUntil}
+                onChange={(e) => updateGoal({ untilChapter: Number(e.target.value) })}
+                disabled={autoBusy}
+              />
+            </div>
+            <div>
+              <label className="label" htmlFor="auto-words">
+                字数目标（万字）
+              </label>
+              <input
+                id="auto-words"
+                type="number"
+                min={0}
+                step={1}
+                className="input"
+                value={autoWords > 0 ? autoWords / 10000 : ""}
+                placeholder="不设"
+                onChange={(e) => updateGoal({ targetWords: Math.round(Number(e.target.value) * 10000) })}
+                disabled={autoBusy}
+              />
             </div>
           </div>
-          <label className="text-2xs text-muted" htmlFor="auto-until">
-            目标：写到第
-            <input
-              id="auto-until"
-              type="number"
-              min={4}
-              max={total}
-              className="input mx-1 inline-block w-16 py-1 text-2xs"
-              value={autoUntil}
-              onChange={(e) => updateGoal({ untilChapter: Number(e.target.value) })}
-              disabled={autoBusy}
-            />
-            章
-          </label>
-          <label className="text-2xs text-muted" htmlFor="auto-words">
-            字数
-            <input
-              id="auto-words"
-              type="number"
-              min={0}
-              step={1}
-              className="input mx-1 inline-block w-20 py-1 text-2xs"
-              value={autoWords > 0 ? autoWords / 10000 : ""}
-              placeholder="不设"
-              onChange={(e) => updateGoal({ targetWords: Math.round(Number(e.target.value) * 10000) })}
-              disabled={autoBusy}
-            />
-            万字
-          </label>
-          <span
-            className="text-2xs text-muted/50"
-            title="自动巡航会一直写到「目标：写到第 N 章」，每 10 章一批；每章结算/门禁没过会自动重写一遍"
-          >
-            每批 10 章 · 全书目标 {total} 章
-          </span>
-          {autoBusy ? (
-            <button className="btn-ghost text-2xs" onClick={stopAutopilot}>
-              停止巡航
-            </button>
-          ) : (
-            <button
-              className="btn-primary text-2xs"
-              onClick={startAutopilot}
-              disabled={!state || busy || bodyBusy}
-            >
-              开始自动巡航
-            </button>
+
+          {extendError && (
+            <div className="mt-3 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-micro text-danger">
+              {extendError}
+            </div>
           )}
-        </div>
-        {autoBusy && (
-          <div className="mt-2">
-            <div className="mb-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[10px] text-muted">
-              <span>
-                {autoPhase ? `当前：${autoPhase} · ` : ""}第 {autoCurrent || "—"} 章 / 目标第 {autoUntil} 章
-              </span>
-              <span>
-                本次已写 {autoOverall} 章
-                {autoElapsed > 0 ? ` · 已用时 ${fmtDuration(autoElapsed)}` : ""}
-                {autoEta > 0 ? ` · 预计还需 ${fmtDuration(autoEta)}` : ""}
-              </span>
-            </div>
-            <div className="h-1.5 overflow-hidden rounded-full bg-elevated">
-              <div
-                className="h-full rounded-full bg-accent transition-all"
-                style={{
-                  width: `${Math.min(100, Math.round(((autoCurrent || 0) / Math.max(1, autoUntil)) * 100))}%`,
-                }}
-              />
-            </div>
-          </div>
-        )}
-        {autoWords > 0 && (
-          <div className="mt-2">
-            <div className="mb-1 flex items-center justify-between text-[10px] text-muted">
-              <span>
-                字数：{((statsWords ?? 0) / 10000).toFixed(1)} 万 / 目标 {(autoWords / 10000).toFixed(1)} 万
-              </span>
-              <span>{Math.min(100, Math.round(((statsWords ?? 0) / Math.max(1, autoWords)) * 100))}%</span>
-            </div>
-            <div className="h-1.5 overflow-hidden rounded-full bg-elevated">
-              <div
-                className="h-full rounded-full bg-ok transition-all"
-                style={{
-                  width: `${Math.min(100, Math.round(((statsWords ?? 0) / Math.max(1, autoWords)) * 100))}%`,
-                }}
-              />
-            </div>
-          </div>
-        )}
-        {autoError && (
-          <div className="mt-2 rounded-lg border border-danger/40 bg-danger/10 px-3 py-1.5 text-2xs text-danger">
-            {autoError}
-          </div>
-        )}
-        {autoNotice && !autoError && (
-          <div className="mt-2 rounded-lg border border-ok/30 bg-ok/10 px-3 py-1.5 text-2xs text-ok">
-            {autoNotice}
-          </div>
-        )}
-      </div>
 
-      {error && (
-        <div className="mb-3 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger">{error}</div>
-      )}
-      {notice && (
-        <div className="mb-3 rounded-lg border border-ok/40 bg-ok/10 px-3 py-2 text-xs text-ok">{notice}</div>
-      )}
-
-      {items.length === 0 ? (
-        <div className="card px-6 py-16 text-center">
-          <p className="text-sm text-muted">还没有章纲</p>
-          <p className="mt-1 text-2xs text-muted/60">先生成全书大纲，再回来排章纲</p>
-        </div>
-      ) : (
-        <div className="space-y-4">
-          {(state?.volumes ?? []).map((v) => {
-            const list = items.filter((i) => i.chapterIdx >= v.from && i.chapterIdx <= v.to);
-            if (list.length === 0) return null;
-            return (
-              <section key={v.idx}>
-                <h2 className="mb-1.5 text-2xs text-muted">
-                  第 {v.idx} 卷《{v.title}》 · {v.from}–{v.to} 章
-                </h2>
-                <div className="card divide-y divide-line">
-                  {list.map((c) => {
-                    const open = openIdx === c.chapterIdx;
-                    return (
-                      <div key={c.chapterIdx} className="px-3 py-2">
-                        <div className="flex items-center gap-3">
-                          <span className="w-12 shrink-0 text-2xs text-muted/70">第{c.chapterIdx}章</span>
-                          <button
-                            className="min-w-0 flex-1 truncate text-left text-xs text-ink hover:text-primary"
-                            onClick={() => setOpenIdx(open ? null : c.chapterIdx)}
-                            title="查看完整章纲"
-                          >
-                            {c.goal || "（空）"}
-                          </button>
-                          {c.hasPayoff && <span className="chip shrink-0 border-ok/30 text-ok">爽</span>}
-                          {c.settleStatus === "unresolved" && (
-                            <span className="chip shrink-0 border-warn/40 text-warn" title="章末结算未对平，打开章节可查看与重试">
-                              结算待处理
-                            </span>
-                          )}
-                          {c.hookType && <span className="chip shrink-0 text-2xs">{c.hookType}</span>}
-                          <span
-                            className={`w-14 shrink-0 text-2xs ${
-                              c.wordCount > 300 ? "text-ok" : "text-muted/60"
-                            }`}
-                          >
-                            {c.wordCount > 300
-                              ? `${c.wordCount} 字`
-                              : STATUS_LABEL[c.status] ?? c.status}
-                          </span>
-                          {c.generatedAt && (
-                            <span className="w-20 shrink-0 text-2xs text-muted/50" title="正文最近一次生成时间">
-                              {shortTime(c.generatedAt)}
-                            </span>
-                          )}
-                          {c.wordCount > 300 && (
-                            <button
-                              className="shrink-0 text-2xs text-primary hover:underline"
-                              onClick={() => {
-                                setPreviewIdx(previewIdx === c.chapterIdx ? null : c.chapterIdx);
-                                setOpenIdx(null);
-                              }}
-                            >
-                              {previewIdx === c.chapterIdx ? "收起正文" : "预览正文"}
-                            </button>
-                          )}
-                          <button
-                            className="shrink-0 text-2xs text-primary hover:underline"
-                            onClick={() => setOpenIdx(open ? null : c.chapterIdx)}
-                          >
-                            {open ? "收起" : "查看章纲"}
-                          </button>
-                          <Link
-                            href={`/projects/${id}/chapters/${c.chapterIdx}`}
-                            className="shrink-0 text-2xs text-primary hover:underline"
-                          >
-                            去写 →
-                          </Link>
-                        </div>
-
-                        {open && (
-                          <div className="mt-2 space-y-2 rounded-lg border border-line bg-elevated px-3 py-2.5">
-                            <div className="grid gap-2 sm:grid-cols-2">
-                              <OutlineField label="本章目标" value={c.goal} />
-                              <OutlineField label="核心阻力" value={c.conflict} />
-                              <OutlineField label="读者新知道" value={c.infoGain} />
-                              <OutlineField label="目标字数" value={`${c.wordBudget} 字`} />
-                              <OutlineField
-                                label="章末断章"
-                                value={[c.hookType, c.hookText].filter(Boolean).join(" · ")}
-                              />
-                              <OutlineField label="开场承接" value={c.continuityAnchor} />
-                              <OutlineField label="出场人物" value={c.cast.join("、")} />
-                              <OutlineField
-                                label="爽点"
-                                value={c.hasPayoff ? c.payoffType || "有" : "无"}
-                              />
-                            </div>
-                            {c.scenes.length > 0 && (
-                              <div>
-                                <div className="text-2xs text-muted">场景顺序</div>
-                                <ol className="mt-1 list-decimal space-y-0.5 pl-4 text-2xs leading-relaxed text-ink">
-                                  {c.scenes.map((s, i) => (
-                                    <li key={i}>{s}</li>
-                                  ))}
-                                </ol>
-                              </div>
-                            )}
-                          </div>
-                        )}
-
-                        {previewIdx === c.chapterIdx && (
-                          <div className="mt-2">
-                            <ChapterPreview projectId={id} chapterIdx={c.chapterIdx} />
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
+          <div className="mt-4 grid gap-3 sm:grid-cols-3">
+            <Stat label="已排章纲" value={state?.planned ?? 0} unit={`/ ${total} 章`} hint="含黄金三章" />
+            <Stat
+              label="全书字数"
+              value={(statsWords ?? totalWords).toLocaleString("zh-CN")}
+              unit="字"
+              hint="生成过程中每 5 秒刷新"
+            />
+            {rangeVolume && (
+              <div className="inset min-w-0 px-4 py-3">
+                <div className="stat-label">本段所在卷</div>
+                <div className="mt-1 truncate text-small font-medium text-ink">
+                  第 {rangeVolume.idx} 卷《{rangeVolume.title}》
                 </div>
-              </section>
-            );
-          })}
-        </div>
-      )}
+                <div className="mt-0.5 text-2xs tabular-nums text-faint">
+                  {rangeVolume.from}–{rangeVolume.to} 章
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 一键生成正文 */}
+          <div className="mt-5 border-t border-line pt-5">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-small font-medium text-ink">一键生成正文</h3>
+                <p className="mt-1 text-micro text-muted">
+                  {nextWrite
+                    ? `从第 ${nextWrite.chapterIdx} 章开始连续生成`
+                    : planComplete
+                      ? "所有章节的正文都已写完"
+                      : "当前章纲已写完，将自动排下一段章纲再写"}
+                  {bodyIdx ? ` · 正在写第 ${bodyIdx} 章（约 ${bodyChars} 字）` : ""}
+                </p>
+              </div>
+              {settlePending > 0 && (
+                <button
+                  className="btn-secondary btn-sm shrink-0"
+                  onClick={settleUnresolved}
+                  disabled={settleBusy || bodyBusy || autoBusy || busy}
+                  title="对未对平的章逐章重结算：抽状态卡 → 对账 → 必要时补写 → 复抽确认"
+                >
+                  {settleBusy ? "结算中…" : `待结算（${settlePending}）`}
+                </button>
+              )}
+            </div>
+            <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-faint">
+              <span>跨卷会自动补齐下一卷卷纲与章纲</span>
+              <span title="一章写完会跑章末结算与质量门禁；结算没对平、必达点没落地、事实冲突、视角乱切、结尾截断、开头无冲突时，会自动按右侧未达成项把这章重写一遍（每章最多一次）">
+                结算 / 门禁没过会自动重写一遍
+              </span>
+            </p>
+            {bodyError && (
+              <div className="mt-3 rounded-lg border border-danger/35 bg-danger/10 px-3 py-2 text-micro text-danger">
+                {bodyError}
+              </div>
+            )}
+            {bodyNotice && !bodyError && (
+              <div className="mt-3 rounded-lg border border-ok/30 bg-ok/10 px-3 py-2 text-micro text-ok">
+                {bodyNotice}
+              </div>
+            )}
+            {settleNotice && !bodyError && (
+              <div className="mt-3 rounded-lg border border-ok/30 bg-ok/10 px-3 py-2 text-micro text-ok">
+                {settleNotice}
+              </div>
+            )}
+            {bodyLiveText && (
+              <div className="mt-3">
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-2xs text-faint">
+                  <span>第 {bodyIdx ?? ""} 章 · 实时写入</span>
+                  <span>末尾自动跟随，向上滚动可回看</span>
+                </div>
+                <pre
+                  ref={liveRef}
+                  onScroll={() => {
+                    const el = liveRef.current;
+                    if (!el) return;
+                    liveFollow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+                  }}
+                  className="prose-body max-h-56 overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-bg p-4"
+                >
+                  {bodyLiveText}
+                </pre>
+              </div>
+            )}
+          </div>
+
+          {/* 自动巡航 */}
+          <div className="mt-5 border-t border-line pt-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-small font-medium text-ink">自动巡航</h3>
+              <span
+                className="text-2xs text-faint"
+                title="自动巡航会一直写到「目标：写到第 N 章」，每 10 章一批；每章结算/门禁没过会自动重写一遍"
+              >
+                每批 10 章 · 全书目标 {total} 章
+              </span>
+            </div>
+            <p className="mt-1 text-micro text-muted">
+              以「写到第 N 章」为目标，内部每 10 章一批自动继续；可随时停止，也可以离开页面。目标会保存下来，下次打开页面继续沿用；缺章纲、缺卷纲会自动补。
+            </p>
+            {autoBusy && (
+              <div className="mt-3">
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-2xs text-muted">
+                  <span>
+                    {autoPhase ? `当前：${autoPhase} · ` : ""}第{" "}
+                    <span className="tabular-nums text-ink2">{autoCurrent || "—"}</span> 章 / 目标第{" "}
+                    <span className="tabular-nums text-ink2">{autoUntil}</span> 章
+                  </span>
+                  <span>
+                    本次已写 <span className="tabular-nums text-ink2">{autoOverall}</span> 章
+                    {autoElapsed > 0 ? ` · 已用时 ${fmtDuration(autoElapsed)}` : ""}
+                    {autoEta > 0 ? ` · 预计还需 ${fmtDuration(autoEta)}` : ""}
+                  </span>
+                </div>
+                <ProgressBar
+                  tone="accent"
+                  value={Math.min(100, Math.round(((autoCurrent || 0) / Math.max(1, autoUntil)) * 100))}
+                />
+              </div>
+            )}
+            {autoWords > 0 && (
+              <div className="mt-3">
+                <div className="mb-1.5 flex items-center justify-between gap-2 text-2xs text-muted">
+                  <span>
+                    字数：{((statsWords ?? 0) / 10000).toFixed(1)} 万 / 目标 {(autoWords / 10000).toFixed(1)} 万
+                  </span>
+                  <span className="tabular-nums">
+                    {Math.min(100, Math.round(((statsWords ?? 0) / Math.max(1, autoWords)) * 100))}%
+                  </span>
+                </div>
+                <ProgressBar
+                  tone="ok"
+                  value={Math.min(100, Math.round(((statsWords ?? 0) / Math.max(1, autoWords)) * 100))}
+                />
+              </div>
+            )}
+            {autoError && (
+              <div className="mt-3 rounded-lg border border-danger/35 bg-danger/10 px-3 py-2 text-micro text-danger">
+                {autoError}
+              </div>
+            )}
+            {autoNotice && !autoError && (
+              <div className="mt-3 rounded-lg border border-ok/30 bg-ok/10 px-3 py-2 text-micro text-ok">
+                {autoNotice}
+              </div>
+            )}
+          </div>
+        </Panel>
+
+        {/* ---------- 章纲列表：按卷分组 ---------- */}
+        <Panel
+          title="章纲列表"
+          desc={items.length ? `共 ${items.length} 章，按卷分组` : undefined}
+          bodyClass="panel-body-tight"
+        >
+          {items.length === 0 ? (
+            <EmptyState
+              title="还没有章纲"
+              desc="先生成全书大纲，再回来排章纲。"
+              action={
+                <Link href={`/projects/${id}/outline`} className="btn-primary btn-sm">
+                  去排全书大纲 →
+                </Link>
+              }
+            />
+          ) : (
+            (state?.volumes ?? []).map((v) => {
+              const list = items.filter((i) => i.chapterIdx >= v.from && i.chapterIdx <= v.to);
+              if (list.length === 0) return null;
+              return (
+                <div key={v.idx} className="mt-6 first:mt-0">
+                  <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2 px-1">
+                    <h3 className="text-small font-medium text-ink">
+                      第 {v.idx} 卷《{v.title}》
+                    </h3>
+                    <span className="text-2xs tabular-nums text-faint">
+                      {v.from}–{v.to} 章 · 已排 {list.length} 章
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="table">
+                      <thead>
+                        <tr>
+                          <th scope="col" className="w-24">
+                            章
+                          </th>
+                          <th scope="col">本章目标</th>
+                          <th scope="col" className="w-24 text-right">
+                            字数
+                          </th>
+                          <th scope="col" className="w-24">
+                            状态
+                          </th>
+                          <th scope="col" className="w-28">
+                            更新
+                          </th>
+                          <th scope="col" className="w-[220px] text-right">
+                            操作
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {list.map((c) => {
+                          const open = openIdx === c.chapterIdx;
+                          const st = chapterStatus(c);
+                          const generating = writingIdx === c.chapterIdx;
+                          return (
+                            <Fragment key={c.chapterIdx}>
+                              <tr>
+                                <td className="py-3">
+                                  <span className="whitespace-nowrap text-micro font-medium tabular-nums text-ink2">
+                                    第 {c.chapterIdx} 章
+                                  </span>
+                                </td>
+                                <td className="py-3">
+                                  <div className="flex min-w-0 items-center gap-2">
+                                    <button
+                                      className="min-w-0 flex-1 truncate text-left text-small text-ink transition-colors hover:text-primary"
+                                      onClick={() => setOpenIdx(open ? null : c.chapterIdx)}
+                                      title="查看完整章纲"
+                                    >
+                                      {c.goal || "（空）"}
+                                    </button>
+                                    <span className="flex shrink-0 items-center gap-1.5">
+                                      {c.hasPayoff && (
+                                        <span className="badge-ok" title="本章有爽点">
+                                          爽
+                                        </span>
+                                      )}
+                                      {c.settleStatus === "unresolved" && (
+                                        <span className="badge-warn" title="章末结算未对平，打开章节可查看与重试">
+                                          结算待处理
+                                        </span>
+                                      )}
+                                      {c.hookType && <span className="badge-muted">{c.hookType}</span>}
+                                    </span>
+                                  </div>
+                                </td>
+                                <td className="py-3 text-right">
+                                  {c.wordCount > 0 ? (
+                                    <span className="whitespace-nowrap text-small tabular-nums text-ink2">
+                                      {c.wordCount.toLocaleString("zh-CN")}
+                                      <span className="ml-1 text-2xs text-faint">字</span>
+                                    </span>
+                                  ) : (
+                                    <span className="text-2xs text-faint">—</span>
+                                  )}
+                                </td>
+                                <td className="py-3">
+                                  {generating ? (
+                                    <span className="badge border-accent/30 bg-accent/10 text-accent">
+                                      <span className="dot animate-pulse bg-accent" />
+                                      生成中
+                                    </span>
+                                  ) : (
+                                    <span className={st.cls}>{st.label}</span>
+                                  )}
+                                </td>
+                                <td className="py-3">
+                                  <span
+                                    className="whitespace-nowrap text-2xs tabular-nums text-faint"
+                                    title="正文最近一次生成时间"
+                                  >
+                                    {c.generatedAt ? shortTime(c.generatedAt) : "—"}
+                                  </span>
+                                </td>
+                                <td className="py-3">
+                                  <div className="flex items-center justify-end gap-1.5">
+                                    <button
+                                      className="btn-quiet btn-sm"
+                                      onClick={() => setOpenIdx(open ? null : c.chapterIdx)}
+                                    >
+                                      {open ? "收起" : "查看章纲"}
+                                    </button>
+                                    {c.wordCount > 300 && (
+                                      <button
+                                        className="btn-quiet btn-sm"
+                                        onClick={() => {
+                                          setPreviewIdx(previewIdx === c.chapterIdx ? null : c.chapterIdx);
+                                          setOpenIdx(null);
+                                        }}
+                                      >
+                                        {previewIdx === c.chapterIdx ? "收起正文" : "预览正文"}
+                                      </button>
+                                    )}
+                                    <Link
+                                      href={`/projects/${id}/chapters/${c.chapterIdx}`}
+                                      className="btn-secondary btn-sm"
+                                    >
+                                      去写 →
+                                    </Link>
+                                  </div>
+                                </td>
+                              </tr>
+
+                              {open && (
+                                <tr>
+                                  <td colSpan={6} className="bg-surface2/60 py-4">
+                                    <div className="grid gap-3 sm:grid-cols-2">
+                                      <OutlineField label="本章目标" value={c.goal} />
+                                      <OutlineField label="核心阻力" value={c.conflict} />
+                                      <OutlineField label="读者新知道" value={c.infoGain} />
+                                      <OutlineField label="目标字数" value={`${c.wordBudget} 字`} />
+                                      <OutlineField
+                                        label="章末断章"
+                                        value={[c.hookType, c.hookText].filter(Boolean).join(" · ")}
+                                      />
+                                      <OutlineField label="开场承接" value={c.continuityAnchor} />
+                                      <OutlineField label="出场人物" value={c.cast.join("、")} />
+                                      <OutlineField
+                                        label="爽点"
+                                        value={c.hasPayoff ? c.payoffType || "有" : "无"}
+                                      />
+                                    </div>
+                                    {c.scenes.length > 0 && (
+                                      <div className="mt-3">
+                                        <div className="text-2xs text-faint">场景顺序</div>
+                                        <ol className="mt-1 list-decimal space-y-1 pl-4 text-small leading-relaxed text-ink2">
+                                          {c.scenes.map((s, i) => (
+                                            <li key={i}>{s}</li>
+                                          ))}
+                                        </ol>
+                                      </div>
+                                    )}
+                                  </td>
+                                </tr>
+                              )}
+
+                              {previewIdx === c.chapterIdx && (
+                                <tr>
+                                  <td colSpan={6} className="py-4">
+                                    <ChapterPreview projectId={id} chapterIdx={c.chapterIdx} />
+                                  </td>
+                                </tr>
+                              )}
+                            </Fragment>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </Panel>
+      </div>
     </main>
   );
 }
@@ -1147,8 +1265,8 @@ export default function ChaptersPage() {
 function OutlineField({ label, value }: { label: string; value: string | null | undefined }) {
   return (
     <div>
-      <div className="text-2xs text-muted">{label}</div>
-      <div className="mt-0.5 text-2xs leading-relaxed text-ink">{value?.trim() || "—"}</div>
+      <div className="text-2xs text-faint">{label}</div>
+      <div className="mt-0.5 text-small leading-relaxed text-ink">{value?.trim() || "—"}</div>
     </div>
   );
 }
@@ -1169,26 +1287,15 @@ function AlignPanel({
   const { error, warn, chapters } = data.summary;
   const clean = bad.length === 0;
   return (
-    <div
-      className={`mb-3 rounded-lg border px-4 py-3 ${
-        clean ? "border-ok/30 bg-ok/5" : error > 0 ? "border-danger/40 bg-danger/5" : "border-warn/40 bg-warn/5"
-      }`}
-    >
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-2xs font-medium">与卷纲 / 伏笔计划对齐</span>
-        {clean ? (
-          <span className="text-2xs text-ok">✓ {chapters} 章都对齐了</span>
-        ) : (
-          <span className={`text-2xs ${error > 0 ? "text-danger" : "text-warn"}`}>
-            {error > 0 ? `${error} 章有硬伤` : ""}
-            {error > 0 && warn > 0 ? " · " : ""}
-            {warn > 0 ? `${warn} 章待留意` : ""}
-          </span>
-        )}
-        <div className="ml-auto flex items-center gap-2">
+    <Panel
+      title="与卷纲 / 伏笔计划对齐"
+      desc="每章都对着卷纲与伏笔计划核一遍：该埋的伏笔埋了、该收的收了，卷纲节拍能对上。"
+      bodyClass="panel-body-tight"
+      actions={
+        <>
           {onRefresh ? (
             <button
-              className="btn-quiet text-2xs"
+              className="btn-quiet btn-sm"
               onClick={() => void onRefresh()}
               disabled={busy}
               title="重新读一遍章纲与伏笔计划，重新算偏差"
@@ -1198,7 +1305,7 @@ function AlignPanel({
           ) : null}
           {onFix ? (
             <button
-              className={`text-2xs ${error > 0 ? "btn-primary" : "btn-quiet"}`}
+              className={error > 0 ? "btn-primary btn-sm" : "btn-quiet btn-sm"}
               onClick={() => void onFix()}
               disabled={busy}
               title="只修伏笔错位：没写正文的章直接补上缺的 plant/payoff；正文已定稿的章顺延到后面可写的章"
@@ -1207,18 +1314,29 @@ function AlignPanel({
             </button>
           ) : null}
           {!clean ? (
-            <button className="btn-quiet text-2xs" onClick={() => setOpen((v) => !v)}>
+            <button className="btn-quiet btn-sm" onClick={() => setOpen((v) => !v)}>
               {open ? "收起" : "看是哪几章"}
             </button>
           ) : null}
-        </div>
+        </>
+      }
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        {clean ? (
+          <span className="badge-ok">✓ {chapters} 章都对齐了</span>
+        ) : (
+          <>
+            {error > 0 && <span className="badge-danger">{error} 章有硬伤</span>}
+            {warn > 0 && <span className="badge-warn">{warn} 章待留意</span>}
+          </>
+        )}
       </div>
       {open && !clean ? (
-        <div className="mt-2 space-y-1.5">
+        <div className="mt-3 space-y-1.5">
           {bad.slice(0, 20).map((c) => (
-            <div key={c.chapterIdx} className="text-2xs leading-relaxed">
+            <div key={c.chapterIdx} className="text-micro leading-relaxed">
               <span className={`font-medium ${c.ok ? "text-warn" : "text-danger"}`}>第 {c.chapterIdx} 章</span>
-              <span className="ml-1 text-muted">·</span>{" "} 
+              <span className="ml-1 text-muted">·</span>{" "}
               {c.issues.map((i, k) => (
                 <span key={k} className={i.level === "error" ? "text-danger" : "text-warn"}>
                   {k > 0 ? "；" : ""}
@@ -1227,9 +1345,9 @@ function AlignPanel({
               ))}
             </div>
           ))}
-          {bad.length > 20 ? <div className="text-2xs text-muted">…另有 {bad.length - 20} 章</div> : null}
+          {bad.length > 20 ? <div className="text-micro text-muted">…另有 {bad.length - 20} 章</div> : null}
         </div>
       ) : null}
-    </div>
+    </Panel>
   );
 }

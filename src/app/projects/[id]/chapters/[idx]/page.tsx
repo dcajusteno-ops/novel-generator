@@ -4,6 +4,7 @@ import { dialogAlert, dialogConfirm, dialogPrompt } from "@/components/ui/AppDia
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { MetaRow, PageHeader, Panel } from "@/components/ui/primitives";
 
 interface Gate {
   key: string;
@@ -130,6 +131,14 @@ const STATUS_LABEL: Record<string, string> = {
   needs_review: "待审阅",
   accepted: "已通过",
   deslopped: "已去AI味",
+};
+
+const OUTLINE_STATUS_LABEL: Record<string, string> = {
+  planned: "待写",
+  pending_text: "待写",
+  derived: "已写",
+  needs_resync: "需同步",
+  confirmed: "已确认",
 };
 
 export default function ChapterEditor() {
@@ -664,115 +673,213 @@ export default function ChapterEditor() {
   const words = draft.replace(/\s/g, "").length;
 
   return (
-    <main className="mx-auto max-w-6xl px-6 py-6">
-      <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <Link href={`/projects/${id}`} className="text-2xs text-muted hover:text-ink">
-            ← 工作台
-          </Link>
-          <h1 className="mt-2 font-ui text-xl font-semibold">
+    <main>
+      <PageHeader
+        back={{ href: `/projects/${id}`, label: "工作台" }}
+        title={
+          <>
             第 {idx} 章
-            {ch?.title ? <span className="ml-2 text-sm font-normal text-muted">{ch.title}</span> : null}
-          </h1>
-          <div className="mt-1 flex items-center gap-2 text-2xs text-muted">
-            <span>{words} 字</span>
-            {ch && <span>· {STATUS_LABEL[ch.status] ?? ch.status}</span>}
-            {ch && <span>· v{ch.version}</span>}
-            {ch?.generatedAt && <span>· 生成于 {formatTime(ch.generatedAt)}</span>}
-            {data?.outline?.status && <span>· 章纲 {data.outline.status}</span>}
-          </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            className="btn-quiet"
-            onClick={() => void goTo(-1)}
-            disabled={idxNum <= 1 || busy !== ""}
-            title="上一章（Alt + ←）"
-          >
-            ← 上一章
-          </button>
-          <button
-            className="btn-quiet"
-            onClick={() => void goTo(1)}
-            disabled={busy !== ""}
-            title="下一章（Alt + →）。目标章还没章纲也能进，进去点「生成本章」"
-          >
-            下一章 →
-          </button>
-          <Link href={`/projects/${id}/chapters`} className="btn-quiet" title="所有章节列表">
-            目录
-          </Link>
-          <button
-            className="btn-ghost"
-            onClick={generate}
-            disabled={busy !== ""}
-            title={
-              ch?.content
-                ? "重新生成会把右侧质量面板里没达成的项（门禁失败、章纲必达点、规则冲突、结算偏差）写进要求"
-                : "按本章章纲与上下文生成正文"
-            }
-          >
-            {busy === "generate" ? "生成中…" : ch?.content ? "重新生成" : "生成本章"}
-          </button>
-          <button className="btn-ghost" onClick={deslop} disabled={busy !== "" || !ch?.content}>
-            {busy === "deslop" ? "改写中…" : "去 AI 味"}
-          </button>
-          <button className="btn-primary" onClick={save} disabled={busy !== "" || !dirty}>
-            {busy === "save" ? "保存中…" : "保存"}
-          </button>
-        </div>
-      </div>
+            {ch?.title ? <span className="ml-2 text-h2 font-normal text-muted">· {ch.title}</span> : null}
+          </>
+        }
+        desc={
+          <span className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+            <span className="tabular-nums">{words.toLocaleString("zh-CN")} 字</span>
+            {ch && (
+              <span
+                className={
+                  ch.status === "needs_review"
+                    ? "badge-warn"
+                    : ch.status === "accepted" || ch.status === "deslopped"
+                      ? "badge-ok"
+                      : ch.status === "generated"
+                        ? "badge-primary"
+                        : "badge-muted"
+                }
+              >
+                {STATUS_LABEL[ch.status] ?? ch.status}
+              </span>
+            )}
+            {ch && <span>第 {ch.version} 版</span>}
+            {ch?.updatedAt && <span>更新于 {formatTime(ch.updatedAt)}</span>}
+            {ch?.generatedAt && <span>生成于 {formatTime(ch.generatedAt)}</span>}
+            {data?.outline?.status && (
+              <span>章纲 · {OUTLINE_STATUS_LABEL[data.outline.status] ?? "已就绪"}</span>
+            )}
+          </span>
+        }
+        actions={
+          <>
+            <button
+              className="btn-secondary btn-sm"
+              onClick={() => void goTo(-1)}
+              disabled={idxNum <= 1 || busy !== ""}
+              title="上一章（Alt + ←）"
+            >
+              ← 上一章
+            </button>
+            <button
+              className="btn-secondary btn-sm"
+              onClick={() => void goTo(1)}
+              disabled={busy !== ""}
+              title="下一章（Alt + →）。目标章还没章纲也能进，进去点「生成本章」"
+            >
+              下一章 →
+            </button>
+            <Link href={`/projects/${id}/chapters`} className="btn-quiet btn-sm" title="所有章节列表">
+              目录
+            </Link>
+            <button
+              className="btn-secondary btn-sm"
+              onClick={generate}
+              disabled={busy !== ""}
+              title={
+                ch?.content
+                  ? "重新生成会把右侧质量面板里没达成的项（门禁失败、章纲必达点、规则冲突、结算偏差）写进要求"
+                  : "按本章章纲与上下文生成正文"
+              }
+            >
+              {busy === "generate" ? "生成中…" : ch?.content ? "重新生成" : "生成本章"}
+            </button>
+            <button className="btn-secondary btn-sm" onClick={deslop} disabled={busy !== "" || !ch?.content}>
+              {busy === "deslop" ? "改写中…" : "去 AI 味"}
+            </button>
+            <button className="btn-primary btn-sm" onClick={save} disabled={busy !== "" || !dirty}>
+              {busy === "save" ? "保存中…" : "保存"}
+            </button>
+          </>
+        }
+      />
 
-      {error && (
-        <div className="mb-3 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger">{error}</div>
-      )}
-      {notice && (
-        <div className="mb-3 rounded-lg border border-ok/40 bg-ok/10 px-3 py-2 text-xs text-ok">{notice}</div>
-      )}
-
-      <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
-        <section className="card p-5">
-          {data?.outline && (
-            <div className="mb-3 rounded-lg border border-line bg-elevated px-3 py-2">
-              <div className="text-2xs text-muted">本章目标</div>
-              <div className="mt-0.5 text-xs text-ink">{data.outline.goal}</div>
-              <div className="mt-1 flex flex-wrap gap-1">
-                {data.outline.mustHit.slice(0, 4).map((m, i) => (
-                  <span key={i} className="chip text-2xs">
-                    ✓ {m}
-                  </span>
-                ))}
-                {data.outline.hookType && <span className="chip text-2xs text-accent">断章：{data.outline.hookType}</span>}
-              </div>
+      {(error || notice) && (
+        <div className="mb-4 space-y-2">
+          {error && (
+            <div className="flex items-start gap-2 rounded-lg border border-danger/35 bg-danger/10 px-4 py-2.5 text-small text-danger">
+              <span aria-hidden="true">✕</span>
+              <span className="min-w-0">{error}</span>
             </div>
           )}
-          <textarea
-            ref={taRef}
-            className="prose-body min-h-[520px] w-full resize-y border-0 bg-transparent p-0 focus:outline-none"
-            style={{ background: "#221A28" }}
-            value={draft}
-            placeholder="点右上角「生成本章」，或直接在这里写。"
-            onChange={(e) => {
-              setDraft(e.target.value);
-              setDirty(true);
-            }}
-            spellCheck={false}
-          />
+          {notice && (
+            <div className="flex items-start gap-2 rounded-lg border border-ok/35 bg-ok/10 px-4 py-2.5 text-small text-ok">
+              <span aria-hidden="true">✓</span>
+              <span className="min-w-0">{notice}</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_320px]">
+        {/* ================= 正文：第一视觉重心 ================= */}
+        <section className="min-w-0">
+          <div className="mx-auto w-full max-w-reading">
+            <Panel
+              title="正文"
+              desc={<span className="tabular-nums">{words.toLocaleString("zh-CN")} 字</span>}
+              actions={
+                busy === "save" ? (
+                  <span className="badge-primary">保存中…</span>
+                ) : dirty ? (
+                  <span className="badge-warn">未保存</span>
+                ) : ch ? (
+                  <span className="badge-muted">已保存</span>
+                ) : undefined
+              }
+              bodyClass="panel-body"
+            >
+              <textarea
+                ref={taRef}
+                className="input prose-body min-h-[560px] w-full resize-y p-4 leading-[1.9]"
+                value={draft}
+                placeholder="点右上角「生成本章」，或直接在这里写。"
+                onChange={(e) => {
+                  setDraft(e.target.value);
+                  setDirty(true);
+                }}
+                spellCheck={false}
+              />
+            </Panel>
+          </div>
         </section>
 
-        <aside className="space-y-3">
-          <div className="flex gap-1 rounded-lg border border-line bg-elevated p-1">
+        {/* ================= 右栏：设定 / 工具 / 台账 ================= */}
+        <aside className="space-y-4">
+          <div className="flex items-center justify-between gap-2">
             <button
-              className={`flex-1 rounded px-2 py-1 text-2xs transition-colors ${
-                tab === "quality" ? "bg-surface text-ink" : "text-muted hover:text-ink"
+              className="btn-secondary btn-sm"
+              onClick={() => void goTo(-1)}
+              disabled={idxNum <= 1 || busy !== ""}
+              title="上一章（Alt + ←）"
+            >
+              ← 上一章
+            </button>
+            <span className="text-2xs tabular-nums text-faint">第 {idxNum} 章</span>
+            <button
+              className="btn-secondary btn-sm"
+              onClick={() => void goTo(1)}
+              disabled={busy !== ""}
+              title="下一章（Alt + →）"
+            >
+              下一章 →
+            </button>
+          </div>
+
+          {data?.outline && (
+            <Panel
+              title="本章设定"
+              desc={`章纲 · ${OUTLINE_STATUS_LABEL[data.outline.status] ?? "已就绪"} · 预算 ${data.outline.wordBudget} 字`}
+              bodyClass="panel-body-tight"
+            >
+              <p className="text-small leading-relaxed text-ink2">{data.outline.goal}</p>
+              {data.outline.cast.length > 0 && (
+                <div className="mt-3">
+                  <div className="text-2xs text-faint">出场人物</div>
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {data.outline.cast.map((c) => (
+                      <span key={c} className="chip">
+                        {c}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {data.outline.mustHit.length > 0 && (
+                <div className="inset mt-3 px-3 py-2.5">
+                  <div className="text-2xs text-faint">必达点</div>
+                  <ul className="mt-1.5 space-y-1">
+                    {data.outline.mustHit.slice(0, 4).map((m, i) => (
+                      <li key={i} className="flex gap-1.5 text-micro leading-relaxed text-ink2">
+                        <span className="text-ok" aria-hidden="true">
+                          ✓
+                        </span>
+                        <span className="min-w-0">{m}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {data.outline.hookType && (
+                <div className="mt-3">
+                  <span className="badge-warn">断章 · {data.outline.hookType}</span>
+                  {data.outline.hookText && (
+                    <p className="mt-1.5 text-micro leading-relaxed text-muted">{data.outline.hookText}</p>
+                  )}
+                </div>
+              )}
+            </Panel>
+          )}
+
+          <div className="grid grid-cols-3 gap-1 rounded-lg border border-line bg-surface2 p-1">
+            <button
+              className={`h-8 rounded-md text-micro transition-colors ${
+                tab === "quality" ? "bg-elevated text-ink" : "text-muted hover:text-ink"
               }`}
               onClick={() => setTab("quality")}
             >
               质量
             </button>
             <button
-              className={`flex-1 rounded px-2 py-1 text-2xs transition-colors ${
-                tab === "context" ? "bg-surface text-ink" : "text-muted hover:text-ink"
+              className={`h-8 rounded-md text-micro transition-colors ${
+                tab === "context" ? "bg-elevated text-ink" : "text-muted hover:text-ink"
               }`}
               onClick={() => {
                 setTab("context");
@@ -782,8 +889,8 @@ export default function ChapterEditor() {
               上下文
             </button>
             <button
-              className={`flex-1 rounded px-2 py-1 text-2xs transition-colors ${
-                tab === "notes" ? "bg-surface text-ink" : "text-muted hover:text-ink"
+              className={`h-8 rounded-md text-micro transition-colors ${
+                tab === "notes" ? "bg-elevated text-ink" : "text-muted hover:text-ink"
               }`}
               onClick={() => {
                 setTab("notes");
@@ -797,116 +904,365 @@ export default function ChapterEditor() {
           {tab === "quality" ? (
             <>
               {data?.ruleIssues && data.ruleIssues.length > 0 && (
-                <section className="card border-warn/30 p-4">
-                  <div className="mb-2 flex items-center justify-between gap-2">
-                    <h2 className="text-xs font-medium text-muted">规则自检</h2>
-                    <span className="text-2xs text-warn">{data.ruleIssues.length} 处冲突</span>
-                  </div>
-                  <p className="text-2xs leading-5 text-muted/60">
-                    不调模型，只核对数值算术、物品复得、任务重复、别名与倒计时。修复走定点补丁，改不动会回滚。
-                  </p>
-                  <div className="mt-2 space-y-1">
+                <Panel
+                  title="规则自检"
+                  desc="不调模型，只核对数值算术、物品复得、任务重复、别名与倒计时。修复走定点补丁，改不动会回滚。"
+                  actions={<span className="badge-warn">{data.ruleIssues.length} 处冲突</span>}
+                  bodyClass="panel-body-tight"
+                >
+                  <div className="space-y-1.5">
                     {data.ruleIssues.slice(0, 6).map((r, i) => (
-                      <div key={i} className="text-2xs leading-5 text-warn/80">
+                      <div key={i} className="text-micro leading-relaxed text-warn">
                         · {r.type}：{r.description}
                       </div>
                     ))}
                   </div>
                   <button
-                    className="btn-primary mt-3 w-full text-2xs"
+                    className="btn-primary btn-sm mt-3 w-full"
                     disabled={ruleBusy}
                     onClick={() => void fixRules()}
                   >
                     {ruleBusy ? "修复中…" : "一键修复本章规则冲突"}
                   </button>
-                </section>
+                </Panel>
               )}
-              <section className="card p-4">
-                <div className="mb-2 flex items-center justify-between gap-2">
-                  <h2 className="text-xs font-medium text-muted">章末结算</h2>
-                  {data?.settle && (
-                    <span
-                      className={`text-2xs ${
-                        data.settle.status === "clean" || data.settle.status === "settled"
-                          ? "text-ok"
-                          : data.settle.status === "unresolved"
-                            ? "text-warn"
-                            : "text-muted/60"
-                      }`}
+
+              <Panel
+                title="质量门禁"
+                desc={data?.quality ? `最近体检 · ${gates.length} 条门禁` : "生成正文后自动跑 12 条门禁"}
+                actions={
+                  <>
+                    {data?.quality && (
+                      <span
+                        className={
+                          data.quality.verdict === "pass"
+                            ? "badge-ok"
+                            : data.quality.verdict === "warn"
+                              ? "badge-warn"
+                              : "badge-danger"
+                        }
+                      >
+                        {data.quality.verdict === "pass"
+                          ? "通过"
+                          : data.quality.verdict === "warn"
+                            ? "有提醒"
+                            : "未通过"}
+                      </span>
+                    )}
+                    <button
+                      className="btn-quiet btn-sm"
+                      onClick={recheck}
+                      disabled={rechecking || dirty || !ch?.content}
+                      title={
+                        dirty
+                          ? "先保存当前修改再体检"
+                          : !ch?.content
+                            ? "还没有正文"
+                            : "按当前已保存正文重跑 12 条门禁"
+                      }
                     >
-                      {SETTLE_LABEL[data.settle.status] ?? data.settle.status}
-                    </span>
-                  )}
-                </div>
-                <p className="text-2xs leading-5 text-muted/60">
-                  写完自动把「章纲声明值 + 单章规则」对一遍；有偏差就定点补写一次，复抽确认；补不平会回滚并标为待处理。
-                </p>
-                {data?.settle ? (
-                  <div className="mt-2 space-y-1">
-                    {data.settle.note && <div className="text-2xs text-muted/70">{data.settle.note}</div>}
-                    {(settleOpenAll ? data.settle.drift : data.settle.drift.slice(0, 4)).map((d, i) => (
-                      <div key={i} className="text-2xs leading-5 text-warn/80">
-                        · {d}
+                      {rechecking ? "体检中…" : "重新体检"}
+                    </button>
+                  </>
+                }
+                bodyClass="panel-body-tight"
+              >
+                {gates.length === 0 ? (
+                  <p className="text-micro text-faint">还没有体检数据，生成后自动跑</p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {gates.map((g) => (
+                      <div key={g.key} className="flex items-start gap-2">
+                        <span
+                          className={
+                            g.status === "pass"
+                              ? "text-ok"
+                              : g.status === "fail"
+                                ? g.level === "error"
+                                  ? "text-danger"
+                                  : "text-warn"
+                                : "text-faint"
+                          }
+                        >
+                          {g.status === "pass" ? "✓" : g.status === "fail" ? "✕" : "–"}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-baseline justify-between gap-2 text-micro">
+                            <span className="text-muted">{g.name}</span>
+                            <span className="shrink-0 tabular-nums text-faint">{g.value}</span>
+                          </div>
+                          {g.status === "fail" && g.detail && (
+                            <div className="text-2xs leading-relaxed text-faint">{g.detail}</div>
+                          )}
+                        </div>
                       </div>
                     ))}
-                    {data.settle.drift.length > 4 && (
-                      <button
-                        className="text-2xs text-primary hover:underline"
-                        onClick={() => setSettleOpenAll((v) => !v)}
-                      >
-                        {settleOpenAll ? "收起" : `展开全部 ${data.settle.drift.length} 处`}
-                      </button>
-                    )}
-                    <div className="text-2xs text-muted/40">上次结算 {formatTime(data.settle.updatedAt)}</div>
-                    {settleHistory.length > 0 && (
-                      <details className="mt-1">
-                        <summary className="cursor-pointer text-2xs text-primary/80 hover:underline">
-                          结算历史（{settleHistory.length}）
-                        </summary>
-                        <div className="mt-1 space-y-0.5 border-l border-line pl-2">
-                          {settleHistory.slice(0, 10).map((h, i) => (
-                            <div key={i} className="text-2xs leading-5 text-muted/60">
-                              <span className="text-muted/45">{formatTime(h.createdAt)}</span> ·{" "}
-                              <span className={h.status === "unresolved" ? "text-warn" : "text-muted/80"}>
-                                {SETTLE_LABEL[h.status] ?? h.status}
-                              </span>
-                              {h.note ? ` · ${h.note.slice(0, 60)}` : ""}
-                            </div>
-                          ))}
-                        </div>
-                      </details>
-                    )}
                   </div>
-                ) : (
-                  <p className="mt-2 text-2xs text-muted/50">还没有结算记录；批量生成时会自动结算。</p>
                 )}
-                <button
-                  className="btn-ghost mt-3 w-full text-2xs"
-                  onClick={settleNow}
-                  disabled={settling || busy !== "" || dirty || !ch?.content}
-                  title={dirty ? "先保存当前修改再结算" : !ch?.content ? "还没有正文" : "抽状态卡 → 对账 → 必要时补写 → 复抽确认"}
-                >
-                  {settling ? "结算中…" : "立即结算"}
+                {gates.some((g) => g.status === "fail") && (
+                  <>
+                    <p className="mt-2 text-2xs leading-relaxed text-faint">
+                      重新生成会把这里没过的项写进要求，让模型重写时逐条兑现。
+                    </p>
+                    <button
+                      className="btn-secondary btn-sm mt-2 w-full"
+                      onClick={fixBySuggestions}
+                      disabled={busy !== "" || dirty}
+                      title={dirty ? "先保存当前修改，再按建议修改" : "把失败项回喂模型，只修这些问题"}
+                    >
+                      {busy === "fix" ? "按建议修改中…" : "按建议修改失败项"}
+                    </button>
+                  </>
+                )}
+                {deslopDiff && (
+                  <div className="mt-3 rounded-lg border border-ok/30 bg-ok/10 px-3 py-2 text-micro text-ok">
+                    去 AI 味：{deslopDiff.before} → {deslopDiff.after} 处
+                  </div>
+                )}
+              </Panel>
+            </>
+          ) : tab === "context" ? (
+            <Panel
+              title="上下文"
+              desc={ctx ? `约 ${ctx.estTokens} tokens · 纯规则组装，不调模型` : "纯规则组装，不调模型"}
+              actions={
+                <button className="btn-quiet btn-sm" onClick={loadContext} disabled={ctxBusy}>
+                  {ctxBusy ? "组装中…" : "刷新"}
                 </button>
-              </section>
-            <section className="card p-4">
-              <div className="mb-2 flex items-center justify-between gap-2">
-                <h2 className="text-xs font-medium text-muted">字数预算</h2>
-                {data?.budget && (
-                  <span className={`text-2xs ${data.budget.over ? "text-warn" : "text-muted/60"}`}>
-                    {ch?.wordCount ?? 0} / {data.budget.softMax}
-                  </span>
+              }
+              bodyClass="panel-body-tight"
+            >
+              {ctxError && (
+                <div className="rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-micro text-danger">
+                  {ctxError}
+                </div>
+              )}
+              {ctx?.missing && ctx.missing.length > 0 && (
+                <div className="mb-2 rounded-lg border border-warn/30 bg-warn/10 px-3 py-2 text-micro text-warn">
+                  缺少：{ctx.missing.join("、")}——生成会按降级处理
+                </div>
+              )}
+              {ctx && (
+                <>
+                  <div className="space-y-1.5">
+                    {ctx.segments.map((s) => (
+                      <div key={s.key} className="inset px-3 py-2.5">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="text-micro text-ink">{s.label}</span>
+                          <span className="shrink-0 text-2xs tabular-nums text-faint">
+                            {s.chars} 字 · {s.tokens} tok
+                          </span>
+                        </div>
+                        {s.note && <div className="mt-1 text-2xs text-warn">{s.note}</div>}
+                        {s.dropped && <div className="mt-1 text-2xs text-faint">已裁剪</div>}
+                      </div>
+                    ))}
+                  </div>
+                  <details className="mt-3">
+                    <summary className="cursor-pointer text-micro text-primary">查看完整提示词</summary>
+                    <div className="mt-2 space-y-2">
+                      <div>
+                        <div className="text-2xs text-faint">system</div>
+                        <pre className="inset mt-1 max-h-56 overflow-auto whitespace-pre-wrap p-3 text-2xs leading-relaxed text-muted">
+                          {ctx.system}
+                        </pre>
+                      </div>
+                      <div>
+                        <div className="text-2xs text-faint">user</div>
+                        <pre className="inset mt-1 max-h-56 overflow-auto whitespace-pre-wrap p-3 text-2xs leading-relaxed text-muted">
+                          {ctx.user}
+                        </pre>
+                      </div>
+                    </div>
+                  </details>
+                </>
+              )}
+            </Panel>
+          ) : (
+            <Panel title="人工意见" desc="本章及前后两章" bodyClass="panel-body-tight">
+              <textarea
+                className="input min-h-[72px] resize-y leading-relaxed"
+                value={noteInput}
+                onChange={(e) => setNoteInput(e.target.value)}
+                placeholder="例：安神铃这时已经碎了，她不该还能用。"
+              />
+              <div className="mt-2 flex items-center justify-between gap-2">
+                <span className="text-2xs text-faint">系统会先定位原文，再定点修改并复检</span>
+                <button
+                  className="btn-secondary btn-sm shrink-0"
+                  onClick={submitNote}
+                  disabled={notesBusy || noteInput.trim().length < 4}
+                >
+                  {notesBusy && !noteTask ? "定位中…" : "定位意见"}
+                </button>
+              </div>
+              {noteError && (
+                <div className="mt-2 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-micro text-danger">
+                  {noteError}
+                </div>
+              )}
+              <div className="mt-3 space-y-2">
+                {notes.length === 0 && (
+                  <p className="text-micro text-faint">还没有意见。写一条，系统会先定位到具体句子。</p>
+                )}
+                {notes.map((n) => (
+                  <div key={n.id} className="inset p-4">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="min-w-0 text-small leading-relaxed text-ink">{n.instruction}</span>
+                      <span className="shrink-0 text-2xs text-faint">{NOTE_STATUS[n.status] ?? n.status}</span>
+                    </div>
+                    {n.matches.length === 0 && (
+                      <div className="mt-1.5 text-2xs text-faint">未定位到相关句子</div>
+                    )}
+                    {n.matches.map((m) => (
+                      <div key={m.id} className="mt-2 rounded-lg border border-line bg-surface px-3 py-2.5">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="text-2xs text-muted">第 {m.chapters.join(" / ")} 章</span>
+                          <span className="shrink-0 text-2xs text-faint">{NOTE_STATUS[m.status] ?? m.status}</span>
+                        </div>
+                        <div className="mt-1 text-2xs leading-relaxed text-ink2">
+                          「{m.evidence[0]?.quote.slice(0, 90) ?? m.description}
+                          {(m.evidence[0]?.quote.length ?? 0) > 90 ? "…" : ""}」
+                        </div>
+                        {m.result?.note && <div className="mt-1 text-2xs text-faint">{m.result.note}</div>}
+                      </div>
+                    ))}
+                    <div className="mt-3 flex gap-2">
+                      <button
+                        className="btn-secondary btn-sm flex-1"
+                        onClick={() => applyNote(n.id)}
+                        disabled={notesBusy || n.status === "dismissed" || n.matches.length === 0}
+                        title="定位到的每一处都会：模型改 → 独立复检 → 不过自动回滚"
+                      >
+                        {noteTask === n.id ? "修复中…" : "一键修复这条"}
+                      </button>
+                      <button className="btn-quiet btn-sm" onClick={() => dismissNote(n.id)} disabled={notesBusy}>
+                        忽略
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </Panel>
+          )}
+
+          <Panel
+            title="连续性"
+            desc="章末对账 · 章纲声明值与单章规则"
+            actions={
+              data?.settle ? (
+                <span
+                  className={
+                    data.settle.status === "unresolved"
+                      ? "badge-warn"
+                      : data.settle.status === "skipped"
+                        ? "badge-muted"
+                        : "badge-ok"
+                  }
+                >
+                  {SETTLE_LABEL[data.settle.status] ?? data.settle.status}
+                </span>
+              ) : undefined
+            }
+            bodyClass="panel-body-tight"
+          >
+            <p className="text-micro leading-relaxed text-faint">
+              写完自动把「章纲声明值 + 单章规则」对一遍；有偏差就定点补写一次，复抽确认；补不平会回滚并标为待处理。
+            </p>
+            {data?.settle ? (
+              <div className="inset mt-3 p-4">
+                {data.settle.note && <p className="text-micro leading-relaxed text-muted">{data.settle.note}</p>}
+                {(settleOpenAll ? data.settle.drift : data.settle.drift.slice(0, 4)).map((d, i) => (
+                  <div key={i} className="mt-1.5 flex gap-1.5 text-2xs leading-relaxed text-warn">
+                    <span aria-hidden="true">·</span>
+                    <span className="min-w-0">{d}</span>
+                  </div>
+                ))}
+                {data.settle.drift.length > 4 && (
+                  <button
+                    className="mt-1.5 text-2xs text-primary hover:underline"
+                    onClick={() => setSettleOpenAll((v) => !v)}
+                  >
+                    {settleOpenAll ? "收起" : `展开全部 ${data.settle.drift.length} 处`}
+                  </button>
+                )}
+                <div className="mt-2 text-2xs text-faint">上次结算 {formatTime(data.settle.updatedAt)}</div>
+                {settleHistory.length > 0 && (
+                  <details className="mt-2">
+                    <summary className="cursor-pointer text-2xs text-primary hover:underline">
+                      结算历史（{settleHistory.length}）
+                    </summary>
+                    <div className="mt-1.5 space-y-1 border-l border-line pl-2.5">
+                      {settleHistory.slice(0, 10).map((h, i) => (
+                        <div key={i} className="text-2xs leading-relaxed text-faint">
+                          <span>{formatTime(h.createdAt)}</span> ·{" "}
+                          <span className={h.status === "unresolved" ? "text-warn" : "text-muted"}>
+                            {SETTLE_LABEL[h.status] ?? h.status}
+                          </span>
+                          {h.note ? ` · ${h.note.slice(0, 60)}` : ""}
+                        </div>
+                      ))}
+                    </div>
+                  </details>
                 )}
               </div>
-              {data?.budget ? (
-                <>
-                  <p className="text-2xs leading-5 text-muted/60">
-                    目标 {data.budget.target} 字，允许 {data.budget.softMin}–{data.budget.softMax}；超过 {data.budget.hardMax}{" "}
-                    会由模型整章压缩（保留数字与专名，不删情节）。
-                  </p>
+            ) : (
+              <p className="mt-3 text-micro text-faint">还没有结算记录；批量生成时会自动结算。</p>
+            )}
+            <button
+              className="btn-secondary btn-sm mt-3 w-full"
+              onClick={settleNow}
+              disabled={settling || busy !== "" || dirty || !ch?.content}
+              title={
+                dirty
+                  ? "先保存当前修改再结算"
+                  : !ch?.content
+                    ? "还没有正文"
+                    : "抽状态卡 → 对账 → 必要时补写 → 复抽确认"
+              }
+            >
+              {settling ? "结算中…" : "立即结算"}
+            </button>
+          </Panel>
+
+          <Panel
+            title="数值台账"
+            desc="本章字数与预算"
+            actions={
+              data?.budget ? (
+                <span className={data.budget.over ? "badge-warn" : "badge-muted"}>
+                  <span className="tabular-nums">{ch?.wordCount ?? 0}</span> / {data.budget.softMax}
+                </span>
+              ) : undefined
+            }
+            bodyClass="panel-body-tight"
+          >
+            {data?.budget ? (
+              <>
+                <div className="inset px-4 py-2.5">
+                  <MetaRow label="目标字数">
+                    <span className="tabular-nums">{data.budget.target}</span> 字
+                  </MetaRow>
+                  <MetaRow label="允许区间">
+                    <span className="tabular-nums">
+                      {data.budget.softMin}–{data.budget.softMax}
+                    </span>{" "}
+                    字
+                  </MetaRow>
+                  <MetaRow label="硬上限">
+                    <span className="tabular-nums">{data.budget.hardMax}</span> 字
+                  </MetaRow>
+                  <MetaRow label="当前正文">
+                    <span className="tabular-nums">{ch?.wordCount ?? 0}</span> 字
+                  </MetaRow>
+                </div>
+                <p className="mt-2 text-micro leading-relaxed text-faint">
+                  超过 {data.budget.hardMax} 会由模型整章压缩（保留数字与专名，不删情节）。
+                </p>
+                <div className="mt-3 flex flex-col gap-2">
                   {data.budget.over && (
                     <button
-                      className="btn-ghost mt-2 w-full text-2xs"
+                      className="btn-secondary btn-sm w-full"
                       onClick={trimNow}
                       disabled={trimming || busy !== "" || dirty}
                       title={dirty ? "先保存当前修改再压缩" : "让模型压缩到预算内，失败保留原文"}
@@ -915,7 +1271,7 @@ export default function ChapterEditor() {
                     </button>
                   )}
                   <button
-                    className="btn-ghost mt-2 w-full text-2xs"
+                    className="btn-quiet btn-sm w-full"
                     onClick={cleanMarkdown}
                     disabled={cleaning || busy !== "" || dirty}
                     title={
@@ -926,209 +1282,25 @@ export default function ChapterEditor() {
                   >
                     {cleaning ? "清洗中…" : "清洗正文"}
                   </button>
-                </>
-              ) : (
-                <p className="text-2xs text-muted/50">还没有字数预算。</p>
-              )}
-            </section>
-            <section className="card p-4">
-              <div className="mb-2 flex items-center justify-between gap-2">
-                <h2 className="text-xs font-medium text-muted">质量门禁</h2>
-                <button
-                  className="text-2xs text-primary hover:underline disabled:opacity-40"
-                  onClick={recheck}
-                  disabled={rechecking || dirty || !ch?.content}
-                  title={dirty ? "先保存当前修改再体检" : !ch?.content ? "还没有正文" : "按当前已保存正文重跑 12 条门禁"}
-                >
-                  {rechecking ? "体检中…" : "重新体检"}
-                </button>
-              </div>
-              {gates.length === 0 ? (
-                <p className="text-2xs text-muted/60">还没有体检数据，生成后自动跑</p>
-              ) : (
-                <div className="space-y-1">
-                  {gates.map((g) => (
-                    <div key={g.key} className="flex items-start gap-2 text-2xs leading-5">
-                      <span
-                        className={
-                          g.status === "pass"
-                            ? "text-ok"
-                            : g.status === "fail"
-                              ? g.level === "error"
-                                ? "text-danger"
-                                : "text-warn"
-                              : "text-muted/40"
-                        }
-                      >
-                        {g.status === "pass" ? "✓" : g.status === "fail" ? "✕" : "–"}
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-baseline justify-between gap-2">
-                          <span className="text-muted">{g.name}</span>
-                          <span className="shrink-0 text-muted/60">{g.value}</span>
-                        </div>
-                        {g.status === "fail" && g.detail && <div className="text-muted/50">{g.detail}</div>}
-                      </div>
-                    </div>
-                  ))}
                 </div>
-              )}
-              {gates.some((g) => g.status === "fail") && (
-                <p className="mt-2 text-2xs leading-5 text-muted/50">
-                  重新生成会把这里没过的项写进要求，让模型重写时逐条兑现。
-                </p>
-              )}
-              {gates.some((g) => g.status === "fail") && (
-                <button
-                  className="btn-ghost mt-2 w-full text-2xs"
-                  onClick={fixBySuggestions}
-                  disabled={busy !== "" || dirty}
-                  title={dirty ? "先保存当前修改，再按建议修改" : "把失败项回喂模型，只修这些问题"}
-                >
-                  {busy === "fix" ? "按建议修改中…" : "按建议修改失败项"}
-                </button>
-              )}
-              {deslopDiff && (
-                <div className="mt-3 rounded-lg border border-ok/30 bg-ok/10 px-2 py-1.5 text-2xs text-ok">
-                  去 AI 味：{deslopDiff.before} → {deslopDiff.after} 处
-                </div>
-              )}
-            </section>
-            </>
-          ) : tab === "context" ? (
-            <section className="card p-4">
-              <div className="mb-2 flex items-baseline justify-between">
-                <h2 className="text-xs font-medium text-muted">上下文</h2>
-                <span className="text-2xs text-muted/60">
-                  {ctx ? `约 ${ctx.estTokens} tokens` : ctxBusy ? "组装中…" : "—"}
-                </span>
-              </div>
-              {ctxError && (
-                <div className="rounded-lg border border-danger/40 bg-danger/10 px-2 py-1.5 text-2xs text-danger">
-                  {ctxError}
-                </div>
-              )}
-              {ctx?.missing && ctx.missing.length > 0 && (
-                <div className="mb-2 rounded-lg border border-warn/40 bg-warn/10 px-2 py-1.5 text-2xs text-warn">
-                  缺少：{ctx.missing.join("、")}——生成会按降级处理
-                </div>
-              )}
-              {ctx && (
-                <>
-                  <div className="space-y-1">
-                    {ctx.segments.map((s) => (
-                      <div key={s.key} className="rounded border border-line bg-elevated px-2 py-1.5">
-                        <div className="flex items-baseline justify-between gap-2">
-                          <span className="text-2xs text-ink">{s.label}</span>
-                          <span className="shrink-0 text-2xs text-muted/60">
-                            {s.chars} 字 · {s.tokens} tok
-                          </span>
-                        </div>
-                        {s.note && <div className="mt-0.5 text-2xs text-warn">{s.note}</div>}
-                        {s.dropped && <div className="mt-0.5 text-2xs text-muted/50">已裁剪</div>}
-                      </div>
-                    ))}
-                  </div>
-                  <div className="mt-2 flex items-center justify-between">
-                    <span className="text-2xs text-muted/50">纯规则组装，不调模型</span>
-                    <button className="text-2xs text-primary hover:underline" onClick={loadContext} disabled={ctxBusy}>
-                      刷新
-                    </button>
-                  </div>
-                  <details className="mt-2">
-                    <summary className="cursor-pointer text-2xs text-primary">查看完整提示词</summary>
-                    <div className="mt-2 space-y-2">
-                      <div>
-                        <div className="text-2xs text-muted">system</div>
-                        <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap rounded border border-line bg-[#1d1622] p-2 text-2xs leading-relaxed text-muted">
-                          {ctx.system}
-                        </pre>
-                      </div>
-                      <div>
-                        <div className="text-2xs text-muted">user</div>
-                        <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap rounded border border-line bg-[#1d1622] p-2 text-2xs leading-relaxed text-muted">
-                          {ctx.user}
-                        </pre>
-                      </div>
-                    </div>
-                  </details>
-                </>
-              )}
-            </section>
-          ) : (
-            <section className="card p-4">
-              <div className="mb-2 flex items-baseline justify-between">
-                <h2 className="text-xs font-medium text-muted">人工意见</h2>
-                <span className="text-2xs text-muted/60">本章及前后两章</span>
-              </div>
-              <textarea
-                className="min-h-[64px] w-full resize-y rounded-lg border border-line bg-elevated px-2 py-1.5 text-2xs leading-5 text-ink placeholder:text-muted/40 focus:border-primary/50 focus:outline-none"
-                value={noteInput}
-                onChange={(e) => setNoteInput(e.target.value)}
-                placeholder="例：安神铃这时已经碎了，她不该还能用。"
-              />
-              <div className="mt-1 flex items-center justify-between gap-2">
-                <span className="text-2xs text-muted/50">系统会先定位原文，再定点修改并复检</span>
-                <button
-                  className="btn-ghost shrink-0 text-2xs"
-                  onClick={submitNote}
-                  disabled={notesBusy || noteInput.trim().length < 4}
-                >
-                  {notesBusy && !noteTask ? "定位中…" : "定位意见"}
-                </button>
-              </div>
-              {noteError && (
-                <div className="mt-2 rounded-lg border border-danger/40 bg-danger/10 px-2 py-1.5 text-2xs text-danger">
-                  {noteError}
-                </div>
-              )}
-              <div className="mt-2 space-y-2">
-                {notes.length === 0 && <p className="text-2xs text-muted/50">还没有意见。写一条，系统会先定位到具体句子。</p>}
-                {notes.map((n) => (
-                  <div key={n.id} className="rounded-lg border border-line bg-elevated p-2">
-                    <div className="flex items-baseline justify-between gap-2">
-                      <span className="min-w-0 text-2xs leading-5 text-ink">{n.instruction}</span>
-                      <span className="shrink-0 text-2xs text-muted/60">{NOTE_STATUS[n.status] ?? n.status}</span>
-                    </div>
-                    {n.matches.length === 0 && <div className="mt-1 text-2xs text-muted/50">未定位到相关句子</div>}
-                    {n.matches.map((m) => (
-                      <div key={m.id} className="mt-1.5 rounded border border-line/70 px-2 py-1.5">
-                        <div className="flex items-baseline justify-between gap-2">
-                          <span className="text-2xs text-muted">第 {m.chapters.join(" / ")} 章</span>
-                          <span className="shrink-0 text-2xs text-muted/50">{NOTE_STATUS[m.status] ?? m.status}</span>
-                        </div>
-                        <div className="mt-0.5 text-2xs leading-5 text-ink/85">
-                          「{m.evidence[0]?.quote.slice(0, 90) ?? m.description}
-                          {(m.evidence[0]?.quote.length ?? 0) > 90 ? "…" : ""}」
-                        </div>
-                        {m.result?.note && <div className="mt-0.5 text-2xs text-muted/60">{m.result.note}</div>}
-                      </div>
-                    ))}
-                    <div className="mt-2 flex gap-2">
-                      <button
-                        className="btn-ghost flex-1 text-2xs"
-                        onClick={() => applyNote(n.id)}
-                        disabled={notesBusy || n.status === "dismissed" || n.matches.length === 0}
-                        title="定位到的每一处都会：模型改 → 独立复检 → 不过自动回滚"
-                      >
-                        {noteTask === n.id ? "修复中…" : "一键修复这条"}
-                      </button>
-                      <button className="btn-ghost text-2xs" onClick={() => dismissNote(n.id)} disabled={notesBusy}>
-                        忽略
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
+              </>
+            ) : (
+              <p className="text-micro text-faint">还没有字数预算。</p>
+            )}
+          </Panel>
 
           {data?.summary && (
-            <section className="card p-4">
-              <h2 className="mb-2 text-xs font-medium text-muted">本章摘要</h2>
-              <p className="text-2xs leading-relaxed text-ink">{data.summary.l1}</p>
-              <p className="mt-2 max-h-40 overflow-auto text-2xs leading-relaxed text-muted">{data.summary.l2}</p>
-            </section>
+            <Panel title="剧情线" desc="本章摘要 · 续写衔接用" bodyClass="panel-body-tight">
+              <div className="inset p-4">
+                <p className="text-small leading-relaxed text-ink">{data.summary.l1}</p>
+                {data.summary.mood && (
+                  <div className="mt-2">
+                    <span className="chip">{data.summary.mood}</span>
+                  </div>
+                )}
+              </div>
+              <p className="mt-3 max-h-40 overflow-auto text-micro leading-relaxed text-muted">{data.summary.l2}</p>
+            </Panel>
           )}
         </aside>
       </div>

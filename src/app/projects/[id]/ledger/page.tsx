@@ -5,6 +5,8 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { EmptyState, PageHeader, Panel, ProgressBar, SectionHead, Stat, TableWrap } from "@/components/ui/primitives";
+
 const METRICS = [
   "积分",
   "寿命",
@@ -94,12 +96,12 @@ interface ChainPlan {
 }
 
 const STATUS: Record<RowStatus, { label: string; cls: string }> = {
-  ok: { label: "一致", cls: "text-ok" },
-  mismatch: { label: "不一致", cls: "text-danger" },
-  income: { label: "收入", cls: "text-primary" },
-  expense: { label: "支出", cls: "text-warn" },
-  state: { label: "状态值", cls: "text-muted" },
-  unbaselined: { label: "未定基线", cls: "text-warn" },
+  ok: { label: "一致", cls: "badge-ok" },
+  mismatch: { label: "不一致", cls: "badge-danger" },
+  income: { label: "收入", cls: "badge-primary" },
+  expense: { label: "支出", cls: "badge-warn" },
+  state: { label: "状态值", cls: "badge-muted" },
+  unbaselined: { label: "未定基线", cls: "badge-warn" },
 };
 
 function fmtTime(ts: number): string {
@@ -466,95 +468,119 @@ export default function LedgerPage() {
   const staleCount = data?.stats.staleChapters.length ?? 0;
   const missingCount = data?.stats.missingChapters.length ?? 0;
 
-  return (
-    <main className="mx-auto max-w-6xl px-6 py-8">
-      <div className="mb-5">
-        <Link href={`/projects/${id}`} className="text-2xs text-muted hover:text-ink">
-          ← 工作台
-        </Link>
-        <h1 className="mt-2 font-ui text-xl font-semibold">数值台账</h1>
-        <p className="mt-1 text-xs text-muted">
-          按章抽取余额、收支和状态值，先以最早余额为基线滚出唯一台账，再只替换对不上的数字；修正不调用模型、不重写剧情。
-        </p>
-      </div>
+  const extractPct =
+    data && data.stats.totalChapters > 0
+      ? Math.round((data.stats.extractedChapters / data.stats.totalChapters) * 100)
+      : 0;
 
-      <div className="mb-4 rounded-lg border border-primary/30 bg-primary/6 px-4 py-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="min-w-0 flex-1">
-            <div className="text-xs text-ink">
-              {data ? `${data.metric}台账` : "数值台账"}
-              {data?.extractedAt ? ` · 上次抽取 ${fmtTime(data.extractedAt)}` : ""}
-            </div>
-            <div className="mt-0.5 text-2xs leading-relaxed text-muted">
-              {data
-                ? `已抽取 ${data.stats.extractedChapters}/${data.stats.totalChapters} 章 · ${data.stats.events} 条事件 · ${data.stats.mismatches} 处不一致`
-                : "还没有台账。抽取只读正文，不改任何章节。"}
-            </div>
-            {running && progress && <div className="mt-1 text-2xs text-primary">{progress}</div>}
-            {error && <div className="mt-1 text-2xs text-danger">{error}</div>}
-            {notice && !error && <div className="mt-1 text-2xs text-ok">{notice}</div>}
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {running ? (
-              <button className="btn-ghost text-2xs" onClick={stop}>
-                停止抽取
+  return (
+    <>
+      <PageHeader
+        kicker="质检"
+        title="数值台账"
+        desc="按章抽取余额、收支和状态值，先以最早余额为基线滚出唯一台账，再只替换对不上的数字；修正不调用模型、不重写剧情。"
+        actions={
+          running ? (
+            <button className="btn-danger" onClick={stop}>
+              停止抽取
+            </button>
+          ) : (
+            <>
+              {data?.additive && mismatchCount > 0 && (
+                <button className="btn-primary" onClick={apply}>
+                  按台账修正（{mismatchCount}）
+                </button>
+              )}
+              <button className="btn-secondary" onClick={rebuildStatesNow} disabled={loading || running}>
+                重建状态卡
               </button>
-            ) : (
-              <>
-                <div className="flex items-center gap-1 text-2xs text-muted" title="留空表示全书；可先抽一段试跑">
-                  <input
-                    value={fromChapter}
-                    onChange={(e) => setFromChapter(e.target.value.replace(/\D/g, ""))}
-                    placeholder="起"
-                    className="w-12 rounded border border-line bg-elevated px-1.5 py-1 text-2xs text-ink outline-none focus:border-primary/60"
-                  />
-                  <span>–</span>
-                  <input
-                    value={toChapter}
-                    onChange={(e) => setToChapter(e.target.value.replace(/\D/g, ""))}
-                    placeholder="止"
-                    className="w-12 rounded border border-line bg-elevated px-1.5 py-1 text-2xs text-ink outline-none focus:border-primary/60"
-                  />
-                  <span>章</span>
-                </div>
-                <button className="btn-ghost text-2xs" onClick={startExtract} disabled={loading}>
-                  {data?.stats.events ? "重新抽取" : "抽取台账"}
-                </button>
-                <button className="btn-ghost text-2xs" onClick={rebuildStatesNow} disabled={loading || running}>
-                  重建状态卡
-                </button>
-                <label className="flex items-center gap-1 text-2xs text-muted">
-                  <input
-                    type="checkbox"
-                    checked={autoLedger}
-                    onChange={async (e) => {
-                      const enabled = e.target.checked;
-                      setAutoLedger(enabled);
-                      try {
-                        await fetch(`/api/projects/${id}/ledger/auto`, {
-                          method: "PATCH",
-                          headers: { "content-type": "application/json" },
-                          body: JSON.stringify({ enabled }),
-                        });
-                      } catch {
-                        setAutoLedger(!enabled);
-                      }
-                    }}
-                  />
-                  写完自动抽台账
-                </label>
-                {data?.additive && mismatchCount > 0 && (
-                  <button className="btn-primary text-2xs" onClick={apply}>
-                    按台账修正（{mismatchCount}）
-                  </button>
-                )}
-              </>
-            )}
+              <button className="btn-primary" onClick={startExtract} disabled={loading}>
+                {data?.stats.events ? "重新抽取" : "抽取台账"}
+              </button>
+            </>
+          )
+        }
+      />
+
+      <Panel className="mt-6" bodyClass="panel-body-tight">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+              <span className="text-small text-ink">{data ? `${data.metric}台账` : "数值台账"}</span>
+              <span className="text-micro text-faint">
+                {data?.extractedAt ? `上次抽取 ${fmtTime(data.extractedAt)}` : "还没有台账"}
+              </span>
+              <span className="text-micro text-faint">
+                已抽取 <span className="tabular-nums text-ink2">{data?.stats.extractedChapters ?? 0}</span> /{" "}
+                <span className="tabular-nums text-ink2">{data?.stats.totalChapters ?? 0}</span> 章 ·{" "}
+                <span className="tabular-nums text-ink2">{data?.stats.events ?? 0}</span> 条事件 ·{" "}
+                <span className={`tabular-nums ${mismatchCount ? "text-danger" : "text-ink2"}`}>
+                  {mismatchCount}
+                </span>{" "}
+                处不一致
+              </span>
+            </div>
+            <div className="mt-3 max-w-sm">
+              <ProgressBar
+                value={running ? Math.max(extractPct, 5) : extractPct}
+                tone={running ? "accent" : "primary"}
+              />
+              <div className="mt-1.5 flex items-center justify-between text-2xs text-faint">
+                <span>{running ? "抽取中，切页不会中断" : "已抽取进度"}</span>
+                <span className="tabular-nums">{extractPct}%</span>
+              </div>
+            </div>
+            {!data && <div className="mt-2 text-micro text-faint">还没有台账。抽取只读正文，不改任何章节。</div>}
+            {running && progress && <div className="mt-2 text-small text-primary">{progress}</div>}
+            {error && <div className="mt-2 text-small text-danger">{error}</div>}
+            {notice && !error && <div className="mt-2 text-small text-ok">{notice}</div>}
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <label className="flex items-center gap-1.5 text-micro text-faint" title="留空表示全书；可先抽一段试跑">
+              范围
+              <input
+                value={fromChapter}
+                onChange={(e) => setFromChapter(e.target.value.replace(/\D/g, ""))}
+                placeholder="起"
+                aria-label="起始章"
+                className="input h-8 w-14 px-2 text-center text-micro"
+              />
+              <span aria-hidden="true">–</span>
+              <input
+                value={toChapter}
+                onChange={(e) => setToChapter(e.target.value.replace(/\D/g, ""))}
+                placeholder="止"
+                aria-label="结束章"
+                className="input h-8 w-14 px-2 text-center text-micro"
+              />
+              章
+            </label>
+            <label className="chip cursor-pointer" title="写完一章就自动抽取该章台账">
+              <input
+                type="checkbox"
+                checked={autoLedger}
+                onChange={async (e) => {
+                  const enabled = e.target.checked;
+                  setAutoLedger(enabled);
+                  try {
+                    await fetch(`/api/projects/${id}/ledger/auto`, {
+                      method: "PATCH",
+                      headers: { "content-type": "application/json" },
+                      body: JSON.stringify({ enabled }),
+                    });
+                  } catch {
+                    setAutoLedger(!enabled);
+                  }
+                }}
+                className="h-3 w-3"
+              />
+              写完自动抽台账
+            </label>
           </div>
         </div>
-      </div>
+      </Panel>
 
-      <div className="mb-3 flex flex-wrap items-center gap-1.5">
+      <div className="mt-4 flex flex-wrap items-center gap-2">
         {METRICS.map((m) => (
           <button
             key={m}
@@ -563,106 +589,130 @@ export default function LedgerPage() {
               setError(null);
               setNotice(null);
             }}
-            className={`rounded-full border px-2.5 py-1 text-2xs transition-colors ${
+            aria-pressed={metric === m}
+            className={`chip cursor-pointer transition-colors ${
               metric === m
-                ? "border-primary bg-primary/12 text-ink"
+                ? "border-primary/40 bg-primary/10 text-primary"
                 : "border-line bg-elevated text-muted hover:text-ink"
             }`}
           >
             {m}
           </button>
         ))}
-        <span className="ml-auto text-2xs text-muted/60">
+        <span className="ml-auto text-micro text-faint">
           {data?.additive ? "可自动对账并修正" : "状态值：只展示时间线，不自动改写"}
         </span>
       </div>
 
-      <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
-        <Stat label="事件" value={String(data?.stats.events ?? 0)} />
+      <section className="mt-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Stat label="事件" value={data?.stats.events ?? 0} unit="条" />
         <Stat
           label="已抽取章节"
-          value={`${data?.stats.extractedChapters ?? 0} / ${data?.stats.totalChapters ?? 0}`}
+          value={data?.stats.extractedChapters ?? 0}
+          unit={`/ ${data?.stats.totalChapters ?? 0} 章`}
         />
-        <Stat label="不一致" value={String(mismatchCount)} />
-        <Stat label="过期章节" value={String(staleCount)} />
-      </div>
+        <Stat
+          label="不一致"
+          value={mismatchCount}
+          unit="处"
+          hint={data?.additive ? "可自动对账并修正" : "状态值只展示"}
+        />
+        <Stat label="过期章节" value={staleCount} unit="章" hint={missingCount ? `另有 ${missingCount} 章未抽取` : undefined} />
+      </section>
+
+      {(staleCount > 0 || missingCount > 0 || (data && !data.additive)) && (
+        <div className="mt-4 space-y-2">
+          {staleCount > 0 && (
+            <div className="rounded-lg border border-warn/30 bg-warn/[0.07] px-4 py-2.5 text-small leading-relaxed text-warn">
+              有 {staleCount} 章的正文在抽取后改过，台账已过期；请重新抽取后再修正。
+            </div>
+          )}
+          {missingCount > 0 && (
+            <div className="rounded-lg border border-line bg-elevated px-4 py-2.5 text-small leading-relaxed text-muted">
+              还有 {missingCount} 章没有抽取台账。点「{data?.stats.events ? "重新抽取" : "抽取台账"}」补齐。
+            </div>
+          )}
+          {data && !data.additive && (
+            <div className="rounded-lg border border-line bg-elevated px-4 py-2.5 text-small leading-relaxed text-muted">
+              {data.metric} 是状态值，存在合理波动，不按收支自动改；这里只把每章写到的数值列出来，方便你确认基准。
+            </div>
+          )}
+        </div>
+      )}
 
       {chainable && chain && (
-        <div className="mb-4 overflow-hidden rounded-lg border border-line bg-elevated">
-          <div className="flex flex-wrap items-center gap-2 px-4 py-3">
-            <div className="min-w-0 flex-1">
-              <div className="text-xs text-ink">数值链对齐</div>
-              <div className="mt-0.5 text-2xs leading-relaxed text-muted">
-                按章列出「{metric}」的章末余额
-                {chain.conflicts ? ` · ${chain.conflicts} 章内部互相矛盾` : ""}
-                ；选一个锚点，程序顺推全链，只改余额数字，不改剧情。
-              </div>
-            </div>
-            <select
-              value={chainAnchor}
-              onChange={(e) => {
-                setChainAnchor(e.target.value);
-                setChainPlan(null);
-              }}
-              className="rounded border border-line bg-elevated px-2 py-1 text-2xs text-ink outline-none focus:border-primary/60"
-            >
-              <option value="">默认锚点{chain.defaultAnchor ? `（第 ${chain.defaultAnchor} 章）` : ""}</option>
-              {chain.chapters
-                .filter((c) => c.canonical !== null)
-                .map((c) => (
-                  <option key={c.chapter} value={c.chapter}>
-                    以第 {c.chapter} 章为准（{fmt(metric, c.canonical!)}）
-                  </option>
-                ))}
-            </select>
-            <button
-              className="btn-ghost text-2xs"
-              onClick={() => runChain(false)}
-              disabled={chainBusy}
-            >
-              生成方案
-            </button>
-            <button
-              className="btn-primary text-2xs"
-              onClick={() => runChain(true)}
-              disabled={chainBusy || !chainPlan || chainPlan.edits.length === 0}
-            >
-              应用对齐{chainPlan ? `（${chainPlan.edits.length}）` : ""}
-            </button>
-          </div>
-          {chainError && <div className="px-4 pb-2 text-2xs text-danger">{chainError}</div>}
+        <Panel
+          className="mt-6"
+          title="数值链对齐"
+          desc={
+            `按章列出「${metric}」的章末余额` +
+            (chain.conflicts ? ` · ${chain.conflicts} 章内部互相矛盾` : "") +
+            "；选一个锚点，程序顺推全链，只改余额数字，不改剧情。"
+          }
+          actions={
+            <>
+              <select
+                value={chainAnchor}
+                onChange={(e) => {
+                  setChainAnchor(e.target.value);
+                  setChainPlan(null);
+                }}
+                aria-label="数值链锚点"
+                className="input h-8 w-auto text-micro"
+              >
+                <option value="">默认锚点{chain.defaultAnchor ? `（第 ${chain.defaultAnchor} 章）` : ""}</option>
+                {chain.chapters
+                  .filter((c) => c.canonical !== null)
+                  .map((c) => (
+                    <option key={c.chapter} value={c.chapter}>
+                      以第 {c.chapter} 章为准（{fmt(metric, c.canonical!)}）
+                    </option>
+                  ))}
+              </select>
+              <button className="btn-secondary btn-sm" onClick={() => runChain(false)} disabled={chainBusy}>
+                生成方案
+              </button>
+              <button
+                className="btn-primary btn-sm"
+                onClick={() => runChain(true)}
+                disabled={chainBusy || !chainPlan || chainPlan.edits.length === 0}
+              >
+                应用对齐{chainPlan ? `（${chainPlan.edits.length}）` : ""}
+              </button>
+            </>
+          }
+          bodyClass="p-0"
+        >
+          {chainError && <div className="border-b border-line px-5 py-2.5 text-small text-danger">{chainError}</div>}
           {chainNotice && !chainError && (
-            <div className="px-4 pb-2 text-2xs text-ok">{chainNotice}</div>
+            <div className="border-b border-line px-5 py-2.5 text-small text-ok">{chainNotice}</div>
           )}
-          <div className="max-h-56 overflow-auto border-t border-line/60">
-            <table className="w-full min-w-[520px] border-collapse text-2xs">
-              <thead className="sticky top-0 bg-elevated text-left text-muted">
+          <div className="max-h-72 overflow-auto">
+            <table className="table min-w-[520px]">
+              <thead className="sticky top-0 z-10 bg-surface">
                 <tr>
-                  <th className="px-3 py-1.5 font-medium">章</th>
-                  <th className="px-3 py-1.5 font-medium">章末余额</th>
-                  <th className="px-3 py-1.5 font-medium">本章收支</th>
-                  <th className="px-3 py-1.5 font-medium">状态</th>
+                  <th>章</th>
+                  <th>章末余额</th>
+                  <th>本章收支</th>
+                  <th>状态</th>
                 </tr>
               </thead>
               <tbody>
                 {chain.chapters.map((c) => (
-                  <tr key={c.chapter} className="border-t border-line/50">
-                    <td className="px-3 py-1.5">
-                      <Link
-                        href={`/projects/${id}/chapters/${c.chapter}`}
-                        className="underline hover:no-underline"
-                      >
+                  <tr key={c.chapter}>
+                    <td className="whitespace-nowrap">
+                      <Link href={`/projects/${id}/chapters/${c.chapter}`} className="text-primary hover:underline">
                         第{c.chapter}章
                       </Link>
                     </td>
-                    <td className="px-3 py-1.5 text-ink/90">
+                    <td className="whitespace-nowrap tabular-nums text-ink2">
                       {c.canonical === null ? "—" : fmt(metric, c.canonical)}
                     </td>
-                    <td className="px-3 py-1.5 text-muted">
+                    <td className="whitespace-nowrap tabular-nums text-muted">
                       {c.delta === null ? "—" : `${c.delta > 0 ? "+" : ""}${fmt(metric, c.delta)}`}
                     </td>
-                    <td className={`px-3 py-1.5 ${c.conflict ? "text-danger" : "text-muted"}`}>
-                      {c.conflict ? "章内互斥" : "单一值"}
+                    <td className="whitespace-nowrap">
+                      {c.conflict ? <span className="badge-danger">章内互斥</span> : <span className="badge-ok">单一值</span>}
                     </td>
                   </tr>
                 ))}
@@ -670,11 +720,11 @@ export default function LedgerPage() {
             </table>
           </div>
           {chainPlan && chainPlan.edits.length > 0 && (
-            <div className="border-t border-line/60 px-4 py-2">
-              <div className="text-2xs text-muted">预览（按章分组，整章一起应用）</div>
-              <ul className="mt-1 space-y-1">
+            <div className="border-t border-line px-5 py-3">
+              <div className="text-micro text-faint">预览（按章分组，整章一起应用）</div>
+              <ul className="mt-1.5 space-y-1 text-small text-ink2">
                 {chainPlan.edits.map((e, i) => (
-                  <li key={`${e.chapter}-${i}`} className="text-2xs text-ink/80">
+                  <li key={`${e.chapter}-${i}`} className="tabular-nums">
                     第{e.chapter}章：{e.from.join("/")} → {e.to.join("/")}
                   </li>
                 ))}
@@ -682,142 +732,123 @@ export default function LedgerPage() {
             </div>
           )}
           {chainPlan && chainPlan.warnings.length > 0 && (
-            <div className="border-t border-line/60 px-4 py-2">
+            <div className="space-y-1 border-t border-line px-5 py-3">
               {chainPlan.warnings.map((w, i) => (
-                <div key={i} className="text-2xs text-warn">
+                <div key={i} className="text-small text-warn">
                   {w.chapter ? `第${w.chapter}章：` : ""}
                   {w.message}
                 </div>
               ))}
             </div>
           )}
-        </div>
-      )}
-
-      {staleCount > 0 && (
-        <div className="mb-3 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-2xs text-warn">
-          有 {staleCount} 章的正文在抽取后改过，台账已过期；请重新抽取后再修正。
-        </div>
-      )}
-      {missingCount > 0 && (
-        <div className="mb-3 rounded-lg border border-line bg-elevated px-3 py-2 text-2xs text-muted">
-          还有 {missingCount} 章没有抽取台账。点「{data?.stats.events ? "重新抽取" : "抽取台账"}」补齐。
-        </div>
-      )}
-      {!data?.additive && data && (
-        <div className="mb-3 rounded-lg border border-line bg-elevated px-3 py-2 text-2xs text-muted">
-          {data.metric} 是状态值，存在合理波动，不按收支自动改；这里只把每章写到的数值列出来，方便你确认基准。
-        </div>
-      )}
-      {data?.additive && mismatchCount > 0 && (
-        <div className="mb-3 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-2xs text-warn">
-          修正前请先核对表格里的收支事件。台账只按已抽取的收支滚动；如果漏了某笔收入/支出，直接修正会把余额改错。
-        </div>
+        </Panel>
       )}
 
       {loading ? (
-        <div className="card px-6 py-14 text-center text-sm text-muted">读取台账…</div>
+        <Panel className="mt-5" bodyClass="panel-body">
+          <p className="text-small text-muted">读取台账…</p>
+          <div className="mt-3 space-y-2">
+            <div className="h-10 animate-pulse rounded-lg bg-elevated" />
+            <div className="h-10 animate-pulse rounded-lg bg-elevated" />
+            <div className="h-10 animate-pulse rounded-lg bg-elevated" />
+          </div>
+        </Panel>
       ) : !data || data.rows.length === 0 ? (
-        <div className="card px-6 py-14 text-center">
-          <p className="text-sm text-ink">还没有抽取到数值</p>
-          <p className="mt-1 text-2xs text-muted/70">
-            点「抽取台账」会按章抽取余额、收支和状态值；正文不会被修改。
-          </p>
+        <div className="mt-5">
+          <EmptyState
+            title="还没有抽取到数值"
+            desc="点「抽取台账」会按章抽取余额、收支和状态值；正文不会被修改。"
+            action={
+              <button className="btn-primary btn-sm" onClick={startExtract}>
+                抽取台账
+              </button>
+            }
+          />
         </div>
       ) : (
-        <div className="overflow-hidden rounded-lg border border-line">
-          <div className="max-h-[65vh] overflow-auto">
-            <table className="w-full min-w-[760px] border-collapse text-2xs">
-              <thead className="sticky top-0 z-10 bg-elevated text-left text-muted">
-                <tr>
-                  <th className="px-3 py-2 font-medium">章</th>
-                  <th className="px-3 py-2 font-medium">类型</th>
-                  <th className="px-3 py-2 font-medium">原文</th>
-                  <th className="px-3 py-2 font-medium">台账应有</th>
-                  <th className="px-3 py-2 font-medium">差额</th>
-                  <th className="px-3 py-2 font-medium">原文引用</th>
-                  <th className="px-3 py-2 font-medium">状态</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.rows.map((row, i) => {
-                  const meta = STATUS[row.status];
-                  return (
-                    <tr
-                      key={`${row.chapter}-${row.pos}-${i}`}
-                      className={`border-t border-line/70 ${
-                        row.status === "mismatch" ? "bg-danger/5" : ""
+        <section className="mt-5">
+          <SectionHead title="条目明细" hint={`${data.metric} · 共 ${data.rows.length} 条`} />
+          <TableWrap className="max-h-[65vh] overflow-y-auto">
+            <thead className="sticky top-0 z-10 bg-surface">
+              <tr>
+                <th>章</th>
+                <th>类型</th>
+                <th>原文</th>
+                <th>台账应有</th>
+                <th>差额</th>
+                <th>原文引用</th>
+                <th>状态</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.rows.map((row, i) => {
+                const meta = STATUS[row.status];
+                return (
+                  <tr
+                    key={`${row.chapter}-${row.pos}-${i}`}
+                    className={row.status === "mismatch" ? "bg-danger/5" : ""}
+                  >
+                    <td className="whitespace-nowrap">
+                      <Link href={`/projects/${id}/chapters/${row.chapter}`} className="text-primary hover:underline">
+                        第{row.chapter}章
+                      </Link>
+                    </td>
+                    <td className="whitespace-nowrap text-muted">
+                      {row.kind === "balance"
+                        ? "余额"
+                        : row.kind === "transition"
+                          ? "结转"
+                          : row.kind === "gain"
+                            ? "收入"
+                            : row.kind === "spend"
+                              ? "支出"
+                              : "状态值"}
+                    </td>
+                    <td className="whitespace-nowrap tabular-nums text-ink2">{rowOriginal(row)}</td>
+                    <td
+                      className={`whitespace-nowrap tabular-nums ${
+                        row.status === "mismatch" ? "text-danger" : "text-muted"
                       }`}
                     >
-                      <td className="whitespace-nowrap px-3 py-2">
-                        <Link
-                          href={`/projects/${id}/chapters/${row.chapter}`}
-                          className="underline hover:no-underline"
-                        >
-                          第{row.chapter}章
-                        </Link>
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2 text-muted">
-                        {row.kind === "balance"
-                          ? "余额"
-                          : row.kind === "transition"
-                            ? "结转"
-                            : row.kind === "gain"
-                              ? "收入"
-                              : row.kind === "spend"
-                                ? "支出"
-                                : "状态值"}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2 text-ink/90">{rowOriginal(row)}</td>
-                      <td
-                        className={`whitespace-nowrap px-3 py-2 ${
-                          row.status === "mismatch" ? "text-danger" : "text-muted"
-                        }`}
-                      >
-                        {rowExpected(row)}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2">
-                        {row.diff === undefined ? (
-                          <span className="text-muted/50">—</span>
-                        ) : (
-                          <span className={row.diff === 0 ? "text-muted/60" : "text-danger"}>
-                            {row.diff > 0 ? "+" : ""}
-                            {fmt(row.metric, row.diff)}
-                          </span>
-                        )}
-                      </td>
-                      <td className="max-w-[320px] px-3 py-2 text-muted" title={row.quote}>
-                        <span className="line-clamp-2">{row.quote}</span>
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2">
-                        <span className={meta.cls}>{meta.label}</span>
-                        {row.note && (
-                          <span className="ml-1 text-[10px] text-muted/60">{row.note}</span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
+                      {rowExpected(row)}
+                    </td>
+                    <td className="whitespace-nowrap tabular-nums">
+                      {row.diff === undefined ? (
+                        <span className="text-faint">—</span>
+                      ) : (
+                        <span className={row.diff === 0 ? "text-faint" : "text-danger"}>
+                          {row.diff > 0 ? "+" : ""}
+                          {fmt(row.metric, row.diff)}
+                        </span>
+                      )}
+                    </td>
+                    <td className="max-w-[320px] text-muted" title={row.quote}>
+                      <span className="line-clamp-2">{row.quote}</span>
+                    </td>
+                    <td className="whitespace-nowrap">
+                      <span className={meta.cls}>{meta.label}</span>
+                      {row.note && <span className="ml-1.5 text-micro text-faint">{row.note}</span>}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </TableWrap>
+        </section>
       )}
 
-      {data?.additive && mismatchCount > 0 && (
-        <p className="mt-3 text-2xs leading-relaxed text-muted/70">
-          修正规则：以最早明确余额为基线，按正文里的收支事件滚动计算；只替换“余额/结转”里对不上的数字，收支原文保持不动。宽裕时可以只抽一段章节先试。
-        </p>
-      )}
-    </main>
-  );
-}
-
-function Stat({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-lg border border-line bg-elevated px-3 py-2">
-      <div className="text-[10px] text-muted">{label}</div>
-      <div className="mt-0.5 text-sm text-ink">{value}</div>
-    </div>
+      <Panel className="mt-6" title="台账怎么算" desc="先按收支滚动，再只修正对不上的数字。">
+        <ul className="space-y-2 text-small text-muted">
+          <li>· 以最早明确余额为基线，按正文里的收支事件滚动计算；只替换「余额/结转」里对不上的数字，收支原文保持不动。</li>
+          {data?.additive && mismatchCount > 0 && (
+            <li className="text-warn">
+              · 修正前请先核对表格里的收支事件：台账只按已抽取的收支滚动，如果漏了某笔收入/支出，直接修正会把余额改错。
+            </li>
+          )}
+          <li>· 抽取只读正文，不改任何章节；修正与对齐都会保存为新的章节版本，可以回滚。</li>
+          <li>· 宽裕时可以只抽一段章节先试，确认收支抽全了再扩展到全书。</li>
+        </ul>
+      </Panel>
+    </>
   );
 }

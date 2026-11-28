@@ -10,7 +10,7 @@ export default function DeleteProjectButton({ id, title }: { id: string; title: 
 
   return (
     <button
-      className="btn-quiet shrink-0 text-2xs text-muted/50 hover:text-danger"
+      className="btn-quiet btn-sm shrink-0 text-muted hover:bg-danger/10 hover:text-danger"
       disabled={busy}
       title="删除这个项目及其全部设定、大纲、正文"
       onClick={async () => {

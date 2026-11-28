@@ -2,85 +2,260 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ============================================================
+   基础排版：深色编辑部风格
+   ============================================================ */
 :root {
   color-scheme: dark;
 }
 
 html,
 body {
-  background: #18121c;
-  color: #edeff3;
+  background: theme("colors.bg");
+  color: theme("colors.ink");
 }
 
 body {
-  font-family: Inter, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  font-family: theme("fontFamily.ui");
+  font-size: 14px;
+  line-height: 1.7;
+  letter-spacing: 0.01em;
   -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
 
-/* 焦点可见：P0 无障碍门禁 */
+h1,
+h2,
+h3,
+h4 {
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+/* 焦点可见：键盘导航时必须能看见 */
 :focus-visible {
-  outline: 2px solid #a479c3;
+  outline: 2px solid theme("colors.primary.DEFAULT");
   outline-offset: 2px;
-  border-radius: 4px;
+  border-radius: 6px;
 }
 
 ::selection {
-  background: rgba(164, 121, 195, 0.35);
+  background: rgba(168, 134, 232, 0.32);
 }
 
-/* 滚动条 */
+/* 滚动条：更细、更低调 */
 ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 9px;
+  height: 9px;
 }
 ::-webkit-scrollbar-thumb {
-  background: #3a2e45;
-  border-radius: 6px;
-  border: 2px solid #18121c;
+  background: #322a3d;
+  border-radius: 8px;
+  border: 2px solid theme("colors.bg");
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #4d3d5c;
+  background: #423852;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 
 @layer components {
-  .card {
-    @apply rounded-xl2 border border-line bg-surface shadow-card;
+  /* ---------- 页面骨架 ---------- */
+  .page {
+    @apply mx-auto w-full max-w-content px-6 pb-20 pt-8 lg:px-8;
   }
+  .page-wide {
+    @apply mx-auto w-full max-w-workspace px-6 pb-16 pt-6 lg:px-8;
+  }
+  .page-head {
+    @apply mb-7 flex flex-wrap items-end justify-between gap-4 border-b border-line pb-5;
+  }
+  .page-head-main {
+    @apply min-w-0 flex-1;
+  }
+  .page-title {
+    @apply text-h1 font-semibold text-ink;
+  }
+  .page-desc {
+    @apply mt-1.5 max-w-2xl text-small text-muted;
+  }
+  .kicker {
+    @apply mb-1.5 flex items-center gap-2 text-2xs uppercase tracking-[0.18em] text-faint;
+  }
+  .section-head {
+    @apply mb-3 flex flex-wrap items-baseline justify-between gap-2;
+  }
+  .section-title {
+    @apply text-h3 font-semibold text-ink;
+  }
+  .section-hint {
+    @apply text-micro text-faint;
+  }
+
+  /* ---------- 面板 / 卡片 ---------- */
+  .panel {
+    @apply rounded-xl border border-line bg-surface;
+  }
+  .panel-head {
+    @apply flex flex-wrap items-center justify-between gap-2 border-b border-line px-5 py-3.5;
+  }
+  .panel-title {
+    @apply text-h3 font-semibold text-ink;
+  }
+  .panel-body {
+    @apply p-5;
+  }
+  .panel-body-tight {
+    @apply p-4;
+  }
+  .card {
+    @apply rounded-xl border border-line bg-surface;
+  }
+  .inset {
+    @apply rounded-lg border border-line bg-surface2;
+  }
+
+  /* ---------- 按钮 ---------- */
   .btn {
-    @apply inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45;
+    @apply inline-flex select-none items-center justify-center gap-1.5 rounded-lg px-3.5 text-small font-medium transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-40;
+    height: 34px;
+  }
+  .btn-sm {
+    @apply px-2.5 text-micro;
+    height: 28px;
+  }
+  .btn-lg {
+    @apply px-4 text-body;
+    height: 38px;
   }
   .btn-primary {
-    @apply btn bg-primary text-[#1a1220] hover:bg-[#b28ed0];
+    @apply btn bg-primary text-primary-ink hover:bg-primary-hover;
+  }
+  .btn-secondary {
+    @apply btn border border-lineStrong bg-elevated text-ink hover:border-primary/50 hover:bg-elevated2;
   }
   .btn-ghost {
-    @apply btn border border-line bg-elevated text-ink hover:border-primary/60 hover:bg-[#342a3d];
+    @apply btn border border-lineStrong bg-elevated text-ink hover:border-primary/50 hover:bg-elevated2;
   }
   .btn-quiet {
     @apply btn text-muted hover:bg-elevated hover:text-ink;
   }
-  .chip {
-    @apply inline-flex items-center gap-1.5 rounded-full border border-line bg-elevated px-2.5 py-1 text-2xs text-muted;
+  .btn-danger {
+    @apply btn border border-danger/35 bg-danger/10 text-danger hover:border-danger/60 hover:bg-danger/15;
   }
+  .icon-btn {
+    @apply inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted transition-colors hover:bg-elevated hover:text-ink;
+  }
+
+  /* ---------- 表单 ---------- */
   .input {
-    @apply w-full rounded-lg border border-line bg-[#1d1622] px-3 py-2 text-sm text-ink placeholder:text-muted/60 focus:border-primary focus:outline-none;
+    @apply w-full rounded-lg border border-lineStrong bg-surface2 px-3 text-body text-ink placeholder:text-faint focus:border-primary focus:outline-none;
+    height: 34px;
+  }
+  textarea.input {
+    @apply py-2;
+    height: auto;
+  }
+  select.input {
+    @apply pr-8;
   }
   .label {
-    @apply mb-1.5 block text-xs font-medium text-muted;
+    @apply mb-1.5 block text-micro font-medium text-ink2;
   }
+  .hint {
+    @apply mt-1.5 text-micro text-faint;
+  }
+
+  /* ---------- 状态 ---------- */
+  .chip {
+    @apply inline-flex items-center gap-1.5 rounded-full border border-lineStrong bg-elevated px-2.5 py-1 text-2xs text-muted;
+  }
+  .badge {
+    @apply inline-flex items-center gap-1.5 rounded-md border px-1.5 py-0.5 text-2xs font-medium;
+  }
+  .badge-ok {
+    @apply badge border-ok/30 bg-ok/10 text-ok;
+  }
+  .badge-warn {
+    @apply badge border-warn/30 bg-warn/10 text-warn;
+  }
+  .badge-danger {
+    @apply badge border-danger/30 bg-danger/10 text-danger;
+  }
+  .badge-primary {
+    @apply badge border-primary/30 bg-primary/10 text-primary;
+  }
+  .badge-muted {
+    @apply badge border-lineStrong bg-elevated text-muted;
+  }
+  .dot {
+    @apply inline-block h-1.5 w-1.5 shrink-0 rounded-full;
+  }
+
+  /* ---------- 数据展示 ---------- */
+  .table {
+    @apply w-full border-collapse text-small;
+  }
+  .table thead th {
+    @apply border-b border-line px-3 py-2 text-left text-micro font-medium text-faint;
+  }
+  .table tbody td {
+    @apply border-b border-line/70 px-3 py-2.5 align-middle text-ink2;
+  }
+  .table tbody tr {
+    @apply transition-colors hover:bg-elevated/50;
+  }
+  .table tbody tr:last-child td {
+    @apply border-b-0;
+  }
+  .stat-value {
+    @apply font-ui text-h1 font-semibold tabular-nums text-ink;
+  }
+  .stat-label {
+    @apply text-micro text-faint;
+  }
+  .divider {
+    @apply border-t border-line;
+  }
+
+  /* ---------- 正文阅读 ---------- */
   .prose-body {
-    @apply font-prose text-[17px] leading-[1.9] text-ink;
+    @apply font-prose text-[17px] leading-[1.95] text-ink;
+  }
+
+  /* ---------- 空态 ---------- */
+  .empty-state {
+    @apply flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-lineStrong bg-surface/40 px-6 py-14 text-center;
   }
 }
 
 /* 应用内对话框的入场动画（短、克制，不做弹跳） */
 @keyframes dialogFadeIn {
-  from { opacity: 0; }
-  to { opacity: 1; }
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 @keyframes dialogRiseIn {
-  from { opacity: 0; transform: translateY(6px) scale(0.985); }
-  to { opacity: 1; transform: none; }
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

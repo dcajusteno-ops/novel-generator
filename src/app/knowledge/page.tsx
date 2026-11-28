@@ -1,9 +1,9 @@
 "use client";
 import { dialogAlert, dialogConfirm, dialogPrompt } from "@/components/ui/AppDialog.tsx";
 
-import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { GENRE_FAMILIES } from "@/core/craft/genres.ts";
+import { EmptyState, MetaRow, PageHeader, Panel, Stat } from "@/components/ui/primitives";
 
 type CraftKind = "methodology" | "case" | "fragment" | "asset" | "template";
 type CraftStatus = "active" | "archived";
@@ -158,7 +158,7 @@ function splitTags(s: string): string[] {
 
 function Stars({ n }: { n: number }) {
   return (
-    <span className="text-[10px] tracking-tight text-warn" title={`重要度 ${n}/5`}>
+    <span className="text-2xs tracking-tight text-warn" title={`重要度 ${n}/5`}>
       {"★".repeat(Math.max(0, Math.min(5, n)))}
       <span className="text-muted/25">{"★".repeat(Math.max(0, 5 - n))}</span>
     </span>
@@ -705,370 +705,467 @@ export default function CraftKnowledgePage() {
 
   const stats = data?.stats;
 
+  const docsByKind = useMemo(() => {
+    const map = new Map<string, Doc[]>();
+    for (const k of KIND_ORDER) map.set(k, []);
+    for (const d of docs) {
+      const arr = map.get(d.kind);
+      if (arr) arr.push(d);
+      else map.set(d.kind, [d]);
+    }
+    return map;
+  }, [docs]);
+
+  const filterRow = (active: boolean) =>
+    `flex h-9 w-full items-center gap-2 rounded-lg px-2.5 text-left text-small transition-colors ${
+      active ? "text-ink" : "text-muted hover:bg-elevated/70 hover:text-ink"
+    }`;
+  const filterDot = (active: boolean) => `dot ${active ? "bg-primary" : "bg-lineStrong"}`;
+  const docRow = (active: boolean) =>
+    `relative flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition-colors ${
+      active ? "bg-primary/10 text-ink" : "text-muted hover:bg-elevated/70 hover:text-ink"
+    }`;
+  const pickKind = (next: CraftKind | "all") => {
+    setKind(next);
+    void load({ q, kind: next, stage, status, genre });
+  };
+  const stageText = (s: string) => labels.stages[s] ?? FALLBACK_STAGES[s] ?? s ?? "通用";
+
   return (
-    <main className="mx-auto max-w-[1440px] px-6 py-7">
-      <header className="mb-5 flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <div className="mb-1 flex items-center gap-2 text-2xs text-muted">
-            <Link href="/" className="hover:text-ink">书架</Link>
-            <span className="text-muted/40">/</span>
-            <span className="text-ink">写作知识库</span>
+    <main className="page">
+      <PageHeader
+        kicker="全局 · 写作知识库"
+        title="写作知识库"
+        desc="所有书共用：写作方法论、拆书案例、可复用素材、设定资产、题材模板。生成立项 / 大纲 / 章纲 / 正文时，会按阶段与本书题材自动挑几条注入，只借鉴结构，不照抄句子。"
+        actions={
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button className="btn-secondary btn-sm" onClick={seed} disabled={busy !== ""}>
+              {busy === "seed" ? "播种中…" : "播种内置"}
+            </button>
+            <button className="btn-secondary btn-sm" onClick={() => setImportOpen(true)} disabled={busy !== ""}>
+              粘贴导入
+            </button>
+            <button className="btn-secondary btn-sm" onClick={() => fileRef.current?.click()} disabled={busy !== ""}>
+              导入 JSON
+            </button>
+            <button className="btn-secondary btn-sm" onClick={doExport} disabled={busy !== ""}>
+              导出
+            </button>
+            <button className="btn-primary btn-sm" onClick={startNew}>
+              新建条目
+            </button>
+            <input
+              ref={fileRef}
+              type="file"
+              accept="application/json,.json"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void importJson(f);
+                e.target.value = "";
+              }}
+            />
           </div>
-          <h1 className="text-xl font-semibold tracking-tight text-ink">写作知识库</h1>
-          <p className="mt-1 max-w-2xl text-xs leading-relaxed text-muted">
-            全局知识库，所有书共用：写作方法论、拆书案例、可复用素材、设定资产、题材模板。生成立项 / 大纲 / 章纲 / 正文时，会按阶段与本书题材自动挑几条注入，只借鉴结构，不照抄句子。
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button className="btn-ghost text-xs" onClick={seed} disabled={busy !== ""}>
-            {busy === "seed" ? "播种中…" : "播种内置"}
-          </button>
-          <button className="btn-ghost text-xs" onClick={() => setImportOpen(true)} disabled={busy !== ""}>
-            粘贴导入
-          </button>
-          <button className="btn-ghost text-xs" onClick={() => fileRef.current?.click()} disabled={busy !== ""}>
-            导入 JSON
-          </button>
-          <button className="btn-ghost text-xs" onClick={doExport} disabled={busy !== ""}>
-            导出
-          </button>
-          <button className="btn-ghost text-xs" onClick={openDeconstruct} disabled={busy !== ""}>
-            拆别人的书
-          </button>
-          <button className="btn-primary text-xs" onClick={startNew}>
-            新建条目
-          </button>
-          <input
-            ref={fileRef}
-            type="file"
-            accept="application/json,.json"
-            className="hidden"
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) void importJson(f);
-              e.target.value = "";
-            }}
-          />
-        </div>
-      </header>
+        }
+      />
 
       {(error || notice) && (
         <div
-          className={`mb-4 rounded-lg border px-3 py-2 text-xs ${
-            error ? "border-danger/40 bg-danger/10 text-danger" : "border-ok/40 bg-ok/10 text-ok"
+          className={`mt-4 rounded-lg border px-4 py-2.5 text-small ${
+            error ? "border-danger/30 bg-danger/10 text-danger" : "border-ok/30 bg-ok/10 text-ok"
           }`}
         >
           {error ?? notice}
         </div>
       )}
 
-      <section className="mb-4 flex flex-wrap items-center gap-2 rounded-xl2 border border-line bg-surface px-3 py-2.5">
-        <input
-          className="input h-9 w-64 text-xs"
-          placeholder="搜索标题 / 正文 / 标签…"
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") void load({ q, kind, stage, status, genre });
-          }}
-        />
-        <div className="flex flex-wrap items-center gap-1">
-          <button
-            className={`chip ${kind === "all" ? "border-primary/60 text-ink" : ""}`}
-            onClick={() => {
-              setKind("all");
-              void load({ kind: "all" });
-            }}
-          >
-            全部 {stats ? stats.total : ""}
-          </button>
-          {KIND_ORDER.map((k) => (
-            <button
-              key={k}
-              className={`chip ${kind === k ? "border-primary/60 text-ink" : ""}`}
-              onClick={() => {
-                setKind(k);
-                void load({ kind: k });
+      <div className="mt-5 grid gap-4 xl:grid-cols-[260px_minmax(0,1fr)_340px]">
+        <Panel
+          title="文档树"
+          desc={`共 ${total} 条 · 本页 ${docs.length}`}
+          className="flex h-[calc(100vh-280px)] min-h-[560px] flex-col overflow-hidden"
+          bodyClass="flex min-h-0 flex-1 flex-col overflow-hidden p-0"
+        >
+          <div className="space-y-2 border-b border-line p-3">
+            <input
+              className="input"
+              placeholder="搜索标题 / 正文 / 标签…"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void load({ q, kind, stage, status, genre });
               }}
-            >
-              {labels.kinds[k] ?? k} {stats?.byKind[k] ?? 0}
-            </button>
-          ))}
-        </div>
-        <div className="ml-auto flex items-center gap-2">
-          <select
-            className="input h-9 w-28 text-xs"
-            value={stage}
-            onChange={(e) => {
-              setStage(e.target.value);
-              void load({ stage: e.target.value });
-            }}
-          >
-            <option value="all">全部阶段</option>
-            {STAGE_ORDER.map((s) => (
-              <option key={s} value={s}>
-                {labels.stages[s] ?? s}
-              </option>
-            ))}
-          </select>
-          <select
-            className="input h-9 w-24 text-xs"
-            value={genre}
-            onChange={(e) => {
-              setGenre(e.target.value);
-              void load({ genre: e.target.value });
-            }}
-            title="按题材家族筛选"
-          >
-            <option value="all">全部题材</option>
-            {GENRE_FAMILIES.map((f) => (
-              <option key={f.family} value={f.family}>
-                {f.channel ? `${f.channel} · ` : ""}
-                {f.family}
-              </option>
-            ))}
-          </select>
-          <select
-            className="input h-9 w-24 text-xs"
-            value={status}
-            onChange={(e) => {
-              const v = e.target.value as CraftStatus | "all";
-              setStatus(v);
-              void load({ status: v });
-            }}
-          >
-            <option value="all">全部状态</option>
-            <option value="active">启用</option>
-            <option value="archived">归档</option>
-          </select>
-          <button className="btn-ghost h-9 text-xs" onClick={() => void load({ q, kind, stage, status, genre })}>
-            搜索
-          </button>
-        </div>
-      </section>
-
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[380px_minmax(0,1fr)]">
-        <section className="card flex max-h-[calc(100vh-260px)] flex-col overflow-hidden">
-          <div className="flex items-center justify-between border-b border-line px-3 py-2 text-2xs text-muted">
-            <span>
-              {loading ? "读取中…" : `共 ${total} 条 · 本页 ${docs.length} · 锁定 ${stats?.locked ?? 0} · 归档 ${stats?.archived ?? 0}`}
-            </span>
-            <span>按重要度排序</span>
-          </div>
-          <ul className="flex-1 overflow-y-auto">
-            {docs.map((d) => (
-              <li key={d.id}>
-                <button
-                  onClick={() => pick(d)}
-                  className={`w-full border-b border-line/60 px-3 py-2.5 text-left transition-colors hover:bg-elevated ${
-                    selected === d.id ? "bg-elevated" : ""
-                  }`}
-                >
-                  <div className="flex items-center gap-1.5">
-                    <span className="rounded border border-line px-1 py-px text-[10px] text-muted">{labels.kinds[d.kind] ?? d.kind}</span>
-                    {d.locked && <span className="text-[10px] text-warn">锁</span>}
-                    <Stars n={d.importance} />
-                    <span className="ml-auto text-[10px] text-muted/70">{labels.stages[d.stage] ?? d.stage ?? "通用"}</span>
-                  </div>
-                  <div className="mt-1 line-clamp-1 text-sm text-ink">{d.title}</div>
-                  {d.summary && <div className="mt-0.5 line-clamp-2 text-2xs leading-relaxed text-muted">{d.summary}</div>}
-                  <div className="mt-1 flex items-center gap-2 text-[10px] text-muted/60">
-                    <span>{labels.sources[d.source] ?? d.source}</span>
-                    {d.channel && <span>{d.channel}</span>}
-                    {d.genre && (
-                      <span className="rounded bg-elevated px-1 text-muted">{d.genre}</span>
-                    )}
-                    {d.usageCount > 0 && <span>用过 {d.usageCount} 次</span>}
-                  </div>
-                </button>
-              </li>
-            ))}
-            {!loading && docs.length === 0 && (
-              <li className="px-4 py-10 text-center text-xs text-muted">
-                还没有条目。点「播种内置」导入技能库与题材配方，或「新建条目」写第一条。
-              </li>
-            )}
-          </ul>
-          {total > PAGE && (
-            <div className="flex items-center justify-between border-t border-line px-3 py-2 text-[10px] text-muted">
-              <button
-                className="btn-ghost px-2 py-0.5 text-[10px] disabled:opacity-40"
-                disabled={pageNo === 0}
-                onClick={() => goPage(pageNo - 1)}
+            />
+            <div className="grid grid-cols-2 gap-2">
+              <select
+                className="input"
+                value={stage}
+                onChange={(e) => {
+                  setStage(e.target.value);
+                  void load({ stage: e.target.value });
+                }}
               >
+                <option value="all">全部阶段</option>
+                {STAGE_ORDER.map((s) => (
+                  <option key={s} value={s}>
+                    {labels.stages[s] ?? s}
+                  </option>
+                ))}
+              </select>
+              <select
+                className="input"
+                value={status}
+                onChange={(e) => {
+                  const v = e.target.value as CraftStatus | "all";
+                  setStatus(v);
+                  void load({ status: v });
+                }}
+              >
+                <option value="all">全部状态</option>
+                <option value="active">启用</option>
+                <option value="archived">归档</option>
+              </select>
+            </div>
+            <select
+              className="input"
+              value={genre}
+              onChange={(e) => {
+                setGenre(e.target.value);
+                void load({ genre: e.target.value });
+              }}
+              title="按题材家族筛选"
+            >
+              <option value="all">全部题材</option>
+              {GENRE_FAMILIES.map((f) => (
+                <option key={f.family} value={f.family}>
+                  {f.channel ? `${f.channel} · ` : ""}
+                  {f.family}
+                </option>
+              ))}
+            </select>
+            <button className="btn-secondary btn-sm w-full" onClick={() => void load({ q, kind, stage, status, genre })}>
+              搜索
+            </button>
+          </div>
+
+          <div className="min-h-0 flex-1 overflow-y-auto p-2">
+            <button className={filterRow(kind === "all")} onClick={() => pickKind("all")}>
+              <span className={filterDot(kind === "all")} />
+              <span className="truncate">全部条目</span>
+              <span className="ml-auto text-micro tabular-nums text-faint">{stats?.total ?? 0}</span>
+            </button>
+
+            {KIND_ORDER.map((k) => (
+              <div key={k} className="mt-2">
+                <button className={filterRow(kind === k)} onClick={() => pickKind(k)}>
+                  <span className={filterDot(kind === k)} />
+                  <span className="truncate">{labels.kinds[k] ?? FALLBACK_KINDS[k] ?? k}</span>
+                  <span className="ml-auto text-micro tabular-nums text-faint">{stats?.byKind[k] ?? 0}</span>
+                </button>
+                <div className="mt-0.5 space-y-0.5 pl-3">
+                  {(docsByKind.get(k) ?? []).map((d) => (
+                    <button key={d.id} className={docRow(selected === d.id)} onClick={() => pick(d)}>
+                      {selected === d.id && <span className="absolute inset-y-2 left-0 w-0.5 rounded-full bg-primary" />}
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center gap-1.5">
+                          <span className="line-clamp-1 text-small text-ink">{d.title}</span>
+                          {d.locked && <span className="shrink-0 text-2xs text-warn">锁</span>}
+                          <Stars n={d.importance} />
+                        </span>
+                        <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-2xs text-faint">
+                          <span>{stageText(d.stage)}</span>
+                          {d.channel && <span>· {d.channel}</span>}
+                          {d.genre && <span className="truncate">· {d.genre}</span>}
+                          {d.usageCount > 0 && <span className="tabular-nums">· 用过 {d.usageCount} 次</span>}
+                        </span>
+                      </span>
+                    </button>
+                  ))}
+                  {(docsByKind.get(k) ?? []).length === 0 && (
+                    <p className="px-2.5 py-1 text-2xs text-faint">本页无条目</p>
+                  )}
+                </div>
+              </div>
+            ))}
+
+            {!loading && docs.length === 0 && (
+              <div className="p-3">
+                <EmptyState
+                  title="还没有条目"
+                  desc="点「播种内置」导入技能库与题材配方，或「新建条目」写第一条。"
+                  action={
+                    <button className="btn-primary btn-sm" onClick={startNew}>
+                      新建条目
+                    </button>
+                  }
+                />
+              </div>
+            )}
+          </div>
+
+          {total > PAGE && (
+            <div className="flex items-center justify-between border-t border-line px-3 py-2 text-micro text-faint">
+              <button className="btn-quiet btn-sm" disabled={pageNo === 0} onClick={() => goPage(pageNo - 1)}>
                 上一页
               </button>
-              <span>
+              <span className="tabular-nums">
                 {pageNo * PAGE + 1}–{Math.min(total, (pageNo + 1) * PAGE)} / 共 {total}
               </span>
-              <button
-                className="btn-ghost px-2 py-0.5 text-[10px] disabled:opacity-40"
-                disabled={(pageNo + 1) * PAGE >= total}
-                onClick={() => goPage(pageNo + 1)}
-              >
+              <button className="btn-quiet btn-sm" disabled={(pageNo + 1) * PAGE >= total} onClick={() => goPage(pageNo + 1)}>
                 下一页
               </button>
             </div>
           )}
-        </section>
+        </Panel>
 
-        <section className="card flex min-h-[420px] flex-col overflow-hidden">
+        <section className="panel flex h-[calc(100vh-280px)] min-h-[560px] flex-col overflow-hidden">
           {!creating && !selectedDoc ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-12 text-center">
-              <div className="text-sm text-ink">选择左侧条目查看 / 编辑</div>
-              <p className="max-w-md text-xs leading-relaxed text-muted">
-                「方法论」写可迁移的写法（开篇、钩子、节奏、对话）；「拆书案例」写某段文本为什么有效；「素材片段」存可复用的描写句式；「设定资产」存人设 / 势力 / 金手指模板；「题材模板」存套路、爽点、禁忌。
-              </p>
-              <button className="btn-ghost text-xs" onClick={startNew}>
-                新建条目
-              </button>
+            <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto p-6">
+              <EmptyState
+                title="选择左侧条目查看 / 编辑"
+                desc="「方法论」写可迁移的写法（开篇、钩子、节奏、对话）；「拆书案例」写某段文本为什么有效；「素材片段」存可复用的描写句式；「设定资产」存人设 / 势力 / 金手指模板；「题材模板」存套路、爽点、禁忌。"
+                action={
+                  <button className="btn-primary btn-sm" onClick={startNew}>
+                    新建条目
+                  </button>
+                }
+              />
             </div>
           ) : (
             <>
-              <div className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2">
-                <span className="text-xs text-muted">{creating ? "新建条目" : "编辑条目"}</span>
-                {!creating && selectedDoc && (
-                  <span className="text-[10px] text-muted/60">
-                    来源 {labels.sources[selectedDoc.source] ?? selectedDoc.source}
-                    {selectedDoc.sourceRef ? ` · ${selectedDoc.sourceRef}` : ""}
-                  </span>
-                )}
-                <div className="ml-auto flex items-center gap-2">
+              <div className="panel-head">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="badge-muted">{labels.kinds[form.kind] ?? FALLBACK_KINDS[form.kind] ?? form.kind}</span>
+                    <span className="badge-muted">{stageText(form.stage)}</span>
+                    {form.status === "archived" && <span className="badge-warn">归档</span>}
+                    {form.locked && <span className="badge-warn">锁定</span>}
+                    {!creating && selectedDoc && (
+                      <span className="text-2xs text-faint">
+                        来源 {labels.sources[selectedDoc.source] ?? selectedDoc.source}
+                        {selectedDoc.sourceRef ? ` · ${selectedDoc.sourceRef}` : ""}
+                      </span>
+                    )}
+                  </div>
+                  <h2 className="panel-title mt-1 truncate">{creating ? "新建条目" : form.title || "未命名条目"}</h2>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {(dirty || creating) && <span className="text-2xs text-warn">有未保存的修改</span>}
                   {!creating && (
-                    <button className="btn-quiet h-8 text-xs text-danger" onClick={remove} disabled={saving}>
+                    <button
+                      className="btn-quiet btn-sm text-danger hover:bg-danger/10"
+                      onClick={remove}
+                      disabled={saving}
+                    >
                       删除
                     </button>
                   )}
-                  <button className="btn-ghost h-8 text-xs" onClick={() => { setCreating(false); setSelected(null); setForm(EMPTY_FORM); setDirty(false); }}>
+                  <button
+                    className="btn-secondary btn-sm"
+                    onClick={() => {
+                      setCreating(false);
+                      setSelected(null);
+                      setForm(EMPTY_FORM);
+                      setDirty(false);
+                    }}
+                  >
                     关闭
                   </button>
-                  <button className="btn-primary h-8 text-xs" onClick={save} disabled={saving || (!dirty && !creating)}>
+                  <button className="btn-primary btn-sm" onClick={save} disabled={saving || (!dirty && !creating)}>
                     {saving ? "保存中…" : "保存"}
                   </button>
                 </div>
               </div>
 
-              {formError && <div className="border-b border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">{formError}</div>}
+              {formError && (
+                <div className="border-b border-danger/30 bg-danger/10 px-5 py-2 text-small text-danger">{formError}</div>
+              )}
 
-              <div className="flex-1 overflow-y-auto px-4 py-3">
+              <div className="min-h-0 flex-1 space-y-3 overflow-y-auto panel-body">
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-[160px_minmax(0,1fr)]">
                   <div>
-                    <label className="label">类型</label>
+                    <label className="label" htmlFor="ck-kind">
+                      类型
+                    </label>
                     <select
-                      className="input text-sm"
+                      id="ck-kind"
+                      className="input"
                       value={form.kind}
-                      onChange={(e) => { setForm({ ...form, kind: e.target.value as CraftKind }); setDirty(true); }}
+                      onChange={(e) => {
+                        setForm({ ...form, kind: e.target.value as CraftKind });
+                        setDirty(true);
+                      }}
                     >
                       {KIND_ORDER.map((k) => (
-                        <option key={k} value={k}>{labels.kinds[k] ?? k}</option>
+                        <option key={k} value={k}>
+                          {labels.kinds[k] ?? k}
+                        </option>
                       ))}
                     </select>
                   </div>
                   <div>
-                    <label className="label">标题（结论式，6–24 字最佳）</label>
+                    <label className="label" htmlFor="ck-title">
+                      标题（结论式，6–24 字最佳）
+                    </label>
                     <input
-                      className="input text-sm"
+                      id="ck-title"
+                      className="input"
                       value={form.title}
-                      onChange={(e) => { setForm({ ...form, title: e.target.value }); setDirty(true); }}
+                      onChange={(e) => {
+                        setForm({ ...form, title: e.target.value });
+                        setDirty(true);
+                      }}
                       placeholder="例：第一章必须在 100 字内出现异常"
                     />
                   </div>
                 </div>
 
-                <div className="mt-3">
-                  <label className="label">摘要（一句话：解决什么问题）</label>
+                <div>
+                  <label className="label" htmlFor="ck-summary">
+                    摘要（一句话：解决什么问题）
+                  </label>
                   <textarea
-                    className="input min-h-[54px] text-sm"
+                    id="ck-summary"
+                    className="input"
                     rows={2}
                     value={form.summary}
-                    onChange={(e) => { setForm({ ...form, summary: e.target.value }); setDirty(true); }}
+                    onChange={(e) => {
+                      setForm({ ...form, summary: e.target.value });
+                      setDirty(true);
+                    }}
                     placeholder="读者为什么会觉得这一章好看 / 这条做法能修掉什么毛病"
                   />
                 </div>
 
-                <div className="mt-3">
-                  <label className="label">正文（可执行的做法、步骤、反例、为什么有效）</label>
+                <div>
+                  <label className="label" htmlFor="ck-body">
+                    正文（可执行的做法、步骤、反例、为什么有效）
+                  </label>
                   <textarea
-                    className="input min-h-[260px] font-mono text-[13px] leading-relaxed"
+                    id="ck-body"
+                    className="input font-prose text-body leading-[1.9]"
                     rows={12}
                     value={form.body}
-                    onChange={(e) => { setForm({ ...form, body: e.target.value }); setDirty(true); }}
+                    onChange={(e) => {
+                      setForm({ ...form, body: e.target.value });
+                      setDirty(true);
+                    }}
                     placeholder="写清楚：什么时候用、怎么做、做到什么程度、常见错误是什么。不要写成散文。"
                   />
-                  <div className="mt-1 text-right text-[10px] text-muted/60">{form.body.length} 字</div>
+                  <div className="mt-1 text-right text-2xs tabular-nums text-faint">{form.body.length} 字</div>
                 </div>
 
-                <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-4">
+                <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
                   <div>
-                    <label className="label">阶段</label>
+                    <label className="label" htmlFor="ck-stage">
+                      阶段
+                    </label>
                     <select
-                      className="input text-xs"
+                      id="ck-stage"
+                      className="input"
                       value={form.stage}
-                      onChange={(e) => { setForm({ ...form, stage: e.target.value }); setDirty(true); }}
+                      onChange={(e) => {
+                        setForm({ ...form, stage: e.target.value });
+                        setDirty(true);
+                      }}
                     >
                       {STAGE_ORDER.map((s) => (
-                        <option key={s} value={s}>{labels.stages[s] ?? s}</option>
+                        <option key={s} value={s}>
+                          {labels.stages[s] ?? s}
+                        </option>
                       ))}
                     </select>
                   </div>
                   <div>
-                    <label className="label">频道</label>
+                    <label className="label" htmlFor="ck-channel">
+                      频道
+                    </label>
                     <select
-                      className="input text-xs"
+                      id="ck-channel"
+                      className="input"
                       value={form.channel}
-                      onChange={(e) => { setForm({ ...form, channel: e.target.value }); setDirty(true); }}
+                      onChange={(e) => {
+                        setForm({ ...form, channel: e.target.value });
+                        setDirty(true);
+                      }}
                     >
                       {CHANNELS.map((c) => (
-                        <option key={c} value={c}>{c || "不限"}</option>
+                        <option key={c} value={c}>
+                          {c || "不限"}
+                        </option>
                       ))}
                     </select>
                   </div>
                   <div>
-                    <label className="label">题材</label>
+                    <label className="label" htmlFor="ck-genre">
+                      题材
+                    </label>
                     <input
-                      className="input text-xs"
+                      id="ck-genre"
+                      className="input"
                       value={form.genre}
-                      onChange={(e) => { setForm({ ...form, genre: e.target.value }); setDirty(true); }}
+                      onChange={(e) => {
+                        setForm({ ...form, genre: e.target.value });
+                        setDirty(true);
+                      }}
                       placeholder="不限"
                     />
                   </div>
                   <div>
-                    <label className="label">重要度 {form.importance}/5</label>
+                    <label className="label" htmlFor="ck-importance">
+                      重要度 <span className="tabular-nums">{form.importance}</span>/5
+                    </label>
                     <input
+                      id="ck-importance"
                       type="range"
                       min={1}
                       max={5}
                       value={form.importance}
-                      onChange={(e) => { setForm({ ...form, importance: Number(e.target.value) }); setDirty(true); }}
-                      className="w-full accent-[#a479c3]"
+                      onChange={(e) => {
+                        setForm({ ...form, importance: Number(e.target.value) });
+                        setDirty(true);
+                      }}
+                      className="w-full accent-primary"
                     />
                   </div>
                 </div>
 
-                <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                   <div>
-                    <label className="label">标签（逗号分隔）</label>
+                    <label className="label" htmlFor="ck-tags">
+                      标签（逗号分隔）
+                    </label>
                     <input
-                      className="input text-xs"
+                      id="ck-tags"
+                      className="input"
                       value={form.tags}
-                      onChange={(e) => { setForm({ ...form, tags: e.target.value }); setDirty(true); }}
+                      onChange={(e) => {
+                        setForm({ ...form, tags: e.target.value });
+                        setDirty(true);
+                      }}
                       placeholder="开篇，钩子，节奏"
                     />
                   </div>
                   <div className="flex items-end gap-4 pb-1">
-                    <label className="flex items-center gap-2 text-xs text-muted">
+                    <label className="flex items-center gap-2 text-small text-muted">
                       <input
                         type="checkbox"
                         checked={form.locked}
-                        onChange={(e) => { setForm({ ...form, locked: e.target.checked }); setDirty(true); }}
+                        onChange={(e) => {
+                          setForm({ ...form, locked: e.target.checked });
+                          setDirty(true);
+                        }}
                       />
                       锁定（播种 / 抽取不覆盖）
                     </label>
-                    <label className="flex items-center gap-2 text-xs text-muted">
+                    <label className="flex items-center gap-2 text-small text-muted">
                       <input
                         type="checkbox"
                         checked={form.status === "archived"}
-                        onChange={(e) => { setForm({ ...form, status: e.target.checked ? "archived" : "active" }); setDirty(true); }}
+                        onChange={(e) => {
+                          setForm({ ...form, status: e.target.checked ? "archived" : "active" });
+                          setDirty(true);
+                        }}
                       />
                       归档（不参与注入）
                     </label>
@@ -1078,287 +1175,377 @@ export default function CraftKnowledgePage() {
             </>
           )}
         </section>
-      </div>
 
-      <section className="card mt-4 px-4 py-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-medium text-ink">注入预览</span>
-          <select className="input h-8 w-32 text-xs" value={previewStage} onChange={(e) => setPreviewStage(e.target.value)}>
-            {STAGE_ORDER.filter((s) => s !== "any").map((s) => (
-              <option key={s} value={s}>{labels.stages[s] ?? s}</option>
-            ))}
-          </select>
-          <select
-            className="input h-8 w-28 text-xs"
-            value={previewGenre}
-            onChange={(e) => setPreviewGenre(e.target.value)}
-            title="模拟本书题材"
-          >
-            <option value="">题材不限</option>
-            {GENRE_FAMILIES.map((f) => (
-              <option key={f.family} value={f.family}>
-                {f.channel ? `${f.channel} · ` : ""}
-                {f.family}
-              </option>
-            ))}
-          </select>
-          <input
-            className="input h-8 flex-1 min-w-[200px] text-xs"
-            value={previewFocus}
-            onChange={(e) => setPreviewFocus(e.target.value)}
-            placeholder="焦点，例：主角第一次被当众羞辱，需要章末钩子"
-            onKeyDown={(e) => { if (e.key === "Enter") void runPreview(); }}
-          />
-          <button className="btn-ghost h-8 text-xs" onClick={runPreview} disabled={previewBusy}>
-            {previewBusy ? "检索中…" : "查看会注入什么"}
-          </button>
-          {preview && <span className="text-[10px] text-muted">命中 {preview.hits.length} 条 · {preview.chars} 字</span>}
-        </div>
-        {preview && (
-          <div className="mt-2 space-y-2">
-            <div className="flex flex-wrap gap-1.5">
-              {preview.hits.map((h) => (
-                <span key={h.id} className="chip" title={h.summary}>
-                  {labels.kinds[h.kind] ?? h.kind} · {h.title}
-                </span>
-              ))}
-              {preview.hits.length === 0 && <span className="text-xs text-muted">没有命中：阶段 / 频道 / 题材过滤后为空，取兜底条目也没有。</span>}
-            </div>
-            <p className="text-[11px] text-muted">
-              检索能力：字面 FTS → 同义扩展 →{" "}
-              {preview.semantic
-                ? `向量召回（${preview.semantic.model}${preview.semantic.real ? "" : " · 本地哈希"}）→ `
-                : "向量召回（未配置 NOVEL_EMBED_MODEL）→ "}
-              {preview.rerank ? "模型重排（开）" : "模型重排（关）"}
-            </p>
-            {preview.block && (
-              <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-[#1d1622] p-3 text-[11px] leading-relaxed text-muted">
-                {preview.block}
-              </pre>
-            )}
-          </div>
-        )}
-      </section>
-
-      {dcOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <div className="card max-h-[92vh] w-full max-w-3xl overflow-auto p-4">
-            <div className="mb-3 flex items-center justify-between">
-              <h2 className="text-sm font-medium text-ink">拆别人的书（只存方法，不存原文）</h2>
-              <button className="btn-quiet h-8 text-xs" onClick={() => setDcOpen(false)}>
-                关闭
-              </button>
-            </div>
-            <p className="mb-3 text-[11px] leading-relaxed text-muted">
-              贴一本书的正文（一次最多 24 万字，按章节自动切块），模型逐块提炼「做法 + 证据位置 + 为什么有效 + 怎么迁移」，入库为拆书案例，可在立项 / 大纲 / 章纲 / 正文时被检索注入。
-              <span className="text-ink">原文不入库、不保存</span>；人名地名只用于定位证据，不会成为素材。请只拆你有权使用的文本（公版、已授权、自己的旧稿）。
-            </p>
-
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-              <input className="input h-9 text-xs" value={dcTitle} onChange={(e) => setDcTitle(e.target.value)} placeholder="参考书名（必填）" />
-              <select className="input h-9 text-xs" value={dcChannel} onChange={(e) => setDcChannel(e.target.value)}>
-                <option value="">频道不限</option>
-                <option value="男频">男频</option>
-                <option value="女频">女频</option>
+        <aside className="flex h-[calc(100vh-280px)] min-h-[560px] flex-col gap-4 overflow-y-auto">
+          <Panel title="注入预览" desc="模拟一次写作会挑到哪些条目" bodyClass="panel-body-tight space-y-2.5">
+            <div className="grid grid-cols-2 gap-2">
+              <select className="input" value={previewStage} onChange={(e) => setPreviewStage(e.target.value)}>
+                {STAGE_ORDER.filter((s) => s !== "any").map((s) => (
+                  <option key={s} value={s}>
+                    {labels.stages[s] ?? s}
+                  </option>
+                ))}
               </select>
-              <input className="input h-9 text-xs" value={dcGenre} onChange={(e) => setDcGenre(e.target.value)} placeholder="题材（如 玄幻，可选）" />
+              <select
+                className="input"
+                value={previewGenre}
+                onChange={(e) => setPreviewGenre(e.target.value)}
+                title="模拟本书题材"
+              >
+                <option value="">题材不限</option>
+                {GENRE_FAMILIES.map((f) => (
+                  <option key={f.family} value={f.family}>
+                    {f.channel ? `${f.channel} · ` : ""}
+                    {f.family}
+                  </option>
+                ))}
+              </select>
             </div>
+            <input
+              className="input"
+              value={previewFocus}
+              onChange={(e) => setPreviewFocus(e.target.value)}
+              placeholder="焦点，例：主角第一次被当众羞辱，需要章末钩子"
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void runPreview();
+              }}
+            />
+            <button className="btn-secondary btn-sm w-full" onClick={runPreview} disabled={previewBusy}>
+              {previewBusy ? "检索中…" : "查看会注入什么"}
+            </button>
 
-            <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-muted">
-              <label className="flex items-center gap-1.5">
-                <input type="radio" checked={dcSource === "text"} onChange={() => setDcSource("text")} />
-                粘贴 / 读 txt
-              </label>
-              <label className="flex items-center gap-1.5">
-                <input type="radio" checked={dcSource === "url"} onChange={() => setDcSource("url")} />
-                从链接抓取公开网页
-              </label>
-              {dcSource === "text" && (
-                <button className="btn-quiet h-7 text-[11px]" onClick={() => dcFileRef.current?.click()}>
-                  批量选 .txt（最多 20 个）
-                </button>
-              )}
-              <input
-                ref={dcFileRef}
-                type="file"
-                accept="text/plain,.txt,.md"
-                multiple
-                className="hidden"
-                onChange={(e) => {
-                  const files = e.target.files;
-                  if (files && files.length > 1) void enqueueFiles(files);
-                  else if (files && files.length === 1) void readTxtFile(files[0]);
-                  e.target.value = "";
-                }}
-              />
-            </div>
-
-            {dcSource === "text" ? (
-              <textarea
-                className="input mt-2 min-h-[240px] font-mono text-[12px]"
-                rows={10}
-                value={dcText}
-                onChange={(e) => setDcText(e.target.value)}
-                placeholder={"粘贴正文（建议按章节保留「第一章 …」这样的小标题，切块更准）\n一次最多 240000 字"}
-              />
-            ) : (
-              <input
-                className="input mt-2 h-9 text-xs"
-                value={dcUrl}
-                onChange={(e) => setDcUrl(e.target.value)}
-                placeholder="https://…（公开可访问的页面，例如维基文库 / 古登堡的章节页）"
-              />
-            )}
-
-            <div className="mt-3 flex items-center justify-end gap-2">
-              <span className="mr-auto text-[10px] text-muted">
-                {dcSource === "text" ? `${dcText.length} / 240000 字` : "只抓单页，不会递归爬站"}
-              </span>
-              <button className="btn-ghost h-8 text-xs" onClick={() => setDcOpen(false)}>
-                取消
-              </button>
-              <button className="btn-primary h-8 text-xs" onClick={submitDeconstruct} disabled={dcBusy || dcJob?.status === "running"}>
-                {dcBusy ? "提交中…" : dcJob?.status === "running" ? "拆书中…" : "开始拆书"}
-              </button>
-            </div>
-
-            {dcError && <div className="mt-2 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger">{dcError}</div>}
-
-            {dcQueue.length > 0 && (
-              <div className="mt-3 rounded-lg border border-line bg-elevated px-3 py-2">
-                <div className="mb-1.5 flex items-center justify-between text-[10px] uppercase tracking-wide text-muted">
-                  <span>批量拆书队列（{dcQueue.filter((x) => x.status === "done").length}/{dcQueue.length} 完成）</span>
-                  {dcBusy && (
-                    <button className="btn-quiet h-6 text-[10px]" onClick={stopQueue}>
-                      停止队列
-                    </button>
-                  )}
-                </div>
-                <div className="space-y-1">
-                  {dcQueue.map((it) => (
-                    <div key={it.id} className="flex items-center gap-2 text-[11px]">
-                      <span className="min-w-0 flex-1 truncate text-ink">{it.title}</span>
-                      <span className="shrink-0 text-muted/70">{Math.round(it.chars / 1000)}k 字</span>
-                      <span
-                        className={`shrink-0 ${
-                          it.status === "done"
-                            ? "text-ok"
-                            : it.status === "failed"
-                              ? "text-danger"
-                              : it.status === "running"
-                                ? "text-primary"
-                                : "text-muted"
-                        }`}
-                      >
-                        {it.status === "done"
-                          ? `完成 +${it.created} / 改 ${it.updated}`
-                          : it.status === "failed"
-                            ? `失败：${it.error ?? ""}`
-                            : it.status === "running"
-                              ? "拆书中…"
-                              : it.status === "cancelled"
-                                ? "已取消"
-                                : "等待"}
-                      </span>
-                    </div>
+            {preview && (
+              <div className="space-y-2">
+                <p className="text-micro text-muted">
+                  命中 <span className="tabular-nums text-ink">{preview.hits.length}</span> 条 ·{" "}
+                  <span className="tabular-nums text-ink">{preview.chars}</span> 字
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {preview.hits.map((h) => (
+                    <span key={h.id} className="chip" title={h.summary}>
+                      {labels.kinds[h.kind] ?? h.kind} · {h.title}
+                    </span>
                   ))}
                 </div>
-              </div>
-            )}
-
-            {dcJob && (
-              <div className="mt-3 rounded-lg border border-line bg-elevated px-3 py-2">
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <span className="text-ink">《{dcJob.title}》</span>
-                  <span className="text-muted">
-                    {dcJob.status === "running"
-                      ? "拆书中"
-                      : dcJob.status === "done"
-                        ? "已完成"
-                        : dcJob.status === "failed"
-                          ? "失败"
-                          : "已取消"}
-                  </span>
-                  {dcJob.progress?.total ? (
-                    <span className="text-muted">
-                      {dcJob.progress.done ?? 0}/{dcJob.progress.total} 块
-                    </span>
-                  ) : null}
-                  {dcJob.status === "running" && (
-                    <button className="btn-quiet ml-auto h-7 text-[11px]" onClick={cancelDeconstruct}>
-                      停止
-                    </button>
-                  )}
-                </div>
-                <div className="mt-1 text-[11px] leading-relaxed text-muted">{dcJob.progress?.message ?? ""}</div>
-                {dcJob.progress?.current && <div className="mt-0.5 truncate text-[10px] text-muted/80">{dcJob.progress.current}</div>}
-                {dcJob.status === "failed" && dcJob.error && <div className="mt-1 text-[11px] text-danger">{dcJob.error}</div>}
-                {dcJob.status === "done" && (
-                  <div className="mt-1 text-[11px] text-muted">
-                    新增 {(dcJob.result?.created ?? 0)} 条 · 更新 {(dcJob.result?.updated ?? 0)} 条 · 跳过 {(dcJob.result?.skipped ?? 0)} 条
-                  </div>
+                {preview.hits.length === 0 && (
+                  <p className="text-2xs leading-relaxed text-faint">
+                    没有命中：阶段 / 频道 / 题材过滤后为空，取兜底条目也没有。
+                  </p>
+                )}
+                <p className="text-2xs leading-relaxed text-faint">
+                  检索能力：字面 FTS → 同义扩展 →{" "}
+                  {preview.semantic
+                    ? `向量召回（${preview.semantic.model}${preview.semantic.real ? "" : " · 本地哈希"}）→ `
+                    : "向量召回（未配置 NOVEL_EMBED_MODEL）→ "}
+                  {preview.rerank ? "模型重排（开）" : "模型重排（关）"}
+                </p>
+                {preview.block && (
+                  <pre className="inset max-h-56 overflow-auto whitespace-pre-wrap p-3 text-2xs leading-relaxed text-muted">
+                    {preview.block}
+                  </pre>
                 )}
               </div>
             )}
+          </Panel>
 
-            {dcJobs.length > 0 && (
-              <div className="mt-3">
-                <div className="mb-1 text-[10px] uppercase tracking-wide text-muted">最近拆书</div>
-                <div className="space-y-1">
-                  {dcJobs.slice(0, 6).map((j) => (
-                    <button
-                      key={j.id}
-                      className="flex w-full items-center gap-2 rounded-lg border border-line px-2 py-1.5 text-left text-[11px] hover:border-primary/40"
-                      onClick={() => {
-                        setDcJob(j);
-                        setDcTitle(j.title);
-                      }}
-                    >
-                      <span className="text-ink">《{j.title}》</span>
-                      <span className="text-muted">
-                        {j.status === "running" ? "拆书中" : j.status === "done" ? "完成" : j.status === "failed" ? "失败" : "已取消"}
-                      </span>
-                      <span className="ml-auto text-muted/80">
-                        {new Date(j.createdAt).toLocaleString("zh-CN", { hour12: false })}
-                      </span>
-                    </button>
-                  ))}
-                </div>
+          <Panel title="库容" bodyClass="panel-body-tight space-y-3">
+            <div className="grid grid-cols-3 gap-2">
+              <Stat label="条目" value={stats?.total ?? 0} />
+              <Stat label="锁定" value={stats?.locked ?? 0} />
+              <Stat label="归档" value={stats?.archived ?? 0} />
+            </div>
+            <div className="inset px-3 py-2">
+              {KIND_ORDER.map((k) => (
+                <MetaRow key={k} label={labels.kinds[k] ?? FALLBACK_KINDS[k] ?? k}>
+                  <span className="tabular-nums">{stats?.byKind[k] ?? 0}</span>
+                </MetaRow>
+              ))}
+            </div>
+          </Panel>
+
+          <Panel title="更多操作" bodyClass="panel-body-tight space-y-2">
+            <button className="btn-secondary btn-sm w-full" onClick={openDeconstruct} disabled={busy !== ""}>
+              拆别人的书
+            </button>
+            <button className="btn-secondary btn-sm w-full" onClick={() => setExtractOpen(true)}>
+              从范文提炼知识
+            </button>
+            <p className="text-2xs leading-relaxed text-faint">
+              词条会在写作时自动注入；单个项目的角色 / 地点 / 物品设定请用项目侧栏的「小说知识库」。
+            </p>
+          </Panel>
+        </aside>
+      </div>
+
+      {dcOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="panel flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden">
+            <div className="panel-head">
+              <div className="min-w-0">
+                <h2 className="panel-title">拆别人的书</h2>
+                <p className="mt-0.5 text-micro text-faint">只存方法，不存原文</p>
               </div>
-            )}
+              <button className="btn-quiet btn-sm" onClick={() => setDcOpen(false)}>
+                关闭
+              </button>
+            </div>
+
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto panel-body">
+              <p className="text-small leading-relaxed text-muted">
+                贴一本书的正文（一次最多 24 万字，按章节自动切块），模型逐块提炼「做法 + 证据位置 + 为什么有效 +
+                怎么迁移」，入库为拆书案例，可在立项 / 大纲 / 章纲 / 正文时被检索注入。
+                <span className="text-ink">原文不入库、不保存</span>
+                ；人名地名只用于定位证据，不会成为素材。请只拆你有权使用的文本（公版、已授权、自己的旧稿）。
+              </p>
+
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <input
+                  className="input"
+                  value={dcTitle}
+                  onChange={(e) => setDcTitle(e.target.value)}
+                  placeholder="参考书名（必填）"
+                />
+                <select className="input" value={dcChannel} onChange={(e) => setDcChannel(e.target.value)}>
+                  <option value="">频道不限</option>
+                  <option value="男频">男频</option>
+                  <option value="女频">女频</option>
+                </select>
+                <input
+                  className="input"
+                  value={dcGenre}
+                  onChange={(e) => setDcGenre(e.target.value)}
+                  placeholder="题材（如 玄幻，可选）"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 text-small text-muted">
+                <label className="flex items-center gap-1.5">
+                  <input type="radio" checked={dcSource === "text"} onChange={() => setDcSource("text")} />
+                  粘贴 / 读 txt
+                </label>
+                <label className="flex items-center gap-1.5">
+                  <input type="radio" checked={dcSource === "url"} onChange={() => setDcSource("url")} />
+                  从链接抓取公开网页
+                </label>
+                {dcSource === "text" && (
+                  <button className="btn-quiet btn-sm" onClick={() => dcFileRef.current?.click()}>
+                    批量选 .txt（最多 20 个）
+                  </button>
+                )}
+                <input
+                  ref={dcFileRef}
+                  type="file"
+                  accept="text/plain,.txt,.md"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => {
+                    const files = e.target.files;
+                    if (files && files.length > 1) void enqueueFiles(files);
+                    else if (files && files.length === 1) void readTxtFile(files[0]);
+                    e.target.value = "";
+                  }}
+                />
+              </div>
+
+              {dcSource === "text" ? (
+                <textarea
+                  className="input min-h-[240px] font-mono text-small"
+                  rows={10}
+                  value={dcText}
+                  onChange={(e) => setDcText(e.target.value)}
+                  placeholder={"粘贴正文（建议按章节保留「第一章 …」这样的小标题，切块更准）\n一次最多 240000 字"}
+                />
+              ) : (
+                <input
+                  className="input"
+                  value={dcUrl}
+                  onChange={(e) => setDcUrl(e.target.value)}
+                  placeholder="https://…（公开可访问的页面，例如维基文库 / 古登堡的章节页）"
+                />
+              )}
+
+              {dcError && (
+                <div className="rounded-lg border border-danger/30 bg-danger/10 px-4 py-2.5 text-small text-danger">
+                  {dcError}
+                </div>
+              )}
+
+              {dcQueue.length > 0 && (
+                <div className="inset px-3 py-2">
+                  <div className="mb-1.5 flex items-center justify-between text-2xs text-faint">
+                    <span className="tabular-nums">
+                      批量拆书队列（{dcQueue.filter((x) => x.status === "done").length}/{dcQueue.length} 完成）
+                    </span>
+                    {dcBusy && (
+                      <button className="btn-quiet btn-sm" onClick={stopQueue}>
+                        停止队列
+                      </button>
+                    )}
+                  </div>
+                  <div className="space-y-1">
+                    {dcQueue.map((it) => (
+                      <div key={it.id} className="flex items-center gap-2 text-micro">
+                        <span className="min-w-0 flex-1 truncate text-ink">{it.title}</span>
+                        <span className="shrink-0 tabular-nums text-faint">{Math.round(it.chars / 1000)}k 字</span>
+                        <span
+                          className={`shrink-0 ${
+                            it.status === "done"
+                              ? "text-ok"
+                              : it.status === "failed"
+                                ? "text-danger"
+                                : it.status === "running"
+                                  ? "text-primary"
+                                  : "text-muted"
+                          }`}
+                        >
+                          {it.status === "done"
+                            ? `完成 +${it.created} / 改 ${it.updated}`
+                            : it.status === "failed"
+                              ? `失败：${it.error ?? ""}`
+                              : it.status === "running"
+                                ? "拆书中…"
+                                : it.status === "cancelled"
+                                  ? "已取消"
+                                  : "等待"}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {dcJob && (
+                <div className="inset px-3 py-2">
+                  <div className="flex flex-wrap items-center gap-2 text-small">
+                    <span className="text-ink">《{dcJob.title}》</span>
+                    <span className="text-muted">
+                      {dcJob.status === "running"
+                        ? "拆书中"
+                        : dcJob.status === "done"
+                          ? "已完成"
+                          : dcJob.status === "failed"
+                            ? "失败"
+                            : "已取消"}
+                    </span>
+                    {dcJob.progress?.total ? (
+                      <span className="tabular-nums text-muted">
+                        {dcJob.progress.done ?? 0}/{dcJob.progress.total} 块
+                      </span>
+                    ) : null}
+                    {dcJob.status === "running" && (
+                      <button className="btn-quiet btn-sm ml-auto" onClick={cancelDeconstruct}>
+                        停止
+                      </button>
+                    )}
+                  </div>
+                  <div className="mt-1 text-micro leading-relaxed text-muted">{dcJob.progress?.message ?? ""}</div>
+                  {dcJob.progress?.current && (
+                    <div className="mt-0.5 truncate text-2xs text-faint">{dcJob.progress.current}</div>
+                  )}
+                  {dcJob.status === "failed" && dcJob.error && (
+                    <div className="mt-1 text-micro text-danger">{dcJob.error}</div>
+                  )}
+                  {dcJob.status === "done" && (
+                    <div className="mt-1 text-micro tabular-nums text-muted">
+                      新增 {dcJob.result?.created ?? 0} 条 · 更新 {dcJob.result?.updated ?? 0} 条 · 跳过{" "}
+                      {dcJob.result?.skipped ?? 0} 条
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {dcJobs.length > 0 && (
+                <div>
+                  <div className="mb-1 text-2xs text-faint">最近拆书</div>
+                  <div className="space-y-1">
+                    {dcJobs.slice(0, 6).map((j) => (
+                      <button
+                        key={j.id}
+                        className="flex w-full cursor-pointer items-center gap-2 rounded-lg border border-line px-2.5 py-1.5 text-left text-micro hover:border-primary/40"
+                        onClick={() => {
+                          setDcJob(j);
+                          setDcTitle(j.title);
+                        }}
+                      >
+                        <span className="truncate text-ink">《{j.title}》</span>
+                        <span className="shrink-0 text-muted">
+                          {j.status === "running"
+                            ? "拆书中"
+                            : j.status === "done"
+                              ? "完成"
+                              : j.status === "failed"
+                                ? "失败"
+                                : "已取消"}
+                        </span>
+                        <span className="ml-auto shrink-0 tabular-nums text-faint">
+                          {new Date(j.createdAt).toLocaleString("zh-CN", { hour12: false })}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-line px-5 py-3">
+              <span className="mr-auto text-2xs tabular-nums text-faint">
+                {dcSource === "text" ? `${dcText.length} / 240000 字` : "只抓单页，不会递归爬站"}
+              </span>
+              <button className="btn-secondary btn-sm" onClick={() => setDcOpen(false)}>
+                取消
+              </button>
+              <button
+                className="btn-primary btn-sm"
+                onClick={submitDeconstruct}
+                disabled={dcBusy || dcJob?.status === "running"}
+              >
+                {dcBusy ? "提交中…" : dcJob?.status === "running" ? "拆书中…" : "开始拆书"}
+              </button>
+            </div>
           </div>
         </div>
       )}
 
       {importOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <div className="card w-full max-w-2xl p-4">
-            <div className="mb-3 flex items-center justify-between">
-              <h2 className="text-sm font-medium text-ink">粘贴导入</h2>
-              <button className="btn-quiet h-8 text-xs" onClick={() => setImportOpen(false)}>关闭</button>
+          <div className="panel flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden">
+            <div className="panel-head">
+              <h2 className="panel-title">粘贴导入</h2>
+              <button className="btn-quiet btn-sm" onClick={() => setImportOpen(false)}>
+                关闭
+              </button>
             </div>
-            <div className="mb-2 flex flex-wrap items-center gap-3 text-xs text-muted">
-              <label className="flex items-center gap-1.5">
-                <input type="radio" checked={importMode === "sections"} onChange={() => setImportMode("sections")} />
-                按 ## 标题拆成多条
-              </label>
-              <label className="flex items-center gap-1.5">
-                <input type="radio" checked={importMode === "single"} onChange={() => setImportMode("single")} />
-                整段一条
-              </label>
-              <input className="input h-8 w-56 text-xs" value={importTitle} onChange={(e) => setImportTitle(e.target.value)} placeholder="标题（single 模式用）" />
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto panel-body">
+              <div className="flex flex-wrap items-center gap-3 text-small text-muted">
+                <label className="flex items-center gap-1.5">
+                  <input type="radio" checked={importMode === "sections"} onChange={() => setImportMode("sections")} />
+                  按 ## 标题拆成多条
+                </label>
+                <label className="flex items-center gap-1.5">
+                  <input type="radio" checked={importMode === "single"} onChange={() => setImportMode("single")} />
+                  整段一条
+                </label>
+                <input
+                  className="input w-56"
+                  value={importTitle}
+                  onChange={(e) => setImportTitle(e.target.value)}
+                  placeholder="标题（single 模式用）"
+                />
+              </div>
+              <textarea
+                className="input min-h-[260px] font-mono text-small"
+                rows={12}
+                value={importText}
+                onChange={(e) => setImportText(e.target.value)}
+                placeholder={"## 开篇必须异常\n前 100 字就要出现不对劲的事……\n\n## 章末钩子\n……"}
+              />
             </div>
-            <textarea
-              className="input min-h-[260px] font-mono text-[12px]"
-              rows={12}
-              value={importText}
-              onChange={(e) => setImportText(e.target.value)}
-              placeholder={"## 开篇必须异常\n前 100 字就要出现不对劲的事……\n\n## 章末钩子\n……"}
-            />
-            <div className="mt-3 flex items-center justify-end gap-2">
-              <span className="mr-auto text-[10px] text-muted">{importText.length} 字</span>
-              <button className="btn-ghost h-8 text-xs" onClick={() => setImportOpen(false)}>取消</button>
-              <button className="btn-primary h-8 text-xs" onClick={doImport} disabled={busy === "import"}>
+            <div className="flex items-center justify-end gap-2 border-t border-line px-5 py-3">
+              <span className="mr-auto text-2xs tabular-nums text-faint">{importText.length} 字</span>
+              <button className="btn-secondary btn-sm" onClick={() => setImportOpen(false)}>
+                取消
+              </button>
+              <button className="btn-primary btn-sm" onClick={doImport} disabled={busy === "import"}>
                 {busy === "import" ? "导入中…" : "导入"}
               </button>
             </div>
@@ -1368,41 +1555,44 @@ export default function CraftKnowledgePage() {
 
       {extractOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <div className="card w-full max-w-2xl p-4">
-            <div className="mb-3 flex items-center justify-between">
-              <h2 className="text-sm font-medium text-ink">从范文 / 章节提炼知识</h2>
-              <button className="btn-quiet h-8 text-xs" onClick={() => setExtractOpen(false)}>关闭</button>
+          <div className="panel flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden">
+            <div className="panel-head">
+              <h2 className="panel-title">从范文 / 章节提炼知识</h2>
+              <button className="btn-quiet btn-sm" onClick={() => setExtractOpen(false)}>
+                关闭
+              </button>
             </div>
-            <p className="mb-2 text-[11px] leading-relaxed text-muted">
-              粘贴别人的范文、自己的旧章节、或一段拆书笔记，模型会提炼成「可复用的写法」，不会抽这段文本里的人名地名。一次最多 24000 字。
-            </p>
-            <input className="input h-8 text-xs" value={extractTitle} onChange={(e) => setExtractTitle(e.target.value)} placeholder="来源标题（可选）" />
-            <textarea
-              className="input mt-2 min-h-[240px] font-mono text-[12px]"
-              rows={10}
-              value={extractText}
-              onChange={(e) => setExtractText(e.target.value)}
-              placeholder="粘贴正文或拆书稿…"
-            />
-            <div className="mt-3 flex items-center justify-end gap-2">
-              <span className="mr-auto text-[10px] text-muted">{extractText.length} / 24000 字</span>
-              <button className="btn-ghost h-8 text-xs" onClick={() => setExtractOpen(false)}>取消</button>
-              <button className="btn-primary h-8 text-xs" onClick={doExtract} disabled={busy === "extract"}>
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto panel-body">
+              <p className="text-small leading-relaxed text-muted">
+                粘贴别人的范文、自己的旧章节、或一段拆书笔记，模型会提炼成「可复用的写法」，不会抽这段文本里的人名地名。一次最多
+                24000 字。
+              </p>
+              <input
+                className="input"
+                value={extractTitle}
+                onChange={(e) => setExtractTitle(e.target.value)}
+                placeholder="来源标题（可选）"
+              />
+              <textarea
+                className="input min-h-[240px] font-mono text-small"
+                rows={10}
+                value={extractText}
+                onChange={(e) => setExtractText(e.target.value)}
+                placeholder="粘贴正文或拆书稿…"
+              />
+            </div>
+            <div className="flex items-center justify-end gap-2 border-t border-line px-5 py-3">
+              <span className="mr-auto text-2xs tabular-nums text-faint">{extractText.length} / 24000 字</span>
+              <button className="btn-secondary btn-sm" onClick={() => setExtractOpen(false)}>
+                取消
+              </button>
+              <button className="btn-primary btn-sm" onClick={doExtract} disabled={busy === "extract"}>
                 {busy === "extract" ? "提炼中…" : "开始提炼"}
               </button>
             </div>
           </div>
         </div>
       )}
-
-      <div className="mt-4 flex items-center gap-3">
-        <button className="btn-ghost text-xs" onClick={() => setExtractOpen(true)}>
-          从范文提炼知识
-        </button>
-        <span className="text-[11px] text-muted">
-          词条会在写作时自动注入；单个项目的角色 / 地点 / 物品设定请用项目侧栏的「小说知识库」。
-        </span>
-      </div>
     </main>
   );
 }

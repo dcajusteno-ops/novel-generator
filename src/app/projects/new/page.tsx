@@ -1,6 +1,8 @@
 "use client";
 
 import Link from "next/link";
+
+import { PageHeader } from "@/components/ui/primitives";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCategoryDefinition } from "@/core/recipes/categories";
@@ -408,23 +410,18 @@ function WizardInner() {
   })();
 
   return (
-    <main className="mx-auto max-w-5xl px-6 py-10">
-      <div className="mb-6">
-        <Link href="/" className="text-2xs text-muted hover:text-ink">
-          ← 返回
-        </Link>
-        <div className="mt-2 flex items-center gap-2">
-          <h1 className="font-ui text-xl font-semibold">立一个新项目</h1>
-          {projectId && <span className="chip border-ok/40 text-ok">已保存</span>}
-        </div>
-        <p className="mt-1 text-sm text-muted">
-          每一步都可以点推荐项，也可以自己写。第 1 步点「下一步」会创建并保存项目，之后关掉页面不会丢。
-        </p>
-      </div>
+    <div className="page py-10">
+      <PageHeader
+        kicker="新建作品"
+        title="立一个新项目"
+        desc="每一步都可以点推荐项，也可以自己写。第 1 步点「下一步」会创建并保存项目，之后关掉页面不会丢。"
+        back={{ href: "/", label: "返回书架" }}
+        actions={projectId ? <span className="badge-ok">已保存</span> : undefined}
+      />
 
-      <div className="grid gap-5 lg:grid-cols-[180px_1fr]">
+      <div className="grid gap-5 lg:grid-cols-[208px_minmax(0,1fr)]">
         {/* 步骤条 */}
-        <aside className="space-y-0.5">
+        <aside className="space-y-0.5 lg:sticky lg:top-[92px] lg:self-start">
           {STEPS.map((s) => {
             const done = s.n < step;
             const active = s.n === step;
@@ -433,35 +430,35 @@ function WizardInner() {
                 key={s.n}
                 onClick={() => s.n <= step && setStep(s.n)}
                 disabled={s.n > step}
-                className={`w-full rounded-lg px-3 py-2 text-left transition-colors ${
-                  active ? "bg-primary/12 text-ink" : done ? "text-muted hover:bg-elevated" : "text-muted/40"
+                className={`w-full rounded-lg px-3 py-2.5 text-left transition-colors ${
+                  active ? "bg-primary/10 text-ink" : done ? "text-muted hover:bg-elevated" : "text-faint"
                 }`}
               >
                 <div className="flex items-center gap-2">
                   <span
-                    className={`flex h-4 w-4 items-center justify-center rounded-full text-[10px] ${
+                    className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-micro ${
                       active
                         ? "bg-primary text-[#1a1220]"
                         : done
                           ? "border border-ok/60 text-ok"
-                          : "border border-line text-muted/50"
+                          : "border border-line text-faint"
                     }`}
                   >
                     {done ? "✓" : s.n}
                   </span>
-                  <span className="text-sm">{s.title}</span>
+                  <span className="text-body">{s.title}</span>
                 </div>
-                <div className="ml-6 mt-0.5 text-2xs text-muted/60">{s.desc}</div>
+                <div className="ml-7 mt-0.5 text-micro text-faint">{s.desc}</div>
               </button>
             );
           })}
           {(brief.channel || brief.genre) && (
             <div className="mt-3 rounded-lg border border-line bg-elevated px-3 py-2">
-              <div className="text-2xs text-muted">已选</div>
-              <div className="mt-0.5 text-xs text-ink">
+              <div className="text-micro text-muted">已选</div>
+              <div className="mt-0.5 text-micro text-ink">
                 {[brief.channel, brief.genre, brief.subGenre].filter(Boolean).join(" · ") || "—"}
               </div>
-              <div className="text-2xs text-muted/70">
+              <div className="text-micro text-faint">
                 {brief.targetChapters} 章 × {brief.chapterWords} 字
               </div>
             </div>
@@ -469,11 +466,11 @@ function WizardInner() {
         </aside>
 
         {/* 内容 */}
-        <section className="card p-6">
+        <section className="panel p-6">
           {step === 1 && (
             <div>
-              <h2 className="font-ui text-base font-medium">这本书写给谁看？</h2>
-              <p className="mt-1 text-xs text-muted">频道决定读者预期，题材决定默认套路。</p>
+              <h2 className="font-ui text-h2 font-semibold">这本书写给谁看？</h2>
+              <p className="mt-1 text-micro text-muted">频道决定读者预期，题材决定默认套路。</p>
 
               <div className="mt-5">
                 <label className="label" htmlFor="title">
@@ -495,7 +492,7 @@ function WizardInner() {
                     onClick={() =>
                       setBrief((b) => ({ ...b, channel: c, genre: "", subGenre: "" }))
                     }
-                    className={`rounded-lg border px-4 py-2 text-sm ${
+                    className={`rounded-lg border px-4 py-2 text-body ${
                       brief.channel === c
                         ? "border-primary bg-primary/10 text-ink"
                         : "border-line bg-elevated text-muted hover:border-primary/50"
@@ -510,7 +507,7 @@ function WizardInner() {
                 <div className="mt-5">
                   <div className="flex items-baseline justify-between">
                     <span className="label">番茄小说实时分类</span>
-                    <span className="text-2xs text-muted/50">直接来自排行榜 · 6 小时缓存</span>
+                    <span className="text-micro text-faint">直接来自排行榜 · 6 小时缓存</span>
                   </div>
                   <div className="mt-1.5 flex flex-wrap gap-1.5">
                     {fanqieCats
@@ -521,9 +518,9 @@ function WizardInner() {
                           <button
                             key={c.id}
                             onClick={() => setBrief((b) => ({ ...b, genre: c.name, subGenre: "" }))}
-                            className={`rounded-full border px-2.5 py-1 text-2xs ${
+                            className={`rounded-full border px-2.5 py-1 text-micro ${
                               on
-                                ? "border-primary bg-primary/12 text-ink"
+                                ? "border-primary bg-primary/10 text-ink"
                                 : "border-line bg-elevated text-muted hover:border-primary/50 hover:text-ink"
                             }`}
                           >
@@ -536,16 +533,16 @@ function WizardInner() {
               )}
 
               {/* AI 实时风向：不依赖写死的配方 */}
-              <div className="mt-5 rounded-lg border border-primary/30 bg-primary/6 p-3">
+              <div className="mt-5 rounded-lg border border-primary/30 bg-primary/5 p-3">
                 <div className="flex items-center justify-between gap-2">
                   <div>
-                    <div className="text-sm text-ink">AI 题材风向</div>
-                    <div className="mt-0.5 text-2xs text-muted">
+                    <div className="text-body text-ink">AI 题材风向</div>
+                    <div className="mt-0.5 text-micro text-muted">
                       联网检索当下 {brief.channel} 风向，再由模型整理成可直接开写的题材
                     </div>
                   </div>
                   <button
-                    className="btn-ghost shrink-0 text-2xs"
+                    className="btn-ghost shrink-0 text-micro"
                     onClick={() => fetchTrends(visibleTrends.length > 0)}
                     disabled={trendLoading}
                   >
@@ -553,7 +550,7 @@ function WizardInner() {
                   </button>
                 </div>
 
-                {visibleTrendNote && <p className="mt-2 text-2xs leading-snug text-warn/90">{visibleTrendNote}</p>}
+                {visibleTrendNote && <p className="mt-2 text-micro leading-snug text-warn/90">{visibleTrendNote}</p>}
 
                 {visibleTrends.length > 0 && (
                   <div className="mt-2.5 space-y-1.5">
@@ -570,13 +567,13 @@ function WizardInner() {
                           }`}
                         >
                           <div className="flex items-baseline justify-between">
-                            <span className="text-sm text-ink">
+                            <span className="text-body text-ink">
                               {t.genre} · {t.subGenre}
                             </span>
-                            {on && <span className="text-2xs text-primary">已选</span>}
+                            {on && <span className="text-micro text-primary">已选</span>}
                           </div>
-                          <p className="mt-0.5 text-2xs leading-snug text-muted">{t.why}</p>
-                          <p className="mt-1 text-2xs leading-snug text-primary/80">开局：{t.hook}</p>
+                          <p className="mt-0.5 text-micro leading-snug text-muted">{t.why}</p>
+                          <p className="mt-1 text-micro leading-snug text-primary/80">开局：{t.hook}</p>
                         </button>
                       );
                     })}
@@ -611,7 +608,7 @@ function WizardInner() {
                 </div>
               </div>
 
-              <div className="mt-5 text-2xs text-muted">内置配方（备选，写死的未必跟得上风向）</div>
+              <div className="mt-5 text-micro text-muted">内置配方（备选，写死的未必跟得上风向）</div>
               <div className="mt-2 grid gap-2 sm:grid-cols-2">
                 {recipes
                   .filter((r) => r.channel === brief.channel)
@@ -628,19 +625,19 @@ function WizardInner() {
                         }`}
                       >
                         <div className="flex items-baseline justify-between">
-                          <span className="text-sm text-ink">{r.label}</span>
-                          {on && <span className="text-2xs text-primary">已选</span>}
+                          <span className="text-body text-ink">{r.label}</span>
+                          {on && <span className="text-micro text-primary">已选</span>}
                         </div>
-                        <p className="mt-1 text-2xs leading-snug text-muted">{r.why}</p>
+                        <p className="mt-1 text-micro leading-snug text-muted">{r.why}</p>
                         {r.payload.definition && (
-                          <details className="mt-1 text-2xs text-muted/70">
+                          <details className="mt-1 text-micro text-faint">
                             <summary className="cursor-pointer text-primary/80">题材定义</summary>
                             <p className="mt-1 leading-relaxed">{r.payload.definition}</p>
                           </details>
                         )}
                         <div className="mt-1.5 flex flex-wrap gap-1">
                           {r.payload.tropes.slice(0, 3).map((t) => (
-                            <span key={t} className="rounded bg-[#2a2130] px-1.5 py-0.5 text-[10px] text-muted/80">
+                            <span key={t} className="rounded bg-elevated px-1.5 py-0.5 text-2xs text-muted/80">
                               {t}
                             </span>
                           ))}
@@ -656,7 +653,7 @@ function WizardInner() {
                     <span className="label">开局灵感（点一个当起点，可改；不要照抄）</span>
                     <div className="flex items-center gap-3">
                       <button
-                        className="text-2xs text-primary hover:underline disabled:opacity-40"
+                        className="text-micro text-primary hover:underline disabled:opacity-40"
                         onClick={() => fetchAi("opening")}
                         disabled={aiBusy !== "" || trendLoading}
                         title="让 AI 结合频道/题材给一批新开局"
@@ -664,7 +661,7 @@ function WizardInner() {
                         {aiBusy === "opening" ? "AI 思考中…" : aiOpenings.length ? "AI 换一批" : "AI 给点灵感"}
                       </button>
                       <button
-                        className="text-2xs text-primary hover:underline"
+                        className="text-micro text-primary hover:underline"
                         onClick={() => {
                           const list = openingOptions;
                           const pick = list[Math.floor(Math.random() * list.length)];
@@ -676,7 +673,7 @@ function WizardInner() {
                     </div>
                   </div>
 
-                  {aiNote && <p className="mt-1 text-2xs leading-snug text-warn/90">{aiNote}</p>}
+                  {aiNote && <p className="mt-1 text-micro leading-snug text-warn/90">{aiNote}</p>}
 
                   {aiOpenings.length > 0 && (
                     <div className="mt-2 space-y-1.5">
@@ -689,14 +686,14 @@ function WizardInner() {
                             className={`w-full rounded-lg border px-3 py-2 text-left transition-colors ${
                               on
                                 ? "border-primary bg-primary/10 text-ink"
-                                : "border-primary/30 bg-primary/6 text-muted hover:border-primary/60 hover:text-ink"
+                                : "border-primary/30 bg-primary/5 text-muted hover:border-primary/60 hover:text-ink"
                             }`}
                           >
                             <div className="flex items-baseline gap-1.5">
-                              <span className="text-2xs text-primary">AI</span>
-                              <span className="text-xs leading-relaxed">{o.text}</span>
+                              <span className="text-micro text-primary">AI</span>
+                              <span className="text-micro leading-relaxed">{o.text}</span>
                             </div>
-                            {o.why && <p className="mt-0.5 text-2xs leading-snug text-muted/70">{o.why}</p>}
+                            {o.why && <p className="mt-0.5 text-micro leading-snug text-faint">{o.why}</p>}
                           </button>
                         );
                       })}
@@ -710,7 +707,7 @@ function WizardInner() {
                         <button
                           key={l}
                           onClick={() => setBrief((b) => ({ ...b, freeText: l }))}
-                          className={`w-full rounded-lg border px-3 py-2 text-left text-xs leading-relaxed transition-colors ${
+                          className={`w-full rounded-lg border px-3 py-2 text-left text-micro leading-relaxed transition-colors ${
                             on
                               ? "border-primary bg-primary/10 text-ink"
                               : "border-line bg-elevated text-muted hover:border-primary/50 hover:text-ink"
@@ -738,25 +735,25 @@ function WizardInner() {
               </div>
 
               {categoryDef && (
-                <div className="mt-4 rounded-lg border border-primary/30 bg-primary/6 p-3">
+                <div className="mt-4 rounded-lg border border-primary/30 bg-primary/5 p-3">
                   <div className="flex items-baseline justify-between gap-2">
-                    <span className="text-sm text-ink">题材定义 · {categoryDef.name}</span>
-                    <span className="text-2xs text-primary">番茄实时分类</span>
+                    <span className="text-body text-ink">题材定义 · {categoryDef.name}</span>
+                    <span className="text-micro text-primary">番茄实时分类</span>
                   </div>
-                  <p className="mt-1 text-2xs leading-relaxed text-muted">{categoryDef.definition}</p>
+                  <p className="mt-1 text-micro leading-relaxed text-muted">{categoryDef.definition}</p>
                   <div className="mt-2 flex flex-wrap gap-1">
                     {categoryDef.tropes.map((t) => (
-                      <span key={t} className="rounded bg-[#2a2130] px-1.5 py-0.5 text-[10px] text-muted/80">
+                      <span key={t} className="rounded bg-elevated px-1.5 py-0.5 text-2xs text-muted/80">
                         {t}
                       </span>
                     ))}
                     {categoryDef.payoffs.map((t) => (
-                      <span key={t} className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] text-primary/80">
+                      <span key={t} className="rounded bg-primary/10 px-1.5 py-0.5 text-2xs text-primary/80">
                         爽点 · {t}
                       </span>
                     ))}
                   </div>
-                  <p className="mt-1.5 text-2xs leading-relaxed text-warn/80">
+                  <p className="mt-1.5 text-micro leading-relaxed text-warn/80">
                     雷区：{categoryDef.taboos.join("；")}
                   </p>
                 </div>
@@ -766,8 +763,8 @@ function WizardInner() {
 
           {step === 2 && (
             <div>
-              <h2 className="font-ui text-base font-medium">打算写多长？</h2>
-              <p className="mt-1 text-xs text-muted">这会决定卷的数量、上下文预算和最后的成本。</p>
+              <h2 className="font-ui text-h2 font-semibold">打算写多长？</h2>
+              <p className="mt-1 text-micro text-muted">这会决定卷的数量、上下文预算和最后的成本。</p>
 
               <div className="mt-5 grid gap-2 sm:grid-cols-4">
                 {[
@@ -785,8 +782,8 @@ function WizardInner() {
                         : "border-line bg-elevated hover:border-primary/50"
                     }`}
                   >
-                    <div className="text-sm text-ink">{o.label}</div>
-                    <div className="mt-0.5 text-2xs text-muted">{o.hint}</div>
+                    <div className="text-body text-ink">{o.label}</div>
+                    <div className="mt-0.5 text-micro text-muted">{o.hint}</div>
                   </button>
                 ))}
               </div>
@@ -813,7 +810,7 @@ function WizardInner() {
                     <button
                       key={w}
                       onClick={() => setBrief((b) => ({ ...b, chapterWords: w }))}
-                      className={`rounded-lg border px-3 py-1.5 text-xs ${
+                      className={`rounded-lg border px-3 py-1.5 text-micro ${
                         brief.chapterWords === w
                           ? "border-primary bg-primary/10 text-ink"
                           : "border-line bg-elevated text-muted hover:border-primary/50"
@@ -829,8 +826,8 @@ function WizardInner() {
 
           {step === 3 && (
             <div>
-              <h2 className="font-ui text-base font-medium">主角是谁？</h2>
-              <p className="mt-1 text-xs text-muted">
+              <h2 className="font-ui text-h2 font-semibold">主角是谁？</h2>
+              <p className="mt-1 text-micro text-muted">
                 缺陷比优点重要——读者跟着一个「会疼的人」走，不会跟着一个完美的人走。
               </p>
 
@@ -850,9 +847,9 @@ function WizardInner() {
               </div>
 
               <div className="mt-3 flex items-center justify-between">
-                <span className="text-2xs text-muted">没灵感就让 AI 给几个，点一下整组填入</span>
+                <span className="text-micro text-muted">没灵感就让 AI 给几个，点一下整组填入</span>
                 <button
-                  className="text-2xs text-primary hover:underline disabled:opacity-40"
+                  className="text-micro text-primary hover:underline disabled:opacity-40"
                   onClick={() => fetchAi("protagonist")}
                   disabled={aiBusy !== ""}
                 >
@@ -876,14 +873,14 @@ function WizardInner() {
                           },
                         }))
                       }
-                      className="rounded-lg border border-primary/30 bg-primary/6 px-3 py-2 text-left transition-colors hover:border-primary/60"
+                      className="rounded-lg border border-primary/30 bg-primary/5 px-3 py-2 text-left transition-colors hover:border-primary/60"
                     >
                       <div className="flex items-baseline gap-1.5">
-                        <span className="text-xs text-ink">{s.name}</span>
-                        <span className="text-2xs text-primary">{s.archetype}</span>
+                        <span className="text-micro text-ink">{s.name}</span>
+                        <span className="text-micro text-primary">{s.archetype}</span>
                       </div>
-                      <div className="mt-0.5 text-2xs text-muted">想要：{s.want}</div>
-                      <div className="mt-0.5 text-2xs text-warn/80">缺陷：{s.flaw}</div>
+                      <div className="mt-0.5 text-micro text-muted">想要：{s.want}</div>
+                      <div className="mt-0.5 text-micro text-warn/80">缺陷：{s.flaw}</div>
                     </button>
                   ))}
                 </div>
@@ -900,8 +897,8 @@ function WizardInner() {
                         onClick={() =>
                           setBrief((b) => ({ ...b, protagonistSeed: { ...b.protagonistSeed, archetype: a } }))
                         }
-                        className={`rounded-full border px-3 py-1.5 text-xs ${
-                          on ? "border-primary bg-primary/12 text-ink" : "border-line bg-elevated text-muted hover:border-primary/50"
+                        className={`rounded-full border px-3 py-1.5 text-micro ${
+                          on ? "border-primary bg-primary/10 text-ink" : "border-line bg-elevated text-muted hover:border-primary/50"
                         }`}
                       >
                         {a}
@@ -910,7 +907,7 @@ function WizardInner() {
                   })}
                 </div>
                 <input
-                  className="input mt-2 text-xs"
+                  className="input mt-2 text-micro"
                   value={brief.protagonistSeed.archetype ?? ""}
                   onChange={(e) =>
                     setBrief((b) => ({
@@ -947,9 +944,9 @@ function WizardInner() {
                             : "border-line bg-elevated hover:border-primary/50"
                         }`}
                       >
-                        <div className="text-xs text-ink">{s.archetype}</div>
-                        <div className="mt-0.5 text-2xs text-muted">想要：{s.want}</div>
-                        <div className="mt-0.5 text-2xs text-warn/80">缺陷：{s.flaw}</div>
+                        <div className="text-micro text-ink">{s.archetype}</div>
+                        <div className="mt-0.5 text-micro text-muted">想要：{s.want}</div>
+                        <div className="mt-0.5 text-micro text-warn/80">缺陷：{s.flaw}</div>
                       </button>
                     ))}
                   </div>
@@ -1001,7 +998,7 @@ function WizardInner() {
                       }))
                     }
                   />
-                  <p className="mt-1 text-2xs text-muted/70">这条会被写进全书契约，防止后期性格漂移。</p>
+                  <p className="mt-1 text-micro text-faint">这条会被写进全书契约，防止后期性格漂移。</p>
                 </div>
               </div>
             </div>
@@ -1009,8 +1006,8 @@ function WizardInner() {
 
           {step === 4 && (
             <div>
-              <h2 className="font-ui text-base font-medium">他凭什么翻盘？</h2>
-              <p className="mt-1 text-xs text-muted">
+              <h2 className="font-ui text-h2 font-semibold">他凭什么翻盘？</h2>
+              <p className="mt-1 text-micro text-muted">
                 金手指必须有代价。没有代价的金手指，写到第 20 章就没戏可写了。
               </p>
 
@@ -1027,14 +1024,14 @@ function WizardInner() {
                         on ? "border-primary bg-primary/10" : "border-line bg-elevated hover:border-primary/50"
                       }`}
                     >
-                      <div className="text-sm text-ink">{g.label}</div>
-                      <div className="mt-0.5 text-2xs text-muted">{g.hint}</div>
+                      <div className="text-body text-ink">{g.label}</div>
+                      <div className="mt-0.5 text-micro text-muted">{g.hint}</div>
                     </button>
                   );
                 })}
               </div>
 
-              <p className="mt-2 rounded-lg border border-warn/30 bg-warn/8 px-3 py-2 text-2xs leading-relaxed text-warn/90">
+              <p className="mt-2 rounded-lg border border-warn/30 bg-warn/10 px-3 py-2 text-micro leading-relaxed text-warn/90">
                 金手指不是越强越好：至少要写清 1 条限制、1 个代价、1 个弱点。没有代价的金手指，写到第 20 章就没戏可写了。
               </p>
 
@@ -1058,11 +1055,11 @@ function WizardInner() {
                           }`}
                         >
                           <div className="flex items-baseline gap-2">
-                            <span className="text-sm text-ink">{g.name}</span>
-                            <span className="text-2xs text-primary">{g.type}</span>
+                            <span className="text-body text-ink">{g.name}</span>
+                            <span className="text-micro text-primary">{g.type}</span>
                           </div>
-                          <div className="mt-0.5 text-2xs text-muted">{g.oneLiner}</div>
-                          <div className="mt-0.5 text-2xs text-warn">代价：{g.cost}</div>
+                          <div className="mt-0.5 text-micro text-muted">{g.oneLiner}</div>
+                          <div className="mt-0.5 text-micro text-warn">代价：{g.cost}</div>
                         </button>
                       );
                     })}
@@ -1089,8 +1086,8 @@ function WizardInner() {
 
           {step === 5 && (
             <div>
-              <h2 className="font-ui text-base font-medium">读者要看什么？</h2>
-              <p className="mt-1 text-xs text-muted">
+              <h2 className="font-ui text-h2 font-semibold">读者要看什么？</h2>
+              <p className="mt-1 text-micro text-muted">
                 选 2–3 个就够，选太多会互相打架。这里会混入题材特有的爽点，也可以自己写。
               </p>
 
@@ -1108,8 +1105,8 @@ function WizardInner() {
                             : [...b.hookPreference, h],
                         }))
                       }
-                      className={`rounded-full border px-3 py-1.5 text-xs ${
-                        on ? "border-primary bg-primary/12 text-ink" : "border-line bg-elevated text-muted hover:border-primary/50"
+                      className={`rounded-full border px-3 py-1.5 text-micro ${
+                        on ? "border-primary bg-primary/10 text-ink" : "border-line bg-elevated text-muted hover:border-primary/50"
                       }`}
                     >
                       {h}
@@ -1120,7 +1117,7 @@ function WizardInner() {
 
               <div className="mt-3 flex gap-2">
                 <input
-                  className="input text-xs"
+                  className="input text-micro"
                   value={customHook}
                   onChange={(e) => setCustomHook(e.target.value)}
                   onKeyDown={(e) => {
@@ -1131,7 +1128,7 @@ function WizardInner() {
                   }}
                   placeholder="自定义爽点，例如：当众验尸翻案"
                 />
-                <button className="btn-ghost shrink-0 text-2xs" onClick={addCustomHook}>
+                <button className="btn-ghost shrink-0 text-micro" onClick={addCustomHook}>
                   添加
                 </button>
               </div>
@@ -1149,14 +1146,14 @@ function WizardInner() {
                           on ? "border-primary bg-primary/10" : "border-line bg-elevated hover:border-primary/50"
                         }`}
                       >
-                        <div className="text-sm text-ink">{i.label}</div>
-                        <div className="mt-0.5 text-2xs text-muted">{i.desc}</div>
+                        <div className="text-body text-ink">{i.label}</div>
+                        <div className="mt-0.5 text-micro text-muted">{i.desc}</div>
                       </button>
                     );
                   })}
                 </div>
                 {brief.commercialIntensity === "soft" && (
-                  <p className="mt-2 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-2xs text-warn">
+                  <p className="mt-2 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-micro text-warn">
                     选了「弱」：爽点和章末钩子会变成建议而非硬门禁。番茄/七猫上这类写法大概率留不住人。
                   </p>
                 )}
@@ -1183,17 +1180,17 @@ function WizardInner() {
 
           {step === 6 && (
             <div>
-              <h2 className="font-ui text-base font-medium">确认立项</h2>
-              <p className="mt-1 text-xs text-muted">
+              <h2 className="font-ui text-h2 font-semibold">确认立项</h2>
+              <p className="mt-1 text-micro text-muted">
                 前 5 步已经自动保存。确认后会把立项标记为「已确认」，并生成 13 块总览草稿；总览不会自动提交，仍然可以逐块改、逐块重生成。
               </p>
 
-              <div className="mt-4 rounded-lg border border-line bg-[#1b1520] p-3">
+              <div className="mt-4 rounded-lg border border-line bg-surface2 p-3">
                 <div className="flex items-baseline justify-between">
-                  <span className="text-xs font-medium text-ink">立项摘要</span>
-                  <span className="text-2xs text-muted">{projectId ? "已保存" : "尚未创建"}</span>
+                  <span className="text-micro font-medium text-ink">立项摘要</span>
+                  <span className="text-micro text-muted">{projectId ? "已保存" : "尚未创建"}</span>
                 </div>
-                <dl className="mt-2 grid gap-x-4 gap-y-1.5 text-2xs sm:grid-cols-2">
+                <dl className="mt-2 grid gap-x-4 gap-y-1.5 text-micro sm:grid-cols-2">
                   <div>
                     <dt className="text-muted">作品名</dt>
                     <dd className="text-ink">{title.trim() || "未命名"}</dd>
@@ -1257,14 +1254,14 @@ function WizardInner() {
                   )}
                 </dl>
                 {(recipe?.payload.definition || categoryDef?.definition) && (
-                  <details className="mt-2 border-t border-line pt-2 text-2xs text-muted/70">
+                  <details className="mt-2 border-t border-line pt-2 text-micro text-faint">
                     <summary className="cursor-pointer text-primary/80">题材定义（生成时会作为契约）</summary>
                     <p className="mt-1 leading-relaxed">
                       {recipe?.payload.definition ?? categoryDef?.definition}
                     </p>
                   </details>
                 )}
-                <div className="mt-2 flex flex-wrap gap-3 border-t border-line pt-2 text-2xs">
+                <div className="mt-2 flex flex-wrap gap-3 border-t border-line pt-2 text-micro">
                   <button className="text-primary hover:underline" onClick={() => setStep(1)}>
                     改方向
                   </button>
@@ -1282,9 +1279,9 @@ function WizardInner() {
 
               <div className="mt-5 grid gap-3">
                 {brief.freeText && (
-                  <div className="rounded-lg border border-line bg-[#1b1520] p-3">
-                    <div className="text-2xs text-muted">你写的方向</div>
-                    <p className="mt-1 text-xs leading-relaxed text-ink">{brief.freeText}</p>
+                  <div className="rounded-lg border border-line bg-surface2 p-3">
+                    <div className="text-micro text-muted">你写的方向</div>
+                    <p className="mt-1 text-micro leading-relaxed text-ink">{brief.freeText}</p>
                   </div>
                 )}
                 <div>
@@ -1316,7 +1313,7 @@ function WizardInner() {
               </div>
 
               {missing.length > 0 && (
-                <p className="mt-4 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">
+                <p className="mt-4 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-micro text-warn">
                   还缺：{missing.join("、")}
                 </p>
               )}
@@ -1324,7 +1321,7 @@ function WizardInner() {
           )}
 
           {err && (
-            <p className="mt-4 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger">
+            <p className="mt-4 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-micro text-danger">
               {err}
             </p>
           )}
@@ -1338,7 +1335,7 @@ function WizardInner() {
               上一步
             </button>
             <div className="flex items-center gap-2">
-              <span className="text-2xs text-muted">第 {step} / 6 步</span>
+              <span className="text-micro text-muted">第 {step} / 6 步</span>
               {step < 6 ? (
                 <button className="btn-primary" onClick={goNext} disabled={!canNext || busy}>
                   {busy ? "保存中…" : "下一步"}
@@ -1352,13 +1349,13 @@ function WizardInner() {
           </div>
         </section>
       </div>
-    </main>
+    </div>
   );
 }
 
 export default function WizardPage() {
   return (
-    <Suspense fallback={<div className="p-10 text-sm text-muted">加载中…</div>}>
+    <Suspense fallback={<div className="p-10 text-body text-muted">加载中…</div>}>
       <WizardInner />
     </Suspense>
   );
