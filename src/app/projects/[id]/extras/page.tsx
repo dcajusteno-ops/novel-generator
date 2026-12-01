@@ -5,6 +5,7 @@ import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
 import { EmptyState, PageHeader, Panel } from "@/components/ui/primitives";
+import { waitTask } from "../wait-task";
 
 interface ExtraItem {
   id: string;
@@ -63,27 +64,13 @@ export default function ExtrasPage() {
   async function follow(taskId: string) {
     setBusy(true);
     try {
-      for (let i = 0; i < 1200; i++) {
-        const res = await fetch(`/api/projects/${id}/tasks`, { cache: "no-store" });
-        const json = (await res.json()) as {
-          ok: boolean;
-          data?: { active: TaskView[]; recent: TaskView[] };
-        };
-        if (json.ok && json.data) {
-          const task = [...json.data.active, ...json.data.recent].find((t) => t.id === taskId);
-          if (task) {
-            const snap = task.liveText ?? task.progress.liveText ?? "";
-            if (snap) setLiveText(snap);
-            if (task.status !== "running" && task.status !== "queued") {
-              if (task.status === "failed") throw new Error(task.error?.message ?? "生成失败");
-              if (task.status === "cancelled") setNotice("已停止生成");
-              else setNotice("番外生成完成");
-              break;
-            }
-          }
-        }
-        await new Promise((r) => setTimeout(r, 1500));
-      }
+      const final = await waitTask<TaskView>(id, taskId, (t) => {
+        const snap = t.liveText ?? t.progress.liveText ?? "";
+        if (snap) setLiveText(snap);
+      });
+      if (final.status === "failed") throw new Error(final.error?.message ?? "生成失败");
+      if (final.status === "cancelled") setNotice("已停止生成");
+      else setNotice("番外生成完成");
       await load();
     } catch (e) {
       setError((e as Error).message);

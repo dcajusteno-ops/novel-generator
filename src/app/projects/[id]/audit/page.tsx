@@ -6,6 +6,7 @@ import { useParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { EmptyState, PageHeader, Panel, Stat } from "@/components/ui/primitives";
+import { waitTask } from "../wait-task";
 
 type Severity = "error" | "warn" | "info";
 type RunMode = "audit" | "fix" | "repair";
@@ -206,35 +207,17 @@ export default function AuditPage() {
       setRunning(true);
       setMode(nextMode);
       let wasCancelled = false;
-      let finalMessage = "";
       try {
-        for (let i = 0; i < 1200; i++) {
-          const res = await fetch(`/api/projects/${id}/tasks`, { cache: "no-store" });
-          const json = (await res.json()) as {
-            ok: boolean;
-            data?: { active: TaskView[]; recent: TaskView[] };
-          };
-          if (!json.ok || !json.data) throw new Error("读取任务状态失败");
-          const task = [...json.data.active, ...json.data.recent].find((t) => t.id === taskId);
-          if (task) {
-            if (task.progress.fixQueue?.length) setFixQueue(task.progress.fixQueue);
-            if (task.progress.message) {
-              const p = task.progress;
-              setProgress(
-                p.done !== undefined && p.total
-                  ? `${task.progress.message}（${p.done}/${p.total}）`
-                  : task.progress.message,
-              );
-            }
-            if (task.status !== "running" && task.status !== "queued") {
-              if (task.status === "failed") throw new Error(task.error?.message ?? "任务失败");
-              if (task.status === "cancelled") wasCancelled = true;
-              finalMessage = task.progress.message ?? "";
-              break;
-            }
+        const final = await waitTask<TaskView>(id, taskId, (t) => {
+          if (t.progress.fixQueue?.length) setFixQueue(t.progress.fixQueue);
+          const p = t.progress;
+          if (p.message) {
+            setProgress(p.done !== undefined && p.total ? `${p.message}（${p.done}/${p.total}）` : p.message);
           }
-          await new Promise((r) => setTimeout(r, 1500));
-        }
+        });
+        if (final.status === "failed") throw new Error(final.error?.message ?? "任务失败");
+        if (final.status === "cancelled") wasCancelled = true;
+        const finalMessage = final.progress.message ?? "";
         const fresh = await loadReport();
         if (wasCancelled) {
           setNotice(nextMode === "fix" ? "已停止修复" : nextMode === "repair" ? "已停止自动修复" : "已停止检测");

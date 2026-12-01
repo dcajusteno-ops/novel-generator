@@ -200,15 +200,19 @@ export function evaluateGates(m: Metrics, ctx: GateContext): GateResult[] {
   // 5 章末断章
   const tail = m.tail.slice(-120);
   const tailHits = m.tailSignals;
+  // 句式层的信号（问句收尾 / 话被打断 / 人数对不上 / 「只坐了一个人」这类反常细节）：
+  // 关键词表漏掉的真断章全靠它兜住，否则好结尾会被判成平收，逼着重新生成反复空转。
+  const patternHits = m.tailPatterns ?? [];
+  const hasHook = tailHits.length > 0 || patternHits.length > 0;
   results.push({
     id: 5,
     key: "hook",
     name: "章末断章",
     level: "error",
-    status: tailHits.length > 0 ? "pass" : "fail",
-    value: tailHits.length ? `信号：${tailHits.slice(0, 4).join(" ")}` : "平收",
+    status: hasHook ? "pass" : "fail",
+    value: hasHook ? `信号：${[...tailHits, ...patternHits].slice(0, 4).join(" ")}` : "平收",
     expected: "最后 100 字有新麻烦 / 新信息 / 半句话",
-    detail: tailHits.length === 0 ? `末段：${tail.slice(-40)}` : undefined,
+    detail: hasHook ? undefined : `末段：${tail.slice(-40)}`,
   });
 
   // 6 对话占比

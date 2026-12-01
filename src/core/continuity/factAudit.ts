@@ -16,8 +16,11 @@ import type { ChapterContract } from "../outline/contract.ts";
  * 规则判定不了、需要读正文判断的（角色知道不该知道的事、动机跳变），仍交给 LLM 候选检测。
  */
 
+// 「复得」不只靠找回：打印件、复印件、备份盘这类东西，正文里重新打印/复印/拷贝出来
+// 就是一次合法的重新获得。第 125 章写的「先拷进 U 盘，再点打印……这次她自己留」就是这种，
+// 以前只认「找回/拿回」，于是改好的正文也会被一直判成物品复活。
 const REACQUIRE_RE =
-  /找回|拿回|取回|夺回|抢回|捡回|赎回|归还|修复|重铸|重炼|补好|粘好|换新|重新得到|再次得到|收到|买下|买回|接回|带回|恢复如初/;
+  /找回|拿回|取回|夺回|抢回|捡回|赎回|归还|修复|重铸|重炼|补好|粘好|换新|重新得到|再次得到|收到|买下|买回|接回|带回|恢复如初|重新打印|又打印|再打印|补印|重印|复印|翻印|拷贝|拷进|拷到|复制一份|扫描|拍照留底|重做一份|再做一份|做了一份新的/;
 const REOPEN_RE = /重新开启|再次开启|重置|新一轮|下一个任务|又接到|还没完成|尚未完成/;
 
 /** 把 [59,60,72,73,74,75] 切成 [[59,60],[72,73,74,75]]；连续段数 = 真实的完成次数 */
@@ -72,13 +75,44 @@ function makeIssue(params: {
   } as AuditIssue;
 }
 
+const textHash = (text: string): string => crypto.createHash("sha1").update(text).digest("hex");
+
 function loadStates(projectId: string, db: Db): ChapterStateRow[] {
+  let rows: (ChapterStateRow & { text_hash: string })[] = [];
   try {
-    return db
-      .prepare(`SELECT chapter_idx, state_json FROM chapter_state WHERE project_id = ? ORDER BY chapter_idx`)
-      .all(projectId) as unknown as ChapterStateRow[];
+    rows = db
+      .prepare(`SELECT chapter_idx, state_json, text_hash FROM chapter_state WHERE project_id = ? ORDER BY chapter_idx`)
+      .all(projectId) as unknown as typeof rows;
   } catch {
     return [];
+  }
+  // 正文改过而状态卡没重抽的就是过期数据；拿它对账会报「改稿也修不好」的冲突
+  const fresh: ChapterStateRow[] = [];
+  for (const r of rows) {
+    const content = chapterText(projectId, r.chapter_idx, db);
+    if (!content) continue;
+    if (textHash(content) !== r.text_hash) continue;
+    fresh.push({ chapter_idx: r.chapter_idx, state_json: r.state_json });
+  }
+  return fresh;
+}
+
+/** 这一章的状态卡是否与当前正文一致；不一致（改稿后未重抽）返回 null */
+function freshStateAt(
+  projectId: string,
+  chapter: number,
+  db: Db,
+): { items?: { name?: string; status?: string }[] } | null {
+  try {
+    const row = db
+      .prepare(`SELECT state_json, text_hash FROM chapter_state WHERE project_id = ? AND chapter_idx = ?`)
+      .get(projectId, chapter) as unknown as { state_json: string; text_hash: string } | undefined;
+    if (!row) return null;
+    const content = chapterText(projectId, chapter, db);
+    if (!content || textHash(content) !== row.text_hash) return null;
+    return JSON.parse(row.state_json) as { items?: { name?: string; status?: string }[] };
+  } catch {
+    return null;
   }
 }
 
@@ -263,6 +297,11 @@ function auditInventory(projectId: string, db: Db, from: number, to: number): Au
         }
       }
       if (explained) continue;
+      // 当前章的状态卡必须与正文一致、且确实写着这件物品还在手上；
+      // 否则这条 history 是旧正文的残影（改稿后正文里已经没有这件东西），不能报矛盾
+      const curState = freshStateAt(projectId, cur.chapter, db);
+      const stillHeld = curState?.items?.some((it) => it?.name === row.key && it?.status === "held") ?? false;
+      if (!stillHeld) continue;
       out.push(
         makeIssue({
           kind: "item",

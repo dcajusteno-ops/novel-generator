@@ -325,7 +325,15 @@ export async function buildChapterContext(
     })
     .join("\n");
 
-  const hookLine = oc?.hook_type ? `断章方式：${oc.hook_type}${oc.hook_text ? `——「${oc.hook_text}」` : ""}` : "";
+  const hookLine = oc?.hook_type
+    ? `断章方式：${oc.hook_type}${oc.hook_text ? `——「${oc.hook_text}」` : ""}`
+    : "";
+  // 章末纪律要单独讲：只给「断章方式」四个字，模型常常写一段总结收在情绪上，
+  // 门禁判平收后再重写一遍，既慢又容易把剧情改散。
+  const hookDiscipline =
+    "章末纪律：最后 1–2 段必须把故事推到「下一章非看不可」的位置——留下新麻烦、新信息，或一句没说完的话；" +
+    "最后一句不要写总结、感慨、顿悟，也不要用「后来……」「从此……」收束。" +
+    (oc?.hook_type ? `本章按「${oc.hook_type}」收尾。` : "");
   const mustHit: string[] = (() => {
     try {
       return JSON.parse(oc?.must_hit_json ?? "[]") as string[];
@@ -388,6 +396,7 @@ export async function buildChapterContext(
         castNames.length ? `出场人物：${castNames.join("、")}` : "",
         mustHit.length ? `必须兑现：\n${mustHit.map((m) => `  · ${m}`).join("\n")}` : "",
         hookLine,
+        hookDiscipline,
         scenePlanLine,
         `目标字数：${budget.target} 字（允许 ${budget.softMin}–${budget.softMax} 字；超过 ${budget.hardMax} 字会被压缩）`,
         `长度纪律：成稿必须落在 ${budget.softMin}–${budget.softMax} 字。写完后自己数一遍；超过 ${budget.softMax} 字就删减次要过场与重复心理描写后再输出，不要交付超长稿。`,

@@ -10,6 +10,7 @@ const { openDb } = await import("../src/core/db/driver.ts");
 const { migrate } = await import("../src/core/db/migrate.ts");
 const { auditFacts } = await import("../src/core/continuity/factAudit.ts");
 const { persistState } = await import("../src/core/state/state.ts");
+const { createHash } = await import("node:crypto");
 
 const db = openDb();
 migrate(db);
@@ -35,11 +36,13 @@ for (const [idx, content] of Object.entries(bodies)) {
 }
 
 function state(idx: number, items: { name: string; status: string; quote?: string }[]) {
+  // text_hash 必须与正文一致，否则过期状态卡会被对账忽略
+  const hash = createHash("sha1").update(bodies[idx]!).digest("hex");
   db.prepare(
     `INSERT INTO chapter_state (chapter_id, project_id, chapter_idx, state_json, text_hash, created_at)
-     VALUES (?, ?, ?, ?, 'h', ?)
-     ON CONFLICT(chapter_id) DO UPDATE SET state_json = excluded.state_json`,
-  ).run(`C${idx}`, P, idx, JSON.stringify({ numbers: [], items, threads: [], facts: [] }), t);
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(chapter_id) DO UPDATE SET state_json = excluded.state_json, text_hash = excluded.text_hash`,
+  ).run(`C${idx}`, P, idx, JSON.stringify({ numbers: [], items, threads: [], facts: [] }), hash, t);
 }
 state(1, [{ name: "安神铃", status: "destroyed", quote: "安神铃碎了" }]);
 state(2, [{ name: "安神铃", status: "held", quote: "他拿出安神铃" }]);

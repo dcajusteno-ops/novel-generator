@@ -1,6 +1,7 @@
 import type { Db } from "../db/driver.ts";
 import { getProject } from "../db/repos/project.ts";
-import { writeChapter } from "./write.ts";
+import { writeAndRepair, type RepairResult } from "./repair.ts";
+import { LlmError } from "../llm/errors.ts";
 import { summarizeChapter } from "./summary.ts";
 import { extractChapterState } from "../state/state.ts";
 import { settleChapter } from "./settle.ts";
@@ -32,6 +33,34 @@ export interface AutopilotResult {
   outlines: number;
   words: number;
   reason: "target" | "words" | "cancelled" | "empty" | "blocked";
+}
+
+/** 模型/网络类瞬时错误：同一章原样重试即可，不该让整次巡航停下 */
+function isTransientWriteError(err: unknown): boolean {
+  if (err instanceof LlmError) return err.retryable;
+  const msg = String((err as Error)?.message ?? "");
+  // 模型偶尔返回空正文，重试一次通常就能写出来
+  return msg.includes("模型没有返回正文");
+}
+
+/** 可被 abort 打断的等待：用户点停止时立刻返回，不拖到重试结束 */
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout>;
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 /**
@@ -170,19 +199,47 @@ export async function runAutopilot(
     });
     ctx.setLiveText("");
     const chapterStart = Date.now();
-    const r = await writeChapter(
-      {
-        projectId,
-        chapterIdx: next.idx,
-        signal: ctx.signal,
-        onDelta: (_delta, full) => {
-          ctx.setLiveText(full);
-          ctx.setProgress({ phase: "写正文", current: next.idx, chars: full.length });
-        },
-        onNotice: (message) => ctx.setProgress({ phase: "写正文", message, current: next.idx }),
-      },
-      db,
-    );
+    const MAX_WRITE_ATTEMPTS = 3;
+    let wrote: RepairResult | null = null;
+    for (let attempt = 1; attempt <= MAX_WRITE_ATTEMPTS; attempt++) {
+      try {
+        // 与手动「重新生成」同一条链路：写完先体检，没过就定点返修/整章重写（最多 3 轮），
+        // 只差章末断章时还会单独重写结尾，最后留质量最好的一版。
+        // 以前巡航只写一次，章末平收这类问题会一路带着走，最后 blocked。
+        wrote = await writeAndRepair(
+          projectId,
+          next.idx,
+          {
+            signal: ctx.signal,
+            maxAttempts: 3,
+            onDelta: (_delta, full) => {
+              ctx.setLiveText(full);
+              ctx.setProgress({ phase: "写正文", current: next.idx, chars: full.length });
+            },
+            onProgress: (message) => ctx.setProgress({ phase: "写正文", message, current: next.idx }),
+          },
+          db,
+        );
+        break;
+      } catch (err) {
+        if (ctx.signal.aborted) throw err;
+        // 模型偶发超时/断网/空返回：同一章重试，避免一次抖动就让整次巡航「自动停止」
+        if (attempt >= MAX_WRITE_ATTEMPTS || !isTransientWriteError(err)) throw err;
+        const waitMs = attempt === 1 ? 15_000 : 45_000;
+        ctx.setProgress({
+          phase: "等待重试",
+          message:
+            `第 ${next.idx} 章生成中断：${(err as Error).message}；` +
+            `${Math.round(waitMs / 1000)} 秒后自动重试（第 ${attempt + 1}/${MAX_WRITE_ATTEMPTS} 次）…`,
+          current: next.idx,
+          ...base(),
+        });
+        await sleepAbortable(waitMs, ctx.signal);
+        if (ctx.signal.aborted) return { written, outlines, words: totalWords(), reason: "cancelled" };
+      }
+    }
+    if (!wrote) throw new Error(`第 ${next.idx} 章生成失败`);
+    const r = wrote;
     // 同一章连续写不出正文（<=300 字）会一直被 findNextChapter 重新选中，必须打断
     if (r.wordCount <= 300) {
       const tries = (thinAttempts.get(next.idx) ?? 0) + 1;
@@ -227,26 +284,39 @@ export async function runAutopilot(
       current: next.idx,
       ...base(),
     });
-    // 章末结算：对契约/规则做一次定点对平，补不平会回滚并保留 needs_review
+    // 章末结算：对契约/规则做一次定点对平，补不平会回滚并保留 needs_review。
+    // 结算本身偶发模型失败时只记账不炸整次巡航——正文已经落库，后面可以补结算。
     let settleStatus: string | null = null;
     if (stateOk) {
-      const settled = await settleChapter(
-        projectId,
-        next.idx,
-        {
-          signal: ctx.signal,
-          stateFresh: stateOk,
-          onProgress: (message) => ctx.setProgress({ phase: "结算", message, current: next.idx }),
-        },
-        db,
-      );
-      settleStatus = settled.status;
+      try {
+        const settled = await settleChapter(
+          projectId,
+          next.idx,
+          {
+            signal: ctx.signal,
+            stateFresh: stateOk,
+            onProgress: (message) => ctx.setProgress({ phase: "结算", message, current: next.idx }),
+          },
+          db,
+        );
+        settleStatus = settled.status;
+      } catch (e) {
+        if (ctx.signal.aborted) return { written, outlines, words: totalWords(), reason: "cancelled" };
+        settleFailed += 1;
+        ctx.setProgress({
+          phase: "结算",
+          message: `第 ${next.idx} 章章末结算中断：${(e as Error).message}（正文已保留，可在章节页补结算）`,
+          current: next.idx,
+          ...base(),
+        });
+      }
     }
 
-    // 结算没对平、或门禁里「必达点/事实/视角/复读/断章」挂了：按右侧未达成项把这一章重写一遍
+    // 门禁层面的返修已经由 writeAndRepair 做完（定点修/整章重写各一轮，留最好一版）；
+    // 这里只处理「章末结算没能对平」——结算改了正文、契约/数值仍偏，才值得整章再写一遍。
     let finalVerdict = r.verdict;
     let finalGates = r.gates;
-    if (autoRework && !reworked.has(next.idx)) {
+    if (autoRework && !reworked.has(next.idx) && settleStatus === "unresolved") {
       const decision = decideRework({ settleStatus, verdict: r.verdict, gates: r.gates });
       if (decision.needed) {
         reworked.add(next.idx);
@@ -295,6 +365,19 @@ export async function runAutopilot(
     const hardFail = finalVerdict === "fail" && finalGates.some((g) => g.status === "fail" && g.key !== "wordCeiling");
     consecutiveFail = hardFail ? consecutiveFail + 1 : 0;
     if (consecutiveFail >= 2) {
+      // 以前这里静默 return blocked，页面只能显示「自动巡航完成」，用户完全不知道发生了什么
+      const failedGates = finalGates
+        .filter((g) => g.status === "fail" && g.key !== "wordCeiling")
+        .map((g) => g.name)
+        .join("、");
+      ctx.setProgress({
+        phase: "已暂停",
+        message:
+          `第 ${next.idx} 章与上一章的硬性门禁都没通过（${failedGates || "质量门禁"}），自动巡航已暂停：` +
+          "继续硬写只会把问题越叠越多。请先打开这两章处理，再重新开始巡航。",
+        current: next.idx,
+        ...base(),
+      });
       return { written, outlines, words: totalWords(), reason: "blocked" };
     }
     written.push(next.idx);
@@ -305,6 +388,8 @@ export async function runAutopilot(
       phase: "完成",
       message: `第 ${next.idx} 章完成：${r.wordCount} 字 · 用时 ${(paceLast / 60000).toFixed(1)} 分钟` +
         `（全书约 ${totalWords()} 字${targetWords > 0 ? ` / 目标 ${targetWords} 字` : ""}）` +
+        `${r.attempts.length > 1 ? ` · 体检返修 ${r.attempts.length - 1} 次` : ""}` +
+        `${r.endingRepaired ? " · 章末重写" : ""}` +
         `${summaryFailed ? ` · 摘要失败 ${summaryFailed} 章` : ""}${stateFailed ? ` · 状态卡失败 ${stateFailed} 章` : ""}${reworkCount ? ` · 自动重写 ${reworkCount} 章` : ""}${settleFailed ? ` · 结算未通过 ${settleFailed} 章` : ""}`,
       current: next.idx,
       chars: r.wordCount,

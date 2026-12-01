@@ -6,6 +6,7 @@ import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { EmptyState, PageHeader, Panel, ProgressBar } from "@/components/ui/primitives";
 import VolumeDetail, { type VolumeDetailData } from "./volume-detail";
+import { waitTask } from "../wait-task";
 
 interface BookDetail {
   readerPromise: string;
@@ -70,6 +71,7 @@ interface TaskRow {
   stage: string;
   status: string;
   progress?: { message?: string; current?: number; done?: number; total?: number };
+  updatedAt?: number;
   error?: { message?: string };
 }
 
@@ -304,26 +306,14 @@ export default function OutlinePage() {
   }
 
   async function followVolumeBatch(taskId: string) {
-    for (let i = 0; i < 2000; i++) {
-      const res = await fetch(`/api/projects/${id}/tasks`, { cache: "no-store" });
-      const json = (await res.json()) as {
-        ok: boolean;
-        data?: { active: TaskRow[]; recent: TaskRow[] };
-      };
-      const task = [...(json.data?.active ?? []), ...(json.data?.recent ?? [])].find((t) => t.id === taskId);
-      if (task) {
-        if (task.progress?.message) setVbNote(task.progress.message);
-        if (task.status !== "queued" && task.status !== "running") {
-          if (task.status === "failed") throw new Error(task.error?.message ?? "生成失败");
-          await load();
-          if (verify) await runVerify();
-          setVbNote(task.status === "cancelled" ? "已停止" : (task.progress?.message ?? "完成"));
-          return;
-        }
-      }
-      await new Promise((r) => setTimeout(r, 1500));
-    }
-    throw new Error("任务超时，未拿到结果");
+    // 按心跳新鲜度跟到任务真正结束：慢模型写卷纲可能超过一小时，固定上限会误报「任务超时」
+    const task = await waitTask<TaskRow>(id, taskId, (t) => {
+      if (t.progress?.message) setVbNote(t.progress.message);
+    });
+    if (task.status === "failed") throw new Error(task.error?.message ?? "生成失败");
+    await load();
+    if (verify) await runVerify();
+    setVbNote(task.status === "cancelled" ? "已停止" : (task.progress?.message ?? "完成"));
   }
 
   async function stopVolumeBatch() {

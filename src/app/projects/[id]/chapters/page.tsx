@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { ChapterPreview } from "../chapter-preview";
+import { waitTask } from "../wait-task";
 
 interface Item {
   chapterIdx: number;
@@ -65,6 +66,8 @@ interface TaskView {
   updatedAt?: number;
   liveText?: string;
   error?: { message: string };
+  /** 任务完成时的返回值：autopilot 用它给出停止原因（target/words/empty/blocked/cancelled） */
+  result?: { reason?: string; written?: number[]; outlines?: number; words?: number } | null;
 }
 
 interface TasksData {
@@ -157,6 +160,7 @@ export default function ChaptersPage() {
   const [autoWords, setAutoWords] = useState(0);
   const [autoBusy, setAutoBusy] = useState(false);
   const [autoNotice, setAutoNotice] = useState<string | null>(null);
+  const [autoWarn, setAutoWarn] = useState<string | null>(null);
   const [autoError, setAutoError] = useState<string | null>(null);
   const [autoCurrent, setAutoCurrent] = useState(0);
   const [autoOverall, setAutoOverall] = useState(0);
@@ -235,22 +239,11 @@ export default function ChaptersPage() {
     return () => clearInterval(timer);
   }, [bodyBusy, autoBusy, load]);
 
-  // 轮询后台任务；离开页面不会中断，回来后重新接上
+  // 轮询后台任务；离开页面不会中断，回来后重新接上。
+  // 不再用固定 30 分钟上限：慢模型/长章写几十分钟很正常，按心跳新鲜度跟到真正结束为止。
   const waitForTask = useCallback(
-    async (taskId: string, onTick: (t: TaskView) => void): Promise<TaskView> => {
-      for (let i = 0; i < 1200; i++) {
-        const res = await fetch(`/api/projects/${id}/tasks`, { cache: "no-store" });
-        const json = (await res.json()) as { ok: boolean; data?: TasksData; error?: { message: string } };
-        if (!json.ok || !json.data) throw new Error(json.error?.message ?? "任务状态读取失败");
-        const task = [...json.data.active, ...json.data.recent].find((t) => t.id === taskId);
-        if (task) {
-          onTick(task);
-          if (task.status !== "queued" && task.status !== "running") return task;
-        }
-        await new Promise((r) => setTimeout(r, 1500));
-      }
-      throw new Error("任务超时，未拿到结果");
-    },
+    async (taskId: string, onTick: (t: TaskView) => void): Promise<TaskView> =>
+      waitTask<TaskView>(id, taskId, onTick),
     [id],
   );
 
@@ -340,7 +333,28 @@ export default function ChaptersPage() {
           maybeSync(t);
         });
         if (final.status === "failed") throw new Error(final.error?.message ?? "自动巡航失败");
-        setAutoNotice(final.status === "cancelled" ? "自动巡航已停止" : "自动巡航完成");
+        if (final.status === "cancelled") {
+          setAutoNotice("自动巡航已停止（当前章已写入的内容保留）");
+        } else {
+          // 用任务返回值说明「为什么停了」，别再一律显示「自动巡航完成」
+          const reason = final.result?.reason;
+          const written = final.result?.written?.length ?? 0;
+          const progressMsg = final.progress.message;
+          if (reason === "blocked") {
+            setAutoWarn(
+              progressMsg ??
+                "自动巡航已暂停：连续两章的硬性门禁未通过，继续写只会累积问题。请先打开这两章处理，再重新开始巡航。",
+            );
+          } else if (reason === "empty") {
+            setAutoNotice(progressMsg ?? "自动巡航结束：没有需要继续写的章节");
+          } else if (reason === "words") {
+            setAutoNotice(progressMsg ?? "自动巡航结束：已达到全书目标字数");
+          } else if (reason === "target") {
+            setAutoNotice(`自动巡航完成：本次新增 ${written} 章，已写到目标第 ${final.progress.target ?? autoUntil} 章`);
+          } else {
+            setAutoNotice(progressMsg ? `自动巡航完成：${progressMsg}` : "自动巡航完成");
+          }
+        }
       } catch (e) {
         setAutoError((e as Error).message);
       } finally {
@@ -621,6 +635,7 @@ export default function ChaptersPage() {
   async function startAutopilot() {
     setAutoBusy(true);
     setAutoError(null);
+    setAutoWarn(null);
     setAutoCurrent(0);
     setAutoOverall(0);
     setAutoNotice("已提交自动巡航任务…");
@@ -640,6 +655,7 @@ export default function ChaptersPage() {
   }
 
   async function stopAutopilot() {
+    setAutoWarn(null);
     try {
       const res = await fetch(`/api/projects/${id}/autopilot`, { method: "DELETE" });
       const json = (await res.json().catch(() => null)) as { ok?: boolean; data?: { cancelled?: boolean } } | null;
@@ -1052,7 +1068,12 @@ export default function ChaptersPage() {
                 {autoError}
               </div>
             )}
-            {autoNotice && !autoError && (
+            {autoWarn && !autoError && (
+              <div className="mt-3 rounded-lg border border-warn/35 bg-warn/10 px-3 py-2 text-micro text-warn">
+                {autoWarn}
+              </div>
+            )}
+            {autoNotice && !autoError && !autoWarn && (
               <div className="mt-3 rounded-lg border border-ok/30 bg-ok/10 px-3 py-2 text-micro text-ok">
                 {autoNotice}
               </div>

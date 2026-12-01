@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { MetaRow, PageHeader, Panel } from "@/components/ui/primitives";
+import { waitTask } from "../../wait-task";
 
 interface Gate {
   key: string;
@@ -253,18 +254,10 @@ export default function ChapterEditor() {
       if (!json.ok) throw new Error(json.error?.message ?? "启动失败");
       const taskId = json.data?.taskId;
       if (taskId) {
-        for (let i = 0; i < 240; i++) {
-          const r = await fetch(`/api/projects/${id}/tasks`, { cache: "no-store" });
-          const j = (await r.json()) as { ok: boolean; data?: { active: TaskView[]; recent: TaskView[] } };
-          const t = j.data ? [...j.data.active, ...j.data.recent].find((x) => x.id === taskId) : undefined;
-          if (!t) break;
+        const final = await waitTask<TaskView>(id, taskId, (t) => {
           if (t.progress.message) setNotice(t.progress.message);
-          if (t.status !== "running" && t.status !== "queued") {
-            setNotice(t.status === "done" ? t.progress.message ?? "修复完成" : t.error?.message ?? "已停止");
-            break;
-          }
-          await new Promise((resolve) => setTimeout(resolve, 1500));
-        }
+        });
+        setNotice(final.status === "done" ? final.progress.message ?? "修复完成" : final.error?.message ?? "已停止");
       }
       await Promise.all([loadNotes(), load()]);
     } catch (e) {
@@ -295,6 +288,7 @@ export default function ChapterEditor() {
   // 如果生成任务是在别的页面启动的（或切页离开），回来后自动接上进度
   useEffect(() => {
     let alive = true;
+    const ac = new AbortController();
     void (async () => {
       try {
         const res = await fetch(`/api/projects/${id}/tasks`, { cache: "no-store" });
@@ -311,28 +305,29 @@ export default function ChapterEditor() {
         if (!job) return;
 
         setBusy("generate");
-        for (let i = 0; i < 1200 && alive; i++) {
-          const r = await fetch(`/api/projects/${id}/tasks`, { cache: "no-store" });
-          const j = (await r.json()) as { ok: boolean; data?: { active: TaskView[]; recent: TaskView[] } };
-          if (!j.ok || !j.data) break;
-          const t = [...j.data.active, ...j.data.recent].find((x) => x.id === job.id);
-          if (!t) break;
-          if (t.progress.chars) setNotice(`生成中：约 ${t.progress.chars} 字`);
-          if (t.status !== "running" && t.status !== "queued") {
-            await load();
-            setBusy("");
-            setNotice(t.status === "done" ? "生成完成" : t.error?.message ?? "已停止");
-            return;
-          }
-          await new Promise((resolve) => setTimeout(resolve, 1500));
+        try {
+          const final = await waitTask<TaskView>(
+            id,
+            job.id,
+            (t) => {
+              if (t.progress.chars) setNotice(`生成中：约 ${t.progress.chars} 字`);
+            },
+            { signal: ac.signal },
+          );
+          if (!alive) return;
+          await load();
+          setBusy("");
+          setNotice(final.status === "done" ? "生成完成" : final.error?.message ?? "已停止");
+        } catch {
+          if (alive) setBusy("");
         }
-        setBusy("");
       } catch {
         /* 没有任务就正常显示 */
       }
     })();
     return () => {
       alive = false;
+      ac.abort();
     };
   }, [id, idx, load]);
 
@@ -371,6 +366,8 @@ export default function ChapterEditor() {
             acc += String(payload.delta ?? "");
             setDraft(acc);
           }
+          // 后台在返修/重写/结算时推的进度说明，让用户知道「还没卡死，正在修第几轮」
+          if (ev === "note") setNotice(String(payload.message));
           if (ev === "check") setNotice(`体检：${String(payload.summary)}｜判定 ${String(payload.verdict)}`);
           if (ev === "error") throw new Error(String(payload.message));
         }

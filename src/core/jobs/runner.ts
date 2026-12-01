@@ -52,7 +52,10 @@ export interface JobView {
   progress: JobProgress;
   startedAt: number;
   updatedAt: number;
-  error?: { message: string };
+  /** reaped=true 表示这行是被「心跳超时」兜底判死的，任务进程可能还在跑，页面应多等一拍 */
+  error?: { message: string; reaped?: boolean };
+  /** 任务完成时的返回值（自动巡航用它暴露 reason，页面才能说清「为什么停了」） */
+  result?: unknown;
   /** 仅运行中的任务返回：正文实时末尾，供页面做流式预览 */
   liveText?: string;
 }
@@ -105,19 +108,28 @@ function rowToView(row: {
   status: string;
   progress_json: string | null;
   error_json: string | null;
+  result_json?: string | null;
   created_at: number;
   updated_at: number;
 }): JobView {
   let progress: JobProgress = {};
-  let error: { message: string } | undefined;
+  let error: { message: string; reaped?: boolean } | undefined;
+  let result: unknown;
   try {
     progress = row.progress_json ? (JSON.parse(row.progress_json) as JobProgress) : {};
   } catch {
     progress = {};
   }
   try {
-    const parsed = row.error_json ? (JSON.parse(row.error_json) as { message?: string }) : null;
-    if (parsed?.message) error = { message: parsed.message };
+    result = row.result_json ? (JSON.parse(row.result_json) as unknown) : undefined;
+  } catch {
+    result = undefined;
+  }
+  try {
+    const parsed = row.error_json
+      ? (JSON.parse(row.error_json) as { message?: string; reaped?: boolean })
+      : null;
+    if (parsed?.message) error = { message: parsed.message, reaped: parsed.reaped === true };
   } catch {
     error = row.error_json ? { message: row.error_json } : undefined;
   }
@@ -131,6 +143,7 @@ function rowToView(row: {
     startedAt: row.created_at,
     updatedAt: row.updated_at,
     error,
+    result,
   };
 }
 
@@ -144,7 +157,7 @@ export function listJobs(projectId: string, db: Db = ensureMigrated()): { active
 
   const rows = db
     .prepare(
-      `SELECT id, project_id, stage, scope_key, status, progress_json, error_json, created_at, updated_at
+      `SELECT id, project_id, stage, scope_key, status, progress_json, error_json, result_json, created_at, updated_at
          FROM generation_task
         WHERE project_id = ?
         ORDER BY created_at DESC
@@ -188,16 +201,32 @@ export function findRunningJob(projectId: string, stage: string, db: Db = ensure
  * 自愈：把心跳已经停了的 queued/running 行判失败。
  * 服务被杀、崩溃、或任务进程意外退出时会留下这种行；不清理的话界面会一直显示「运行中」，
  * 阶段也会被永久锁住。返回清理的行数。
+ *
+ * 注意两个兜底，避免把「还活着的任务」误判成停止：
+ *  - 本进程里仍登记在 active 表的任务不判死（心跳晚到不等于进程没了）。
+ *  - 被判死的行一旦心跳恢复，startJob 的心跳会把状态改回 running（见下方 heartbeat），
+ *    页面侧也会给 failed 留一小段观察期后再下结论。
  */
 export function reapStaleJobs(db: Db = ensureMigrated()): number {
   const t = now();
+  const aliveIds = [...active.keys()];
+  const skipAlive = aliveIds.length ? ` AND id NOT IN (${aliveIds.map(() => "?").join(",")})` : "";
   const res = db
     .prepare(
       `UPDATE generation_task SET status = 'failed', error_json = ?, updated_at = ?
         WHERE status IN ('queued','running')
-          AND COALESCE(heartbeat_at, updated_at) < ?`,
+          AND COALESCE(heartbeat_at, updated_at) < ?${skipAlive}`,
     )
-    .run(JSON.stringify({ message: "任务已中断（心跳超时）" }), t, t - HEARTBEAT_STALE_MS);
+    .run(
+      JSON.stringify({
+        message:
+          "任务心跳中断：可能是服务被挂起/进程卡住。若后台仍在写，心跳恢复后会自动改回运行中；确认没有在写再重新启动。",
+        reaped: true,
+      }),
+      t,
+      t - HEARTBEAT_STALE_MS,
+      ...aliveIds,
+    );
   return Number(res.changes ?? 0);
 }
 
@@ -253,9 +282,10 @@ export function startJob(opts: StartJobOptions, db: Db = ensureMigrated()): { id
     .prepare(
       `SELECT id FROM generation_task
         WHERE project_id = ? AND stage = ? AND status IN ('queued','running')
+          AND COALESCE(heartbeat_at, updated_at) >= ?
         ORDER BY created_at DESC LIMIT 1`,
     )
-    .get(opts.projectId, opts.stage) as unknown as { id: string } | undefined;
+    .get(opts.projectId, opts.stage, now() - HEARTBEAT_STALE_MS) as unknown as { id: string } | undefined;
   if (running) return { id: running.id };
 
   const id = ulid();
@@ -282,6 +312,9 @@ export function startJob(opts: StartJobOptions, db: Db = ensureMigrated()): { id
   // 启动前清掉可能残留的取消标记（同 id 复用的情况）
   clearCancelFlag(id, db);
 
+  /** 任务已经算出最终结果后置真：防止收尾阶段的定时器把 done/failed 又写回 running */
+  let finished = false;
+
   // 取消标记轮询：DELETE 可能落在别的路由模块实例里，只能通过数据库传达
   const cancelWatch = setInterval(() => {
     try {
@@ -295,11 +328,17 @@ export function startJob(opts: StartJobOptions, db: Db = ensureMigrated()): { id
     }
   }, 1500);
 
-  // 心跳：即使模型调用很久没有进度回调，也能证明任务还活着
+  // 心跳：即使模型调用很久没有进度回调，也能证明任务还活着。
+  // 顺带把状态扶回 running：宿主机休眠/事件循环短暂卡住时，轮询里的 reaper 可能
+  // 先把行判成 failed；只要任务真的还活着，下一拍心跳就自愈，页面也能继续跟进。
   const heartbeat = setInterval(() => {
     try {
+      if (finished || controller.signal.aborted) return;
       const hb = now();
-      db.prepare(`UPDATE generation_task SET heartbeat_at = ?, updated_at = ? WHERE id = ?`).run(hb, hb, id);
+      db.prepare(
+        `UPDATE generation_task SET status = 'running', error_json = NULL, heartbeat_at = ?, updated_at = ?
+          WHERE id = ? AND status IN ('queued','running','failed')`,
+      ).run(hb, hb, id);
     } catch {
       /* ignore */
     }
@@ -310,13 +349,13 @@ export function startJob(opts: StartJobOptions, db: Db = ensureMigrated()): { id
     view.updatedAt = t;
     if (!force && t - job.lastPersist <= 1500) return;
     job.lastPersist = t;
+    if (finished || controller.signal.aborted) return;
     try {
-      db.prepare(`UPDATE generation_task SET progress_json = ?, heartbeat_at = ?, updated_at = ? WHERE id = ?`).run(
-        JSON.stringify(view.progress),
-        t,
-        t,
-        id,
-      );
+      db.prepare(
+        `UPDATE generation_task SET progress_json = ?, status = 'running', error_json = NULL,
+                heartbeat_at = ?, updated_at = ?
+          WHERE id = ? AND status IN ('queued','running','failed')`,
+      ).run(JSON.stringify(view.progress), t, t, id);
     } catch {
       /* 进度落库失败不影响任务 */
     }
@@ -338,6 +377,7 @@ export function startJob(opts: StartJobOptions, db: Db = ensureMigrated()): { id
         },
         signal: controller.signal,
       });
+      finished = true;
       const t1 = now();
       const status: JobStatus = controller.signal.aborted ? "cancelled" : "done";
       view.status = status;
@@ -356,6 +396,7 @@ export function startJob(opts: StartJobOptions, db: Db = ensureMigrated()): { id
         id,
       );
     } catch (err) {
+      finished = true;
       const t1 = now();
       const status: JobStatus = controller.signal.aborted ? "cancelled" : "failed";
       view.status = status;
@@ -416,7 +457,7 @@ export function getJobView(projectId: string, id: string, db: Db = ensureMigrate
   if (hit && hit.view.projectId === projectId) return hit.view;
   const row = db
     .prepare(
-      `SELECT id, project_id, stage, scope_key, status, progress_json, error_json, created_at, updated_at
+      `SELECT id, project_id, stage, scope_key, status, progress_json, error_json, result_json, created_at, updated_at
          FROM generation_task WHERE id = ? AND project_id = ?`,
     )
     .get(id, projectId) as unknown as Parameters<typeof rowToView>[0] | undefined;

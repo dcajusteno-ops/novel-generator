@@ -7,6 +7,7 @@ import { requireLlm } from "../config/store.ts";
 import { callJson } from "../llm/callJson.ts";
 import { now, ulid } from "../util/id.ts";
 import { countCjk } from "../quality/metrics.ts";
+import { pruneItemsAtChapter } from "../state/itemHistory.ts";
 import type { JobProgress } from "../jobs/runner.ts";
 
 export const LEDGER_METRICS = [
@@ -712,6 +713,7 @@ export function applyLedgerFixes(
       chapterIdx,
     );
     db.prepare(`DELETE FROM chapter_state WHERE project_id = ? AND chapter_idx = ?`).run(projectId, chapterIdx);
+    pruneItemsAtChapter(projectId, chapterIdx, db);
     changed.push(chapterIdx);
   }
   });

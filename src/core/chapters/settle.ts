@@ -3,6 +3,7 @@ import { ensureMigrated } from "../db/migrate.ts";
 import { checkStateDrift } from "../outline/contract.ts";
 import { verifyContinuity } from "../continuity/verify.ts";
 import { extractChapterState, renderStateBlock } from "../state/state.ts";
+import { pruneItemsAtChapter } from "../state/itemHistory.ts";
 import { fixIssueBySentence } from "../audit/sentenceFix.ts";
 import { applyArithmeticRepair } from "../continuity/settleArithmetic.ts";
 import { applyPatches, type PatchProposal } from "../audit/patch.ts";
@@ -528,6 +529,7 @@ export async function settleChapter(
   }
   try {
     db.prepare("DELETE FROM chapter_state WHERE project_id = ? AND chapter_idx = ?").run(projectId, chapterIdx);
+    pruneItemsAtChapter(projectId, chapterIdx, db);
   } catch {
     // 状态卡稍后重建即可
   }

@@ -121,7 +121,9 @@ export async function reviseChapter(
   if (cjk < 300) throw new Error("模型返回的内容过短，未保存；请重试或换模型");
 
   const newMetrics = computeMetrics(cleaned);
-  const newGates = evaluateGates(newMetrics, gateCtx);
+  // 重算门禁时必须拿「改完的正文」去拼上下文：gateCtx 是修订前算的，
+  // 里面 text 还是旧正文，规则冲突/专名/复读这些读正文的门禁会拿错版本打分。
+  const newGates = evaluateGates(newMetrics, buildGateContext(projectId, chapterIdx, db, { text: cleaned }));
   const verdict = judge(newGates);
   const status = verdict.verdict === "fail" ? "needs_review" : "generated";
   const version =

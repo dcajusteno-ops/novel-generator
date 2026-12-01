@@ -26,7 +26,9 @@ export async function POST(req: Request, ctx: Ctx) {
     const busy =
       findRunningJob(id, "autopilot") ??
       findRunningJob(id, "chapter") ??
-      findRunningJob(id, "chapter.outline");
+      findRunningJob(id, "chapter.outline") ??
+      // 手动单章生成也占着正文：两个任务同时写同一章会互相覆盖
+      findRunningJob(id, "chapter.write");
     if (busy) {
       return fail("BUSY", "已有生成任务在运行，请等它完成或先停止", 409);
     }

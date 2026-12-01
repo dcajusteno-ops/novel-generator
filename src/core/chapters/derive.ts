@@ -2,6 +2,7 @@ import type { Db } from "../db/driver.ts";
 import { ensureMigrated } from "../db/migrate.ts";
 import { summarizeChapter } from "./summary.ts";
 import { extractChapterState } from "../state/state.ts";
+import { pruneItemsAtChapter } from "../state/itemHistory.ts";
 import { indexDoc } from "../db/fts.ts";
 
 /**
@@ -28,6 +29,7 @@ export async function refreshChapterDerived(
     // 还没正文：把可能残留的派生数据清掉，避免下一章读到上一版的摘要/状态
     db.prepare(`DELETE FROM chapter_summary WHERE project_id = ? AND chapter_idx = ?`).run(projectId, chapterIdx);
     db.prepare(`DELETE FROM chapter_state WHERE project_id = ? AND chapter_idx = ?`).run(projectId, chapterIdx);
+    pruneItemsAtChapter(projectId, chapterIdx, db);
     db.prepare(`DELETE FROM chapter_fact WHERE project_id = ? AND chapter_idx = ?`).run(projectId, chapterIdx);
     db.prepare(`DELETE FROM ledger_extract_cache WHERE project_id = ? AND chapter_idx = ?`).run(projectId, chapterIdx);
     return { summary: false, state: false };
@@ -35,6 +37,7 @@ export async function refreshChapterDerived(
 
   db.prepare(`DELETE FROM chapter_summary WHERE project_id = ? AND chapter_idx = ?`).run(projectId, chapterIdx);
   db.prepare(`DELETE FROM chapter_state WHERE project_id = ? AND chapter_idx = ?`).run(projectId, chapterIdx);
+  pruneItemsAtChapter(projectId, chapterIdx, db);
   db.prepare(`DELETE FROM chapter_fact WHERE project_id = ? AND chapter_idx = ?`).run(projectId, chapterIdx);
   db.prepare(`DELETE FROM ledger_extract_cache WHERE project_id = ? AND chapter_idx = ?`).run(projectId, chapterIdx);
   indexDoc(db, {

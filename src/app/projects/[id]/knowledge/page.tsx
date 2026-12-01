@@ -4,6 +4,7 @@ import { dialogAlert, dialogConfirm, dialogPrompt } from "@/components/ui/AppDia
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import { EmptyState, PageHeader, Panel } from "@/components/ui/primitives";
+import { waitTask } from "../wait-task";
 
 type KbKind = "character" | "location" | "faction" | "item" | "power" | "term" | "event" | "rule" | "other";
 type KbStatus = "canon" | "draft" | "archived";
@@ -326,29 +327,17 @@ export default function KnowledgePage() {
     following.current = true;
     setBusyAction("extract");
     setProgress("已提交知识库抽取…");
-    let finalMessage = "";
     try {
-      for (let i = 0; i < 3600; i++) {
-        const res = await fetch(`/api/projects/${id}/tasks`, { cache: "no-store" });
-        const json = (await res.json()) as { ok: boolean; data?: { active: TaskView[]; recent: TaskView[] } };
-        if (!json.ok || !json.data) throw new Error("读取任务状态失败");
-        const task = [...json.data.active, ...json.data.recent].find((t) => t.id === taskId);
-        if (task) {
-          const p = task.progress;
-          if (p.message) {
-            setProgress(p.done !== undefined && p.total ? `${p.message}（${p.done}/${p.total}）` : p.message);
-          }
-          if (task.status !== "running" && task.status !== "queued") {
-            if (task.status === "failed") throw new Error(task.error?.message ?? "抽取失败");
-            finalMessage = p.message ?? "";
-            break;
-          }
+      const final = await waitTask<TaskView>(id, taskId, (t) => {
+        const p = t.progress;
+        if (p.message) {
+          setProgress(p.done !== undefined && p.total ? `${p.message}（${p.done}/${p.total}）` : p.message);
         }
-        await new Promise((r) => setTimeout(r, 1500));
-      }
+      });
+      if (final.status === "failed") throw new Error(final.error?.message ?? "抽取失败");
       await load({ q, kind, status });
       await refreshDetail();
-      setNotice(finalMessage || "知识库抽取完成");
+      setNotice(final.progress.message || "知识库抽取完成");
     } catch (e) {
       setError((e as Error).message);
     } finally {

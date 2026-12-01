@@ -6,6 +6,7 @@ import { useParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { EmptyState, PageHeader, Panel, ProgressBar, SectionHead, Stat, TableWrap } from "@/components/ui/primitives";
+import { waitTask } from "../wait-task";
 
 const METRICS = [
   "积分",
@@ -186,35 +187,16 @@ export default function LedgerPage() {
       if (following.current) return;
       following.current = true;
       setRunning(true);
-      let finalMessage = "";
       try {
-        for (let i = 0; i < 3200; i++) {
-          const res = await fetch(`/api/projects/${id}/tasks`, { cache: "no-store" });
-          const json = (await res.json()) as {
-            ok: boolean;
-            data?: { active: TaskView[]; recent: TaskView[] };
-          };
-          if (!json.ok || !json.data) throw new Error("读取任务状态失败");
-          const task = [...json.data.active, ...json.data.recent].find((t) => t.id === taskId);
-          if (task) {
-            if (task.progress.message) {
-              const p = task.progress;
-              setProgress(
-                p.done !== undefined && p.total
-                  ? `${task.progress.message}（${p.done}/${p.total}）`
-                  : task.progress.message,
-              );
-            }
-            if (task.status !== "running" && task.status !== "queued") {
-              if (task.status === "failed") throw new Error(task.error?.message ?? "抽取失败");
-              finalMessage = task.progress.message ?? "";
-              break;
-            }
+        const final = await waitTask<TaskView>(id, taskId, (t) => {
+          const p = t.progress;
+          if (p.message) {
+            setProgress(p.done !== undefined && p.total ? `${p.message}（${p.done}/${p.total}）` : p.message);
           }
-          await new Promise((r) => setTimeout(r, 1500));
-        }
+        });
+        if (final.status === "failed") throw new Error(final.error?.message ?? "抽取失败");
         await load(metric);
-        setNotice(finalMessage || "台账抽取完成");
+        setNotice(final.progress.message || "台账抽取完成");
       } catch (e) {
         setError((e as Error).message);
       } finally {
@@ -316,29 +298,14 @@ export default function LedgerPage() {
       };
       if (!json.ok || !json.data?.taskId) throw new Error(json.error?.message ?? "启动失败");
       const taskId = json.data.taskId;
-      let finalMessage = "";
-      for (let i = 0; i < 3200; i++) {
-        const tRes = await fetch(`/api/projects/${id}/tasks`, { cache: "no-store" });
-        const tJson = (await tRes.json()) as {
-          ok: boolean;
-          data?: { active: TaskView[]; recent: TaskView[] };
-        };
-        if (!tJson.ok || !tJson.data) throw new Error("读取任务状态失败");
-        const task = [...tJson.data.active, ...tJson.data.recent].find((t) => t.id === taskId);
-        if (task) {
-          if (task.progress.message) {
-            const p = task.progress;
-            setProgress(p.done !== undefined && p.total ? `${p.message ?? ""}（${p.done}/${p.total}）` : (p.message ?? ""));
-          }
-          if (task.status !== "running" && task.status !== "queued") {
-            if (task.status === "failed") throw new Error(task.error?.message ?? "状态卡重建失败");
-            finalMessage = task.progress.message ?? "";
-            break;
-          }
+      const final = await waitTask<TaskView>(id, taskId, (t) => {
+        const p = t.progress;
+        if (p.message) {
+          setProgress(p.done !== undefined && p.total ? `${p.message}（${p.done}/${p.total}）` : p.message);
         }
-        await new Promise((r) => setTimeout(r, 1500));
-      }
-      setNotice(finalMessage || "状态卡重建完成");
+      });
+      if (final.status === "failed") throw new Error(final.error?.message ?? "状态卡重建失败");
+      setNotice(final.progress.message || "状态卡重建完成");
     } catch (e) {
       setError((e as Error).message);
     } finally {

@@ -51,6 +51,24 @@ export const HOOK_SIGNALS = [
   "代价", "追着", "逃不掉", "下一次",
 ];
 
+/**
+ * 章末断章的「句式」信号。
+ *
+ * 关键词表只认字面词，于是「复盘那间会议室，今天下午只坐了一个人」这种真断章
+ * （读者会追问"那另一个人是谁"）被误判成平收，逼着模型反复重写同一个结尾，
+ * 甚至把好好的断章改坏。这里补一层句式判断：问句收尾、话被打断、人数/物件对不上、
+ * 「只有」「只坐」这类孤身/异常句式，都算留了钩子。
+ */
+export const HOOK_PATTERNS: { name: string; re: RegExp }[] = [
+  { name: "问句收尾", re: /[?？]\s*[”’」』]?\s*$/ },
+  { name: "话被打断", re: /——\s*[”’」』]?\s*$/ },
+  { name: "只/仅＋反常细节", re: /(只|仅|就)[^。！？\n“”]{0,10}(坐|剩|站着|站着一个人|有一个人|来了|剩下)/ },
+  { name: "人数对不上", re: /(少了一个人|多了一个人|多出一个人|只有一个人|一个人也没有|没有一个人|空无一人|多出个人)/ },
+  { name: "人和事不对", re: /(不是他|不是她|另有其人|不该在这里|不该出现|怎么会是他|怎么可能是|不可能出现)/ },
+  { name: "动作未完成", re: /(刚要|正要|刚想|话没说完|还没说完|就在这时候|就在这时)/ },
+  { name: "转折见异常", re: /(可|但|然而|偏偏)[^。！？\n“”]{0,14}(不对|不一样|变了|没了|不见了|空了|换了)/ },
+];
+
 export interface PhraseHit {
   word: string;
   count: number;
@@ -152,6 +170,8 @@ export interface Metrics {
   longParagraphs: number[];
   tail: string;
   tailSignals: string[];
+  /** 句式层的断章信号（问句收尾/话被打断/人数对不上…），与关键词信号互补 */
+  tailPatterns: string[];
   paragraphs: ParagraphInfo[];
 }
 
@@ -207,6 +227,7 @@ export function computeMetrics(raw: string): Metrics {
   const tailParas = paragraphs.slice(-8).map((p) => p.text);
   const tail = tailParas.join("").slice(-220);
   const tailSignals = HOOK_SIGNALS.filter((h) => tail.includes(h));
+  const tailPatterns = HOOK_PATTERNS.filter((p) => p.re.test(tail)).map((p) => p.name);
 
   return {
     cjk,
@@ -228,6 +249,7 @@ export function computeMetrics(raw: string): Metrics {
     longParagraphs,
     tail,
     tailSignals,
+    tailPatterns,
     paragraphs,
   };
 }

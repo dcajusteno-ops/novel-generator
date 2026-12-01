@@ -7,6 +7,7 @@ import { tx } from "../db/tx.ts";
 import { now, ulid } from "../util/id.ts";
 import { requireLlm } from "../config/store.ts";
 import { callJson } from "../llm/callJson.ts";
+import { pruneItemsAtChapter } from "./itemHistory.ts";
 import type { JobProgress } from "../jobs/runner.ts";
 
 /**
@@ -239,10 +240,18 @@ function canonicalItemNames(projectId: string, state: ChapterState, db: Db): Cha
 }
 
 /** 物品清单登记：不只记「本章变化」，把每章出现的物品都进 story_fact 的 history，供跨章对账 */
-function registerItems(projectId: string, chapterIdx: number, items: ChapterState["items"], db: Db): void {
+function registerItems(
+  projectId: string,
+  chapterIdx: number,
+  items: ChapterState["items"],
+  db: Db,
+): void {
   try {
     const ready = db.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name='story_fact'`).get();
     if (!ready) return;
+    // 每次落卡前先清掉这一章的历史残影：正文重写后消失的物品不会自己从 history 里退场，
+    // 不清就会一直和上一章的 lost 状态打架，变成「一键修复」也修不好的物品复活冲突。
+    pruneItemsAtChapter(projectId, chapterIdx, db);
     const t = now();
     for (const it of items) {
       const row = db
@@ -279,7 +288,7 @@ function registerItems(projectId: string, chapterIdx: number, items: ChapterStat
         JSON.stringify({
           ...value,
           history: trimmed,
-          firstChapter: typeof value.firstChapter === "number" ? value.firstChapter : chapterIdx,
+          firstChapter: trimmed.length ? trimmed[0]!.chapter : chapterIdx,
           lastChapter: chapterIdx,
           lastStatus: it.status,
         }),
