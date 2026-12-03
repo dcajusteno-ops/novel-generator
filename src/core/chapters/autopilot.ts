@@ -10,7 +10,8 @@ import { autoReworkEnabled, decideRework, reworkChapter } from "./rework.ts";
 import { generateChapterOutlines } from "../outline/chapters.ts";
 import { volumeContractBlockers } from "../outline/contract.ts";
 import { findNextChapter, ensureVolumeOutlines } from "./pipeline.ts";
-import { saveWritingGoal } from "../goals/store.ts";
+import { normalizeWordsMode, saveWritingGoal, type WordsMode } from "../goals/store.ts";
+import { maybeAutoExtract } from "../knowledge/auto.ts";
 import type { JobProgress } from "../jobs/runner.ts";
 
 export interface AutopilotOptions {
@@ -18,6 +19,8 @@ export interface AutopilotOptions {
   until?: number;
   /** 全书目标字数，0 或未传表示不设字数目标 */
   targetWords?: number;
+  /** 字数目标怎么生效：soft（默认，写满章节优先）/ cap（到数即停） */
+  wordsMode?: WordsMode;
   /** 每批多少章（默认 10），写完一批会自动继续下一批 */
   chunkSize?: number;
 }
@@ -33,6 +36,25 @@ export interface AutopilotResult {
   outlines: number;
   words: number;
   reason: "target" | "words" | "cancelled" | "empty" | "blocked";
+}
+
+/**
+ * 到达全书字数目标后该做什么（抽成纯函数，方便单测）：
+ * - `stop`：cap 模式，到数即停；
+ * - `notify`：soft 模式，只提示一次，继续写满目标章节；
+ * - `none`：还没到字数目标，或已经提示过了。
+ */
+export type WordGoalAction = "stop" | "notify" | "none";
+
+export function wordGoalAction(
+  wordsMode: WordsMode,
+  targetWords: number,
+  words: number,
+  notified: boolean,
+): WordGoalAction {
+  if (targetWords <= 0 || words < targetWords) return "none";
+  if (wordsMode === "cap") return "stop";
+  return notified ? "none" : "notify";
 }
 
 /** 模型/网络类瞬时错误：同一章原样重试即可，不该让整次巡航停下 */
@@ -66,7 +88,8 @@ function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
 /**
  * 目标式无人值守写作：
  * 以「写到第 N 章」和「全书目标字数」为约束，内部按 10 章一批推进，
- * 写完一批自动继续，直到任一目标达成、没有可写内容，或用户主动停止。
+ * 写完一批自动继续，直到目标达成、没有可写内容，或用户主动停止。
+ * 字数目标默认只作预算提醒（写满章节优先），`wordsMode: "cap"` 时才会到数即停。
  */
 export async function runAutopilot(
   projectId: string,
@@ -80,7 +103,8 @@ export async function runAutopilot(
   const target = Math.max(1, Math.min(project.target_chapters, Math.floor(Number(opts.until ?? project.target_chapters))));
   const chunkSize = Math.max(1, Math.min(20, Math.floor(Number(opts.chunkSize ?? 10))));
   const targetWords = Math.max(0, Math.floor(Number(opts.targetWords ?? 0)));
-  saveWritingGoal(projectId, { untilChapter: target, targetWords }, db);
+  const wordsMode = normalizeWordsMode(opts.wordsMode);
+  saveWritingGoal(projectId, { untilChapter: target, targetWords, wordsMode }, db);
 
   const totalWords = (): number => {
     const row = db
@@ -109,6 +133,8 @@ export async function runAutopilot(
   const autoRework = autoReworkEnabled(projectId, db);
   /** 上一章用时（毫秒），只用于进度文案 */
   let paceLast = 0;
+  /** soft 模式下字数目标只提示一次，避免每章都刷同一条消息 */
+  let wordsGoalNotified = false;
 
   /** 按「已写章数 / 已耗时」估剩余时间；样本太小时返回 0，页面不显示 */
   const estimateEta = (): number => {
@@ -134,9 +160,19 @@ export async function runAutopilot(
 
     const words = totalWords();
     ctx.setProgress({ words, ...base() });
-    // 字数目标先到也停，避免超出用户预算
-    if (targetWords > 0 && words >= targetWords) {
-      return { written, outlines, words, reason: "words" };
+    // 字数目标：cap 模式到数即停；soft 模式只提示，继续写满目标章节（超出部分用户已知情）
+    const wordAction = wordGoalAction(wordsMode, targetWords, words, wordsGoalNotified);
+    if (wordAction === "stop") return { written, outlines, words, reason: "words" };
+    if (wordAction === "notify") {
+      wordsGoalNotified = true;
+      ctx.setProgress({
+        phase: "巡航",
+        message:
+          `全书已到 ${targetWords.toLocaleString("zh-CN")} 字目标，按「写满章节」继续写到第 ${target} 章` +
+          `（余下章节照常写，不再受字数目标限制；想停在字数目标请切到「到数即停」）`,
+        words,
+        ...base(),
+      });
     }
 
     const next = findNextChapter(db, projectId, target);
@@ -408,5 +444,12 @@ export async function runAutopilot(
         words: totalWords(),
       });
     }
+  }
+
+  // 巡航收尾补一次：写章时如果因为正在跑抽取而没排上，这里把攒下的章节交给后台抽取
+  try {
+    maybeAutoExtract(projectId, db);
+  } catch {
+    /* 自动抽取失败不影响巡航结果 */
   }
 }

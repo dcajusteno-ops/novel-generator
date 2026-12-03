@@ -74,6 +74,30 @@ interface Labels {
   relations: Record<string, string>;
 }
 
+interface KbAutoSettingsView {
+  enabled: boolean;
+  sync: boolean;
+  extract: boolean;
+  everyChapters: number;
+  autoApprove: boolean;
+  lastSyncAt: number;
+  lastExtractAt: number;
+  lastExtractChapter: number;
+}
+
+interface KbAutoStateView {
+  settings: KbAutoSettingsView;
+  lastWrittenChapter: number;
+  extractCursor: number;
+  pendingChapters: number;
+  nextRange: [number, number] | null;
+  due: boolean;
+  entries: number;
+  drafts: number;
+  extracting: boolean;
+  blockedReason: string | null;
+}
+
 const PAGE_SIZE = 60;
 
 interface ListPayload {
@@ -194,6 +218,8 @@ export default function KnowledgePage() {
 
   const [busyAction, setBusyAction] = useState<"sync" | "scan" | "extract" | null>(null);
   const [progress, setProgress] = useState("");
+  const [auto, setAuto] = useState<KbAutoStateView | null>(null);
+  const [autoBusy, setAutoBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const following = useRef(false);
 
@@ -223,6 +249,12 @@ export default function KnowledgePage() {
     [id],
   );
 
+  const loadAuto = useCallback(async () => {
+    const res = await fetch(`/api/projects/${id}/knowledge/auto`, { cache: "no-store" });
+    const json = (await res.json()) as { ok: boolean; data?: KbAutoStateView; error?: { message: string } };
+    if (json.ok && json.data) setAuto(json.data);
+  }, [id]);
+
   const goPage = useCallback(
     (page: number) => {
       void load({ q, kind, status, page }).catch((err: Error) => setError(err.message));
@@ -242,6 +274,7 @@ export default function KnowledgePage() {
       const json = (await res.json()) as { ok: boolean; data?: { confirmed: number }; error?: { message: string } };
       if (!json.ok) throw new Error(json.error?.message ?? "确认失败");
       const n = json.data?.confirmed ?? 0;
+      void loadAuto();
       setNotice(n > 0 ? `已确认 ${n} 条草稿，现在可以当设定用了` : "没有待确认的草稿");
       await load({ q, kind, status, page: pageNo });
     } catch (err) {
@@ -291,6 +324,13 @@ export default function KnowledgePage() {
     };
   }, [load]);
 
+  // 自动维护状态（开关、待抽取章数、上次同步/抽取时间）：进页面就带出来
+  useEffect(() => {
+    void loadAuto().catch(() => {
+      /* 状态读取失败不影响页面其它部分 */
+    });
+  }, [loadAuto]);
+
   useEffect(() => {
     if (selected) void loadDetail(selected);
     else {
@@ -337,6 +377,7 @@ export default function KnowledgePage() {
       if (final.status === "failed") throw new Error(final.error?.message ?? "抽取失败");
       await load({ q, kind, status });
       await refreshDetail();
+      void loadAuto();
       setNotice(final.progress.message || "知识库抽取完成");
     } catch (e) {
       setError((e as Error).message);
@@ -391,6 +432,7 @@ export default function KnowledgePage() {
           : `扫描完成：${r.chapters ?? 0} 章，${r.mentions ?? 0} 处引用，补全首次出现章节 ${r.updatedFirstChapter ?? 0} 条`;
       await load({ q, kind, status });
       await refreshDetail();
+      void loadAuto();
       setNotice(msg);
     } catch (e) {
       setError((e as Error).message);
@@ -420,6 +462,64 @@ export default function KnowledgePage() {
       setError((e as Error).message);
       setBusyAction(null);
       setProgress("");
+    }
+  }
+
+  async function patchAuto(
+    patch: Partial<Pick<KbAutoSettingsView, "enabled" | "sync" | "extract" | "everyChapters" | "autoApprove">>,
+  ) {
+    setAutoBusy(true);
+    try {
+      const res = await fetch(`/api/projects/${id}/knowledge/auto`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      const json = (await res.json()) as { ok: boolean; data?: KbAutoStateView; error?: { message: string } };
+      if (!json.ok || !json.data) throw new Error(json.error?.message ?? "保存失败");
+      setAuto(json.data);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setAutoBusy(false);
+    }
+  }
+
+  async function runAutoNow() {
+    setAutoBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch(`/api/projects/${id}/knowledge/auto`, { method: "POST" });
+      const json = (await res.json()) as {
+        ok: boolean;
+        data?: {
+          sync?: { created?: number; updated?: number } | null;
+          extract?: { started: boolean; reason: string; taskId?: string; range?: [number, number] };
+          state?: KbAutoStateView;
+        };
+        error?: { message: string };
+      };
+      if (!json.ok || !json.data) throw new Error(json.error?.message ?? "维护失败");
+      if (json.data.state) setAuto(json.data.state);
+      const ex = json.data.extract;
+      if (ex?.started && ex.taskId) {
+        await load({ q, kind, status });
+        await followExtract(ex.taskId);
+        await loadAuto();
+        return;
+      }
+      const sync = json.data.sync;
+      const parts: string[] = [];
+      if (sync) parts.push(`同步：新增 ${sync.created ?? 0} 条 / 更新 ${sync.updated ?? 0} 条`);
+      if (ex?.reason) parts.push(ex.reason);
+      setNotice(parts.filter(Boolean).join("；") || "维护完成");
+      await load({ q, kind, status });
+      await loadAuto();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setAutoBusy(false);
     }
   }
 
@@ -715,6 +815,100 @@ export default function KnowledgePage() {
           </span>
           {totalMentioned > 0 && <span>当前筛选内 {totalMentioned} 条有正文引用</span>}
         </div>
+      )}
+
+      {auto && (
+        <Panel
+          title="自动维护"
+          desc="不用记着点按钮：每写完一章自动同步人物/设定/事实，每写满 N 章自动从正文抽取新词条，引用统计随章节落库实时刷新。"
+          className="mt-4"
+          actions={
+            <div className="flex items-center gap-2">
+              {auto.extracting && <span className="text-micro text-primary">正在抽取…</span>}
+              <button
+                className="btn-secondary btn-sm"
+                onClick={() => void runAutoNow()}
+                disabled={autoBusy || auto.extracting || !auto.settings.enabled}
+              >
+                {autoBusy ? "维护中…" : "立即维护一次"}
+              </button>
+            </div>
+          }
+        >
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
+            <label className={`flex items-center gap-2 text-small ${auto.settings.enabled ? "text-ink" : "text-faint"}`}>
+              <input
+                type="checkbox"
+                checked={auto.settings.enabled}
+                disabled={autoBusy}
+                onChange={(e) => void patchAuto({ enabled: e.target.checked })}
+              />
+              自动维护
+            </label>
+            <label className={`flex items-center gap-2 text-small ${auto.settings.enabled ? "text-muted" : "text-faint"}`}>
+              <input
+                type="checkbox"
+                checked={auto.settings.sync}
+                disabled={autoBusy || !auto.settings.enabled}
+                onChange={(e) => void patchAuto({ sync: e.target.checked })}
+              />
+              每章同步既有设定
+            </label>
+            <label className={`flex items-center gap-2 text-small ${auto.settings.enabled ? "text-muted" : "text-faint"}`}>
+              <input
+                type="checkbox"
+                checked={auto.settings.extract}
+                disabled={autoBusy || !auto.settings.enabled}
+                onChange={(e) => void patchAuto({ extract: e.target.checked })}
+              />
+              自动抽取新词条
+            </label>
+            <label className="flex items-center gap-2 text-micro text-muted">
+              每
+              <input
+                type="number"
+                className="input w-16 px-2 py-1 text-center tabular-nums"
+                min={1}
+                max={100}
+                value={auto.settings.everyChapters}
+                disabled={autoBusy || !auto.settings.enabled || !auto.settings.extract}
+                onChange={(e) => {
+                  const n = Number(e.target.value);
+                  if (Number.isFinite(n) && n >= 1 && n <= 100) void patchAuto({ everyChapters: n });
+                }}
+              />
+              章抽一次
+            </label>
+            <label className={`flex items-center gap-2 text-small ${auto.settings.enabled ? "text-muted" : "text-faint"}`}>
+              <input
+                type="checkbox"
+                checked={auto.settings.autoApprove}
+                disabled={autoBusy || !auto.settings.enabled || !auto.settings.extract}
+                onChange={(e) => void patchAuto({ autoApprove: e.target.checked })}
+              />
+              抽到直接转正史
+            </label>
+          </div>
+          <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1.5 text-micro text-faint">
+            <span>
+              已写 <span className="font-medium tabular-nums text-ink">{auto.lastWrittenChapter}</span> 章
+            </span>
+            <span>
+              自动抽取到第 <span className="font-medium tabular-nums text-ink">{Math.max(auto.extractCursor, 0)}</span> 章
+            </span>
+            <span>
+              待抽 <span className="font-medium tabular-nums text-ink">{auto.pendingChapters}</span> 章
+              {auto.nextRange ? `（下次 ${auto.nextRange[0]}-${auto.nextRange[1]}）` : ""}
+            </span>
+            <span>
+              词条 <span className="font-medium tabular-nums text-ink">{auto.entries}</span> · 草稿{" "}
+              <span className="font-medium tabular-nums text-ink">{auto.drafts}</span>
+            </span>
+            <span>上次同步 {auto.settings.lastSyncAt ? new Date(auto.settings.lastSyncAt).toLocaleString("zh-CN") : "—"}</span>
+            <span>上次抽取 {auto.settings.lastExtractAt ? new Date(auto.settings.lastExtractAt).toLocaleString("zh-CN") : "—"}</span>
+            {auto.blockedReason && <span>· {auto.blockedReason}</span>}
+          </div>
+        </Panel>
       )}
 
       <div className="mt-4 grid gap-4 xl:grid-cols-[200px_minmax(0,1fr)_360px]">

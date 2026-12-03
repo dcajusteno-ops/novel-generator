@@ -8,6 +8,9 @@ import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { ChapterPreview } from "../chapter-preview";
 import { waitTask } from "../wait-task";
 
+/** 与 src/core/goals/store.ts 的 WordsMode 一致（客户端单独声明，避免把服务端模块打进 bundle） */
+type WordsMode = "soft" | "cap";
+
 interface Item {
   chapterIdx: number;
   volumeIdx: number;
@@ -58,6 +61,7 @@ interface TaskView {
     total?: number;
     overallDone?: number;
     target?: number;
+    wordTarget?: number;
     liveText?: string;
     phase?: string;
     elapsedMs?: number;
@@ -158,6 +162,8 @@ export default function ChaptersPage() {
   // 自动巡航
   const [autoUntil, setAutoUntil] = useState(0);
   const [autoWords, setAutoWords] = useState(0);
+  /** 字数目标生效方式：soft=写满章节优先（只提示），cap=到数即停 */
+  const [autoWordsMode, setAutoWordsMode] = useState<WordsMode>("soft");
   const [autoBusy, setAutoBusy] = useState(false);
   const [autoNotice, setAutoNotice] = useState<string | null>(null);
   const [autoWarn, setAutoWarn] = useState<string | null>(null);
@@ -340,6 +346,13 @@ export default function ChaptersPage() {
           const reason = final.result?.reason;
           const written = final.result?.written?.length ?? 0;
           const progressMsg = final.progress.message;
+          const lastIdx = final.progress.current || autoCurrent;
+          const totalWords = final.result?.words ?? 0;
+          const wordTarget = final.progress.wordTarget ?? autoWords;
+          const overWords =
+            wordTarget > 0 && totalWords > wordTarget
+              ? `，超出目标 ${(totalWords - wordTarget).toLocaleString("zh-CN")} 字`
+              : "";
           if (reason === "blocked") {
             setAutoWarn(
               progressMsg ??
@@ -348,9 +361,21 @@ export default function ChaptersPage() {
           } else if (reason === "empty") {
             setAutoNotice(progressMsg ?? "自动巡航结束：没有需要继续写的章节");
           } else if (reason === "words") {
-            setAutoNotice(progressMsg ?? "自动巡航结束：已达到全书目标字数");
+            const remains = lastIdx > 0 ? Math.max(0, autoUntil - lastIdx) : 0;
+            setAutoNotice(
+              `自动巡航结束：已达到全书目标字数${lastIdx ? `，停在第 ${lastIdx} 章` : ""}` +
+                (remains > 0
+                  ? `；还有 ${remains} 章没写，把「字数目标」下的模式切到「写满章节」再点开始就能补完`
+                  : ""),
+            );
           } else if (reason === "target") {
-            setAutoNotice(`自动巡航完成：本次新增 ${written} 章，已写到目标第 ${final.progress.target ?? autoUntil} 章`);
+            const bookTotal = state?.total ?? 0;
+            const stoppedAt = final.progress.target ?? autoUntil;
+            setAutoNotice(
+              `自动巡航完成：本次新增 ${written} 章，已写到目标第 ${stoppedAt} 章` +
+                (bookTotal > stoppedAt ? `；全书共 ${bookTotal} 章，想写完整本把「目标：写到第」改成 ${bookTotal} 再点开始` : "") +
+                (totalWords > 0 ? `，全书约 ${totalWords.toLocaleString("zh-CN")} 字${overWords}` : ""),
+            );
           } else {
             setAutoNotice(progressMsg ? `自动巡航完成：${progressMsg}` : "自动巡航完成");
           }
@@ -582,8 +607,11 @@ export default function ChaptersPage() {
     }
   }
 
-  // 修改目标时自动保存，下次打开页面沿用（章节目标 + 字数目标）
-  function updateGoal(patch: { untilChapter?: number; targetWords?: number }, limitOverride?: number) {
+  // 修改目标时自动保存，下次打开页面沿用（章节目标 + 字数目标 + 字数目标模式）
+  function updateGoal(
+    patch: { untilChapter?: number; targetWords?: number; wordsMode?: WordsMode },
+    limitOverride?: number,
+  ) {
     const limit = limitOverride ?? total;
     const nextUntil =
       patch.untilChapter !== undefined
@@ -591,14 +619,16 @@ export default function ChaptersPage() {
         : autoUntil;
     const nextWords =
       patch.targetWords !== undefined ? Math.max(0, Math.floor(patch.targetWords)) : autoWords;
+    const nextMode: WordsMode = patch.wordsMode ?? autoWordsMode;
     setAutoUntil(nextUntil);
     setAutoWords(nextWords);
+    setAutoWordsMode(nextMode);
     if (goalTimer.current) clearTimeout(goalTimer.current);
     goalTimer.current = setTimeout(() => {
       void fetch(`/api/projects/${id}/goal`, {
         method: "PUT",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ untilChapter: nextUntil, targetWords: nextWords }),
+        body: JSON.stringify({ untilChapter: nextUntil, targetWords: nextWords, wordsMode: nextMode }),
       }).catch(() => null);
     }, 600);
   }
@@ -643,7 +673,7 @@ export default function ChaptersPage() {
       const res = await fetch(`/api/projects/${id}/autopilot`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ until: autoUntil, targetWords: autoWords, chunkSize: 10 }),
+        body: JSON.stringify({ until: autoUntil, targetWords: autoWords, wordsMode: autoWordsMode, chunkSize: 10 }),
       });
       const json = (await res.json()) as { ok: boolean; data?: { taskId?: string }; error?: { message: string } };
       if (!json.ok || !json.data?.taskId) throw new Error(json.error?.message ?? "启动失败");
@@ -671,10 +701,10 @@ export default function ChaptersPage() {
     if (el && liveFollow.current) el.scrollTop = el.scrollHeight;
   }, [bodyLiveText]);
 
+  // 没保存过目标时默认「写完整本」：目标就是全书总章数，不会写十来章就停
   useEffect(() => {
     if (!state || autoUntil > 0) return;
-    const next = state.items.find((i) => i.wordCount <= 300)?.chapterIdx ?? 4;
-    setAutoUntil(Math.min(state.total, Math.max(4, next + 9)));
+    setAutoUntil(state.total);
   }, [state, autoUntil]);
 
   // 读取已保存的写作目标
@@ -685,11 +715,12 @@ export default function ChaptersPage() {
         const res = await fetch(`/api/projects/${id}/goal`, { cache: "no-store" });
         const json = (await res.json()) as {
           ok: boolean;
-          data?: { goal?: { untilChapter: number; targetWords?: number } | null };
+          data?: { goal?: { untilChapter: number; targetWords?: number; wordsMode?: string } | null };
         };
         if (alive && json.ok && json.data?.goal?.untilChapter) {
           setAutoUntil(json.data.goal.untilChapter);
           setAutoWords(json.data.goal.targetWords ?? 0);
+          setAutoWordsMode(json.data.goal.wordsMode === "cap" ? "cap" : "soft");
         }
       } catch {
         /* 没有目标就按默认值 */
@@ -916,6 +947,38 @@ export default function ChaptersPage() {
                 onChange={(e) => updateGoal({ targetWords: Math.round(Number(e.target.value) * 10000) })}
                 disabled={autoBusy}
               />
+              {autoWords > 0 && (
+                <div className="mt-1.5 flex items-center gap-1.5 text-2xs" role="group" aria-label="字数目标模式">
+                  <button
+                    type="button"
+                    className={`rounded-md border px-2 py-1 transition-colors disabled:opacity-40 ${
+                      autoWordsMode === "soft"
+                        ? "border-primary/60 bg-primary/10 text-ink"
+                        : "border-lineStrong bg-elevated text-muted hover:text-ink"
+                    }`}
+                    onClick={() => updateGoal({ wordsMode: "soft" })}
+                    disabled={autoBusy}
+                    title="字数目标只作预算提醒：到数后在进度里提示一句，继续写满目标章节，不会中途停下"
+                    aria-pressed={autoWordsMode === "soft"}
+                  >
+                    写满章节
+                  </button>
+                  <button
+                    type="button"
+                    className={`rounded-md border px-2 py-1 transition-colors disabled:opacity-40 ${
+                      autoWordsMode === "cap"
+                        ? "border-primary/60 bg-primary/10 text-ink"
+                        : "border-lineStrong bg-elevated text-muted hover:text-ink"
+                    }`}
+                    onClick={() => updateGoal({ wordsMode: "cap" })}
+                    disabled={autoBusy}
+                    title="全书达到字数目标就停下，剩下的章节不写（用于控制预算）"
+                    aria-pressed={autoWordsMode === "cap"}
+                  >
+                    到数即停
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 
@@ -1026,6 +1089,7 @@ export default function ChaptersPage() {
             </div>
             <p className="mt-1 text-micro text-muted">
               以「写到第 N 章」为目标，内部每 10 章一批自动继续；可随时停止，也可以离开页面。目标会保存下来，下次打开页面继续沿用；缺章纲、缺卷纲会自动补。
+              字数目标默认只是预算提醒（「写满章节」）：到数后在进度里提示一句，章节照常写满；想严格控预算就在字数目标下切到「到数即停」。
             </p>
             {autoBusy && (
               <div className="mt-3">
@@ -1053,8 +1117,15 @@ export default function ChaptersPage() {
                   <span>
                     字数：{((statsWords ?? 0) / 10000).toFixed(1)} 万 / 目标 {(autoWords / 10000).toFixed(1)} 万
                   </span>
-                  <span className="tabular-nums">
-                    {Math.min(100, Math.round(((statsWords ?? 0) / Math.max(1, autoWords)) * 100))}%
+                  <span className="flex items-center gap-2">
+                    {autoWordsMode === "soft" && (statsWords ?? 0) > autoWords && (
+                      <span className="text-warn" title="「写满章节」模式下字数目标只作提醒，巡航不会因此停下">
+                        已超目标 · 继续写满章节
+                      </span>
+                    )}
+                    <span className="tabular-nums">
+                      {Math.min(100, Math.round(((statsWords ?? 0) / Math.max(1, autoWords)) * 100))}%
+                    </span>
                   </span>
                 </div>
                 <ProgressBar

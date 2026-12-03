@@ -889,7 +889,22 @@ export interface KbSyncResult {
  * 来源：character / setting_entry / golden_finger / story_fact / foreshadow / canon_constraint。
  * 人工词条与锁定词条不覆盖；同名时保留人工内容。
  */
-export function syncKnowledge(projectId: string, db: Db = ensureMigrated()): KbSyncResult {
+export interface SyncKnowledgeOptions {
+  /** 只看这个时间点之后新建/更新过的来源行（增量同步，自动维护用）；0 或不传表示全量 */
+  sinceTs?: number;
+}
+
+/**
+ * 把人物 / 设定 / 金手指 / 全书事实 / 伏笔 / 开篇契约同步成知识库词条。
+ * 传 sinceTs 时只处理之后有变动的来源行，每章写完自动调用时开销很小。
+ */
+export function syncKnowledge(
+  projectId: string,
+  db: Db = ensureMigrated(),
+  opts: SyncKnowledgeOptions = {},
+): KbSyncResult {
+  const since = Math.max(0, Math.floor(Number(opts.sinceTs ?? 0)));
+  const inc = since > 0;
   const result: KbSyncResult = { created: 0, updated: 0, skipped: 0, total: 0, byKind: {}, warnings: [] };
   const track = (r: { entry?: KbEntry | null; created: boolean; skipped?: string }) => {
     result.total++;
@@ -903,8 +918,10 @@ export function syncKnowledge(projectId: string, db: Db = ensureMigrated()): KbS
   db.exec("BEGIN");
   try {
     const chars = db
-      .prepare(`SELECT id, role, name, profile_json, first_appear_chapter FROM character WHERE project_id = ?`)
-      .all(projectId) as unknown as {
+      .prepare(
+        `SELECT id, role, name, profile_json, first_appear_chapter FROM character WHERE project_id = ?${inc ? " AND (created_at > ? OR updated_at > ?)" : ""}`,
+      )
+      .all(projectId, ...(inc ? [since, since] : [])) as unknown as {
       id: string;
       role: string;
       name: string;
@@ -947,9 +964,11 @@ export function syncKnowledge(projectId: string, db: Db = ensureMigrated()): KbS
 
     const settings = db
       .prepare(
-        `SELECT id, kind, key, title, summary, content, importance FROM setting_entry WHERE project_id = ?`,
+        `SELECT id, kind, key, title, summary, content, importance FROM setting_entry WHERE project_id = ?${
+          inc ? " AND (created_at > ? OR updated_at > ?)" : ""
+        }`,
       )
-      .all(projectId) as unknown as {
+      .all(projectId, ...(inc ? [since, since] : [])) as unknown as {
       id: string;
       kind: string;
       key: string;
@@ -978,8 +997,10 @@ export function syncKnowledge(projectId: string, db: Db = ensureMigrated()): KbS
     }
 
     const gf = db
-      .prepare(`SELECT name, summary, rules_json, reveal_chapter FROM golden_finger WHERE project_id = ?`)
-      .get(projectId) as unknown as { name: string; summary: string; rules_json: string; reveal_chapter: number } | undefined;
+      .prepare(
+        `SELECT name, summary, rules_json, reveal_chapter FROM golden_finger WHERE project_id = ?${inc ? " AND updated_at > ?" : ""}`,
+      )
+      .get(projectId, ...(inc ? [since] : [])) as unknown as { name: string; summary: string; rules_json: string; reveal_chapter: number } | undefined;
     if (gf?.name) {
       track(
         upsertSourceEntryInternal(
@@ -1000,8 +1021,10 @@ export function syncKnowledge(projectId: string, db: Db = ensureMigrated()): KbS
     }
 
     const facts = db
-      .prepare(`SELECT id, kind, key, value_json, chapter_idx FROM story_fact WHERE project_id = ?`)
-      .all(projectId) as unknown as { id: string; kind: string; key: string; value_json: string; chapter_idx: number }[];
+      .prepare(
+        `SELECT id, kind, key, value_json, chapter_idx FROM story_fact WHERE project_id = ?${inc ? " AND (created_at > ? OR updated_at > ?)" : ""}`,
+      )
+      .all(projectId, ...(inc ? [since, since] : [])) as unknown as { id: string; kind: string; key: string; value_json: string; chapter_idx: number }[];
     for (const f of facts) {
       const kind: KbKind = f.kind === "person" ? "character" : f.kind === "item" ? "item" : "event";
       let value: Record<string, unknown> = {};
@@ -1032,9 +1055,9 @@ export function syncKnowledge(projectId: string, db: Db = ensureMigrated()): KbS
     const shadows = db
       .prepare(
         `SELECT id, key, title, plant_chapter, due_chapter, payoff_chapter, status, note
-           FROM foreshadow WHERE project_id = ?`,
+           FROM foreshadow WHERE project_id = ?${inc ? " AND (created_at > ? OR updated_at > ?)" : ""}`,
       )
-      .all(projectId) as unknown as {
+      .all(projectId, ...(inc ? [since, since] : [])) as unknown as {
       id: string;
       key: string;
       title: string;
@@ -1065,8 +1088,10 @@ export function syncKnowledge(projectId: string, db: Db = ensureMigrated()): KbS
     }
 
     const canons = db
-      .prepare(`SELECT id, kind, key, value_json FROM canon_constraint WHERE project_id = ?`)
-      .all(projectId) as unknown as { id: string; kind: string; key: string; value_json: string }[];
+      .prepare(
+        `SELECT id, kind, key, value_json FROM canon_constraint WHERE project_id = ?${inc ? " AND created_at > ?" : ""}`,
+      )
+      .all(projectId, ...(inc ? [since] : [])) as unknown as { id: string; kind: string; key: string; value_json: string }[];
     for (const c of canons) {
       const kind = CANON_KIND_MAP[c.kind] ?? "rule";
       track(

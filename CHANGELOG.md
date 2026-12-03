@@ -1,5 +1,28 @@
 # Changelog
 
+## v0.0.42.0 - 2026-12-03
+
+### 自动巡航不再中途停下：字数目标改为「写满章节」优先，默认目标是全书总章数
+
+- 字数目标新增生效方式 `wordsMode`：`soft`（默认）到数只提示、继续写满目标章节；`cap` 才是旧行为「到数即停」。老数据没有该字段，按 `soft` 处理，所以原来设了 100 万字上限的项目升级后会写完整本，不再停在约 100 万字。
+- 巡航循环里的停机判断抽成纯函数 `wordGoalAction(wordsMode, targetWords, words, notified)`（`src/core/chapters/autopilot.ts`），带 3 条单测；soft 模式只提示一次，避免每章刷同一条消息。
+- 字数目标 UI（`src/app/projects/[id]/chapters/page.tsx`）在字数输入框下新增「写满章节 / 到数即停」切换，随目标一起保存；超目标时显示「已超目标 · 继续写满章节」。
+- 页面没保存过目标时，巡航目标默认改为全书总章数（原来是「下一章 + 9」——点开始只会写十来章就停在 reason=target，看起来像「不会写完整本」）。
+- 到章数目标停下时，若目标章数小于全书总章数，结束提示会说明如何继续写完整本。
+- `PUT /api/projects/[id]/goal`、`POST /api/projects/[id]/autopilot` 接受 `wordsMode`（`soft`/`cap`），非法值 422；写作目标 JSON 里持久化 `wordsMode`。
+- README「写作目标与自动巡航」同步；新增 `tests/goal.test.ts`（6 条）、`tests/autopilot.test.ts`（3 条）。
+
+### 本书知识库自动维护：写完一章自动同步，每 N 章自动抽取
+
+- 新增 `src/core/knowledge/auto.ts`：`getKbAutoSettings` / `saveKbAutoSettings`（`app_config` 键 `kb_auto:<projectId>`）、`afterChapterWritten`、`maybeAutoExtract`、`runKbAutoSync`、`runKbAutoMaintenance`、`kbAutoState`。
+- 默认开启（`enabled/sync/extract/autoApprove` 都为 true，`everyChapters` 10）：写完一章触发**增量同步**——`syncKnowledge` 新增 `SyncKnowledgeOptions.sinceTs`，六张来源表按 `created_at/updated_at > sinceTs` 过滤，实测全量 1865 条要 400ms 左右，增量只碰新行；同步指针存 `lastSyncAt = 开始时间 - 1`，避免并发漏行。
+- 每写满「抽取间隔」自动跑一批 `extractKnowledge`（范围 `cursor+1 … min(已写, cursor+30)`），抽到的草稿默认直接 `confirmEntries` 转正史，并用 `chapterRange` 回填这批章节的引用统计；抽完写 `lastExtractAt / lastExtractChapter`。
+- **首次启用不回抽历史**：游标未初始化时停在当前已写章，只从下一章开始自动抽；历史章节仍可用「从正文抽取」手动补。
+- 自动抽取不抢巡航：写章时的钩子用 try/catch 吞异常，抽不到的积压由 autopilot 循环末尾（`maybeAutoExtract`）补一次；有 `knowledge.extract` 在跑时直接跳过。
+- 新接口 `GET/PUT/POST /api/projects/[id]/knowledge/auto`：读状态、改开关与间隔（1–100，非法 422）、`POST` 立即维护一次（`runKbAutoMaintenance`：强制同步 + 有积压且配了模型就立刻起一批）。
+- 知识库页新增「自动维护」卡片：四个开关 + 间隔输入 + 「立即维护一次」+ 状态行（已写章数、抽取到第几章、待抽章数、词条/草稿数、上次同步/抽取时间、当前为何没在自动跑）。
+- 新增 `tests/knowledgeAuto.test.ts`（8 条）：默认值、间隔夹取、增量同步幂等与补新行、关闭后不写、首次游标不回溯、未配模型不启动、写章钩子同步人物；`tsc` 干净，全量测试 289/289。
+
 ## v0.0.35.0 - 2026-11-28
 
 ### 复读与拼接损伤：清洗器从「整行去重」升级为七步流水线

@@ -13,6 +13,7 @@ import { indexDoc } from "../db/fts.ts";
 import { buildGateContext } from "../quality/context.ts";
 import { buildChapterContext } from "../context/chapterContext.ts";
 import { refreshMentionsForChapter } from "../knowledge/knowledge.ts";
+import { afterChapterWritten } from "../knowledge/auto.ts";
 import { resolveChapterBudget } from "./budget.ts";
 import { collectChapterMisses, renderMisses } from "./misses.ts";
 import { trimChapterToBudget } from "./trim.ts";
@@ -362,6 +363,12 @@ export async function writeChapter(opts: WriteOptions, db: Db = ensureMigrated()
     refreshMentionsForChapter(projectId, chapterIdx, db);
   } catch {
     /* 引用统计失败不影响正文落库 */
+  }
+  // 知识库自动维护：增量同步既有设定，写满间隔后自动起后台抽取（都不阻塞正文）
+  try {
+    afterChapterWritten(projectId, chapterIdx, db);
+  } catch {
+    /* 自动维护失败不影响正文落库 */
   }
   try {
     pruneChapterVersions(projectId, chapterIdx, db);

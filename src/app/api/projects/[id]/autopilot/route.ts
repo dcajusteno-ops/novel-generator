@@ -1,5 +1,5 @@
 import { runAutopilot } from "@/core/chapters/autopilot";
-import { getWritingGoal, saveWritingGoal } from "@/core/goals/store";
+import { getWritingGoal, normalizeWordsMode, saveWritingGoal } from "@/core/goals/store";
 import { cancelJob, findRunningJob, startJob } from "@/core/jobs/runner";
 import { getProject } from "@/core/db/repos/project";
 import { ensureMigrated } from "@/core/db/migrate";
@@ -14,6 +14,7 @@ type Ctx = { params: Promise<{ id: string }> };
 interface Body {
   until?: number;
   targetWords?: number;
+  wordsMode?: string;
   chunkSize?: number;
 }
 
@@ -44,7 +45,8 @@ export async function POST(req: Request, ctx: Ctx) {
     );
     const chunkSize = Math.max(1, Math.min(20, Math.floor(Number(body.chunkSize ?? 10))));
     const targetWords = Math.max(0, Math.floor(Number(body.targetWords ?? saved?.targetWords ?? 0)));
-    saveWritingGoal(id, { untilChapter: until, targetWords });
+    const wordsMode = normalizeWordsMode(body.wordsMode ?? saved?.wordsMode);
+    saveWritingGoal(id, { untilChapter: until, targetWords, wordsMode });
 
     const db = ensureMigrated();
     const job = startJob(
@@ -53,13 +55,13 @@ export async function POST(req: Request, ctx: Ctx) {
         stage: "autopilot",
         scopeKey: `${until}-${chunkSize}`,
         run: async ({ setProgress, setLiveText, signal }) => {
-          return runAutopilot(id, { until, targetWords, chunkSize }, { setProgress, setLiveText, signal }, db);
+          return runAutopilot(id, { until, targetWords, wordsMode, chunkSize }, { setProgress, setLiveText, signal }, db);
         },
       },
       db,
     );
 
-    return ok({ taskId: job.id, until, targetWords, chunkSize });
+    return ok({ taskId: job.id, until, targetWords, wordsMode, chunkSize });
   } catch (e) {
     return handleError(e);
   }
