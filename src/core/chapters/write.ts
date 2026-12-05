@@ -3,6 +3,7 @@ import { ensureMigrated } from "../db/migrate.ts";
 import { now, ulid } from "../util/id.ts";
 import { stripMarkdownProse } from "./markdown.ts";
 import { sanitizeChapterText, scrubBrokenChars } from "./sanitize.ts";
+import { cleanChapterTitle } from "./title.ts";
 import { requireLlm } from "../config/store.ts";
 import { chat, chatStream, type ChatMessage } from "../llm/client.ts";
 import { computeMetrics, countCjk } from "../quality/metrics.ts";
@@ -103,7 +104,7 @@ function ensureChapterRow(projectId: string, chapterIdx: number, db: Db): { id: 
   db.prepare(
     `INSERT INTO chapter (id, project_id, chapter_idx, title, content, word_count, status, source, current_version, created_at, updated_at)
      VALUES (?, ?, ?, ?, '', 0, 'draft', 'gen', 1, ?, ?)`,
-  ).run(id, projectId, chapterIdx, oc?.goal?.slice(0, 20) ?? "", t, t);
+  ).run(id, projectId, chapterIdx, cleanChapterTitle(oc?.goal ?? ""), t, t);
   return { id };
 }
 

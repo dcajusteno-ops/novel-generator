@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>小说阅读器</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="app">
+
+  <section id="view-shelf" class="view">
+    <header class="bar">
+      <div class="bar-title">书架</div>
+      <div class="bar-actions">
+        <button id="btn-transfer" class="bar-btn">传输</button>
+      </div>
+    </header>
+    <div class="shelf" id="shelf"></div>
+    <div class="empty" id="shelf-empty" hidden>
+      <p class="empty-title">书架还是空的</p>
+      <p class="empty-desc">在电脑的小说项目页打开「手机同步」，填入手机 IP 和 PIN 就能把书推过来。</p>
+      <p class="empty-desc">没有电脑时，也可以点下面的「本地导入」，选电脑上导出的 .json 书文件。</p>
+      <button id="btn-transfer-empty" class="btn">打开传输页</button>
+      <button id="btn-import-empty" class="btn btn-quiet">本地导入 .json</button>
+    </div>
+  </section>
+
+  <section id="view-reader" class="view" hidden>
+    <header class="bar">
+      <button id="btn-back" class="bar-btn icon-btn" aria-label="返回">←</button>
+      <div class="bar-title ellipsis" id="reader-title"></div>
+      <div class="bar-actions">
+        <button id="btn-toc" class="bar-btn">目录</button>
+        <button id="btn-edit" class="bar-btn">编辑</button>
+        <button id="btn-aa" class="bar-btn">Aa</button>
+      </div>
+    </header>
+
+    <div class="reader-scroll" id="reader-scroll">
+      <article class="reader-body" id="reader-body"></article>
+      <textarea id="reader-editor" class="reader-editor" hidden spellcheck="false"></textarea>
+    </div>
+
+    <footer class="reader-foot">
+      <button id="btn-prev" class="foot-btn">‹ 上一章</button>
+      <span class="foot-pos" id="reader-pos">1/1</span>
+      <button id="btn-next" class="foot-btn">下一章 ›</button>
+    </footer>
+
+    <div class="scrim" id="scrim" hidden></div>
+    <aside class="drawer drawer-left" id="toc-drawer" hidden>
+      <div class="drawer-head">目录 <span class="drawer-sub" id="toc-count"></span></div>
+      <div class="drawer-body" id="toc-list"></div>
+    </aside>
+
+    <aside class="drawer drawer-right" id="aa-drawer" hidden>
+      <div class="drawer-head">阅读设置</div>
+      <div class="drawer-body">
+        <div class="setting-row">
+          <span class="setting-label">字号</span>
+          <div class="stepper">
+            <button data-step="fontSize" data-dir="-1">−</button>
+            <b id="val-fontSize">19</b>
+            <button data-step="fontSize" data-dir="1">＋</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <span class="setting-label">行距</span>
+          <div class="stepper">
+            <button data-step="line" data-dir="-1">−</button>
+            <b id="val-line">1.95</b>
+            <button data-step="line" data-dir="1">＋</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <span class="setting-label">页宽</span>
+          <div class="stepper">
+            <button data-step="width" data-dir="-1">−</button>
+            <b id="val-width">34</b>
+            <button data-step="width" data-dir="1">＋</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <span class="setting-label">翻页方式</span>
+          <div class="choices" id="mode-list">
+            <button data-mode="scroll" class="choice-btn">滑动</button>
+            <button data-mode="page" class="choice-btn">翻页</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <span class="setting-label">主题</span>
+          <div class="themes" id="theme-list">
+            <button data-theme="night" class="swatch sw-night"></button>
+            <button data-theme="paper" class="swatch sw-paper"></button>
+            <button data-theme="sepia" class="swatch sw-sepia"></button>
+            <button data-theme="green" class="swatch sw-green"></button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <span class="setting-label">字体</span>
+          <div class="choices">
+            <button data-font="prose" class="font-btn">宋体</button>
+            <button data-font="ui" class="font-btn">黑体</button>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </section>
+
+  <section id="view-transfer" class="view" hidden>
+    <header class="bar">
+      <button id="btn-transfer-back" class="bar-btn icon-btn" aria-label="返回">←</button>
+      <div class="bar-title">传输</div>
+      <div class="bar-actions"><button id="btn-transfer-refresh" class="bar-btn">刷新</button></div>
+    </header>
+
+    <div class="pad">
+      <div class="card">
+        <div class="card-title">电脑连手机</div>
+        <div class="kv"><span>手机地址</span><b id="t-ip">…</b></div>
+        <div class="kv"><span>端口</span><b id="t-port">…</b></div>
+        <div class="kv"><span>PIN</span><b id="t-pin" class="pin">…</b></div>
+        <p class="hint">电脑上打开小说项目 →「手机同步」，地址填 <b id="t-addr"></b>，PIN 填上面四位数字，然后点「推送到手机」或「从手机取回」。</p>
+        <div class="kv"><span>局域网访问</span>
+          <label class="switch"><input type="checkbox" id="t-lan"><span class="switch-track"></span></label>
+        </div>
+        <p class="hint">关掉局域网后，只有这台手机自己能看，电脑连不上；打开才能传书。</p>
+      </div>
+
+      <div class="card">
+        <div class="card-title">本地导入</div>
+        <p class="hint">把电脑导出的 <code>novel-reader-book</code> .json 书文件放进手机，然后选择它。手机没联网也能导入。</p>
+        <button id="btn-import" class="btn">选择 .json 文件</button>
+      </div>
+
+      <div class="card">
+        <div class="card-title">这台手机上的书</div>
+        <div id="t-books" class="t-books"></div>
+      </div>
+    </div>
+  </section>
+
+</div>
+
+<input type="file" id="file-import" accept=".json,application/json" hidden>
+<div id="toast" class="toast" hidden></div>
+
+<script src="/app.js"></script>
+</body>
+</html>

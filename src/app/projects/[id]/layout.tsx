@@ -196,6 +196,7 @@ export default function ProjectWorkspaceLayout({ children }: { children: React.R
           hint: viewingIdx ? `第 ${viewingIdx} 章` : `第 ${nextIdx} 章`,
         },
         { id: "extras", label: "番外", href: `/projects/${id}/extras` },
+        { id: "reader", label: "阅读模式", href: `/read/${id}`, hint: "沉浸" },
       ],
     },
     {
@@ -203,6 +204,7 @@ export default function ProjectWorkspaceLayout({ children }: { children: React.R
       items: [
         { id: "knowledge", label: "小说知识库", href: `/projects/${id}/knowledge` },
         { id: "craft", label: "写作知识库", href: "/knowledge", hint: "全局" },
+        { id: "mobile", label: "手机同步", href: `/projects/${id}/mobile`, hint: "局域网" },
       ],
     },
     {

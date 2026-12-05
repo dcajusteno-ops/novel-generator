@@ -150,7 +150,7 @@ export default function ChapterEditor() {
   const [data, setData] = useState<ChapterData | null>(null);
   const [draft, setDraft] = useState("");
   const [dirty, setDirty] = useState(false);
-  const [busy, setBusy] = useState<"" | "generate" | "deslop" | "save" | "fix">("");
+  const [busy, setBusy] = useState<"" | "generate" | "deslop" | "save" | "fix" | "retitle">("");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [deslopDiff, setDeslopDiff] = useState<{ before: number; after: number; text: string } | null>(null);
@@ -632,6 +632,35 @@ export default function ChapterEditor() {
     }
   }
 
+  /** 重构标题：模型起名，没配模型就按章纲清洗 */
+  async function retitle() {
+    setBusy("retitle");
+    setError(null);
+    try {
+      const res = await fetch(`/api/projects/${id}/chapters/${idx}/retitle`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ mode: "auto" }),
+      });
+      const json = (await res.json()) as {
+        ok: boolean;
+        error?: { message: string };
+        data?: { title: string; previous: string; usedModel: boolean };
+      };
+      if (!json.ok || !json.data) throw new Error(json.error?.message ?? "重构标题失败");
+      setNotice(
+        json.data.usedModel
+          ? `标题已重构：${json.data.title}`
+          : `模型没参与（多半是没配模型），按章纲整理成：${json.data.title}`,
+      );
+      await load();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy("");
+    }
+  }
+
   /** 上一章 / 下一章：没保存的修改先确认，避免切页丢稿 */
   const goTo = useCallback(
     async (delta: number) => {
@@ -726,6 +755,21 @@ export default function ChapterEditor() {
             <Link href={`/projects/${id}/chapters`} className="btn-quiet btn-sm" title="所有章节列表">
               目录
             </Link>
+            <Link
+              href={`/read/${id}?chapter=${idx}`}
+              className="btn-quiet btn-sm"
+              title="沉浸式阅读与手改这一章"
+            >
+              阅读
+            </Link>
+            <button
+              className="btn-quiet btn-sm"
+              onClick={() => void retitle()}
+              disabled={busy !== "" || !ch?.content}
+              title="让模型给这一章起一个短标题（没配模型时按章纲自动整理）"
+            >
+              {busy === "retitle" ? "改名中…" : "重构标题"}
+            </button>
             <button
               className="btn-secondary btn-sm"
               onClick={generate}

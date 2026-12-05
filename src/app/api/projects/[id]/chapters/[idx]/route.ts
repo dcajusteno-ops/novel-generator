@@ -1,9 +1,6 @@
 import { ensureMigrated } from "@/core/db/migrate";
-import { now, ulid } from "@/core/util/id";
-import { countCjk } from "@/core/quality/metrics";
 import { verifyContinuity } from "@/core/continuity/verify.ts";
-import { refreshChapterDerived } from "@/core/chapters/derive";
-import { scrubBrokenChars } from "@/core/chapters/sanitize";
+import { applyManualContent, ManualSaveError } from "@/core/chapters/manual-save";
 import { getSettleResult } from "@/core/chapters/settle";
 import { resolveChapterBudget } from "@/core/chapters/budget";
 import { handleError, fail, ok } from "@/server/http";
@@ -159,72 +156,20 @@ export async function PATCH(req: Request, ctx: Ctx) {
     if (typeof body.content !== "string") return fail("INVALID", "缺少 content", 422);
 
     const db = ensureMigrated();
-    let ch = db
-      .prepare(`SELECT id, current_version FROM chapter WHERE project_id = ? AND chapter_idx = ?`)
-      .get(id, chapterIdx) as unknown as { id: string; current_version: number } | undefined;
-    let created = false;
-
-    // 允许在没生成过的情况下直接手写：章纲已有占位行，正文行按需创建
-    if (!ch) {
-      const oc = db
-        .prepare(`SELECT goal FROM outline_chapter WHERE project_id = ? AND chapter_idx = ?`)
-        .get(id, chapterIdx) as unknown as { goal: string } | undefined;
-      const newId = ulid();
-      const t0 = now();
-      db.prepare(
-        `INSERT INTO chapter (id, project_id, chapter_idx, title, content, word_count, status, source, current_version, created_at, updated_at)
-         VALUES (?, ?, ?, ?, '', 0, 'draft', 'manual', 1, ?, ?)`,
-      ).run(newId, id, chapterIdx, oc?.goal?.slice(0, 20) ?? "", t0, t0);
-      ch = { id: newId, current_version: 1 };
-      created = true;
-    }
-
-    // 人改的正文不重排、不去重，只把 U+FFFD 这类不可读字符清掉（前端会显示成 ◆ 或 �）
-    const text = scrubBrokenChars(body.content).trim();
-    const cjk = countCjk(text);
-    if (cjk < 200) {
-      return fail("INVALID", "正文太短（不足 200 字），请确认内容后再保存", 422);
-    }
-    const beforeCjk = Number(
-      (db.prepare(`SELECT word_count FROM chapter WHERE id = ?`).get(ch.id) as { word_count?: number } | undefined)
-        ?.word_count ?? 0,
-    );
-    if (beforeCjk > 400 && cjk < beforeCjk * 0.4) {
-      return fail(
-        "INVALID",
-        `正文从 ${beforeCjk} 字删到 ${cjk} 字，幅度过大。如确实要大幅删改，请直接在这一章里删减并保留完整段落，或使用重新生成。`,
-        422,
-      );
-    }
-    const version = created ? 1 : ch.current_version + 1;
-    const t = now();
-
-    db.prepare(
-      `UPDATE chapter SET content = ?, word_count = ?, current_version = ?, status = 'needs_review', updated_at = ? WHERE id = ?`,
-    ).run(text, cjk, version, t, ch.id);
-    db.prepare(
-      `INSERT INTO chapter_version (id, chapter_id, version, content, word_count, source, note, created_at)
-       VALUES (?, ?, ?, ?, ?, 'manual', ?, ?)`,
-    ).run(ulid(), ch.id, version, text, cjk, "人工修改", t);
-    // 正文变了，反推出的章纲就过期了
-    db.prepare(
-      `UPDATE outline_chapter SET status = 'needs_resync', updated_at = ? WHERE project_id = ? AND chapter_idx = ?`,
-    ).run(t, id, chapterIdx);
-
-    // 手改后必须重算派生数据：旧摘要/状态卡/台账缓存/FTS 都会继续误导下一章
-    await refreshChapterDerived(id, chapterIdx, db, { summary: cjk > 200, state: cjk > 200 });
-
-    // 保存后立刻跑确定性规则自检：只报告，不撤销保存；有硬冲突时保持 needs_review
-    let ruleIssues: { type: string; description: string }[] = [];
     try {
-      ruleIssues = verifyContinuity(id, db, { from: chapterIdx, to: chapterIdx })
-        .filter((i) => i.severity === "error")
-        .map((i) => ({ type: i.type, description: i.description }));
-    } catch {
-      ruleIssues = [];
+      const result = await applyManualContent({
+        projectId: id,
+        chapterIdx,
+        content: body.content,
+        db,
+        checkContinuity: true,
+      });
+      return ok({ version: result.version, wordCount: result.wordCount, ruleIssues: result.ruleIssues });
+    } catch (e) {
+      // 校验失败按原样返回 422（不能让 handleError 统一翻成 INTERNAL 500）
+      if (e instanceof ManualSaveError) return fail(e.code, e.message, e.status);
+      throw e;
     }
-
-    return ok({ version, wordCount: cjk, ruleIssues });
   } catch (e) {
     return handleError(e);
   }

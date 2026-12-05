@@ -16,7 +16,7 @@ const NAV: { href: string; label: string; match: (p: string) => boolean }[] = [
 
 export function TopNav() {
   const pathname = usePathname() || "/";
-  if (pathname.startsWith("/projects/")) return null;
+  if (pathname.startsWith("/projects/") || pathname.startsWith("/read/")) return null;
 
   return (
     <header className="sticky top-0 z-30 border-b border-line bg-bg/85 backdrop-blur-md">

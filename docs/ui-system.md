@@ -85,6 +85,8 @@ v0.0.37 起界面按一套统一的设计令牌与组件类重建，v0.0.38 重�
 | 工作区外壳 | 256px 固定侧栏：工作台 + 四组（设定与大纲 / 正文 / 资料 / 质检），底部全书进度；顶栏 44px 显示当前区块与字数；<lg 折成顶部 chips |
 | 设置 `/settings/**` | 左右两栏：左侧竖排三页导航，右侧内容区独立滚动（`h-[calc(100vh-3.5rem)]` + `overflow-y-auto`） |
 | 编辑器 `/chapters/:idx` | 页头（上/下一章、目录、重新生成、保存）+ 正文栏（`max-w-reading`）+ 320px 侧栏（本章设定 / 质量 / 连续性 / 台账） |
+| 阅读器 `/read/:id` | 不挂侧栏与顶栏：44px 顶栏（返回 / 书名 / 章节信息 / 目录 / 改题 / 编辑 / Aa）+ 居中正文（`max-w-reading`，宋体、段首缩进）+ 底部固定翻页条；左右抽屉放目录与阅读设置，设置与进度存 localStorage |
+| 手机同步 `/projects/:id/mobile` | PageHeader（打开阅读器 / 下载 APK）→ 四个 Panel：手机安装步骤 / 连接表单（IP·端口·PIN，localStorage 记住）/ 电脑→手机推送 / 手机→电脑比对表（勾选后写回） |
 
 ---
 
@@ -95,6 +97,8 @@ v0.0.37 起界面按一套统一的设计令牌与组件类重建，v0.0.38 重�
 - 网格的隐式 `auto` 轨道会按 `max-content` 撑宽，窄屏溢出时用 `grid-cols-1` 显式声明，光给子项 `min-w-0` 不够。
 - sticky 元素高于视口时永远钉在顶部、下半截无法滚到；要么给它 `max-h` + `overflow-y-auto`，要么别 sticky。
 - 两层 sticky（顶栏 + 子导航）叠在一起时，锚点跳转会被盖住，需要 `html { scroll-padding-top }`。
+- 页面组件常用 `if (!data) return 加载中`，**任何新加 hook（useState/useEffect/useCallback/useMemo）都必须放在这个早返回之前**，否则首屏 hook 数量不一致，整页白屏并报 React #310。
+- 安卓 WebView（内置 Chrome 74 系内核）不支持 `inset` 简写与 flex `gap`：手机端样式用 `top/right/bottom/left` 与 `margin` 兜底，grid 的 `gap` 可以用；`button` 的 `white-space` 默认不换行，竖排断字时要显式 `white-space: normal`。
 
 ---
 

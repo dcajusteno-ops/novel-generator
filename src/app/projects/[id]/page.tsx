@@ -2,9 +2,10 @@
 
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ChapterPreview } from "./chapter-preview";
 import { EmptyState, PageHeader, Panel, ProgressBar } from "@/components/ui/primitives";
+import { dialogConfirm } from "@/components/ui/AppDialog.tsx";
 
 interface Stage {
   id: string;
@@ -124,6 +125,9 @@ export default function WorkbenchPage() {
   const [previewIdx, setPreviewIdx] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [exportMsg, setExportMsg] = useState<string | null>(null);
+  const [titleBusy, setTitleBusy] = useState<"clean" | "auto" | "model" | null>(null);
+  const [titleMsg, setTitleMsg] = useState<string | null>(null);
+  const titleStop = useRef(false);
   const [coverVersion, setCoverVersion] = useState<number | null>(null);
   const [coverBusy, setCoverBusy] = useState(false);
   const [coverError, setCoverError] = useState<string | null>(null);
@@ -224,6 +228,72 @@ export default function WorkbenchPage() {
     }
   }
 
+  const retitleAll = useCallback(
+    async (mode: "clean" | "auto" | "model") => {
+      if (titleBusy !== null) return;
+      titleStop.current = false;
+      setTitleBusy(mode);
+      setTitleMsg("准备中…");
+      const cursorKey = `novel-title-cursor:${id}`;
+      let cursor = 1;
+      if (mode !== "clean") {
+        const saved = Number(window.localStorage.getItem(cursorKey) ?? "");
+        if (Number.isFinite(saved) && saved > 1) {
+          const cont = await dialogConfirm({
+            message: `上次改到第 ${saved} 章，继续从那里改？（选「取消」则从头开始）`,
+            confirmText: "继续",
+          });
+          if (cont) {
+            cursor = saved;
+            setTitleMsg(`从第 ${saved} 章继续…`);
+          }
+        }
+      }
+      let renamed = 0;
+      let failed = 0;
+      try {
+        for (;;) {
+          if (titleStop.current) {
+            setTitleMsg(`已停止：本次改名 ${renamed} 章`);
+            break;
+          }
+          const res = await fetch(`/api/projects/${id}/retitle`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ from: cursor, mode, limit: mode === "clean" ? 400 : 12 }),
+          });
+          const json = (await res.json()) as {
+            ok: boolean;
+            data?: {
+              renamed: number;
+              next: number;
+              done: boolean;
+              failed?: { chapterIdx: number; error: string }[];
+            };
+            error?: { message: string };
+          };
+          if (!json.ok || !json.data) throw new Error(json.error?.message ?? "标题整理失败");
+          renamed += json.data.renamed;
+          failed += json.data.failed?.length ?? 0;
+          cursor = json.data.next;
+          window.localStorage.setItem(cursorKey, String(cursor));
+          if (json.data.done) {
+            window.localStorage.removeItem(cursorKey);
+            setTitleMsg(`完成：改名 ${renamed} 章${failed ? `，失败 ${failed} 章（模型超时的章保留了原规则标题）` : ""}`);
+            break;
+          }
+          setTitleMsg(`整理到第 ${cursor - 1} 章 · 已改名 ${renamed} 章${failed ? ` · 失败 ${failed}` : ""}`);
+        }
+      } catch (err) {
+        setTitleMsg((err as Error).message);
+      } finally {
+        setTitleBusy(null);
+        void load();
+      }
+    },
+    [id, load, titleBusy],
+  );
+
   if (!data) {
     return (
       <main>
@@ -232,7 +302,18 @@ export default function WorkbenchPage() {
     );
   }
 
+
   const { project, stages, completeness, next, written, writtenCount, nextChapterIdx } = data;
+
+  /** 一键改标题：有模型用模型、没模型退规则，整本跑完 */
+  async function oneClickTitle() {
+    if (titleBusy !== null) return;
+    const ok = await dialogConfirm({
+      message: `会用 AI 给全书 ${writtenCount} 章重新起标题，每批 ${12} 章约 40 秒，中途可以随时停、下次从中断处继续。没有配置模型时会自动改用规则整理。`,
+      confirmText: "开始改标题",
+    });
+    if (ok) await retitleAll("auto");
+  }
   const latest = written.slice(0, 6);
   const wordPct =
     stats && stats.targetWords > 0 ? Math.min(100, Math.round((stats.totalWords / stats.targetWords) * 100)) : 0;
@@ -254,6 +335,14 @@ export default function WorkbenchPage() {
         }
         actions={
           <>
+            <button
+              className="btn-quiet btn-sm"
+              disabled={titleBusy !== null}
+              onClick={() => void oneClickTitle()}
+              title="整本一次改完：有模型用模型起标题，没模型自动用规则整理，可随时停"
+            >
+              {titleBusy ? "改标题中…" : "一键改标题"}
+            </button>
             <Link href={`/projects/${id}/opening`} className="btn-quiet btn-sm">
               开篇方案
             </Link>
@@ -263,6 +352,20 @@ export default function WorkbenchPage() {
           </>
         }
       />
+
+      {titleBusy && (
+        <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-line bg-surface px-3 py-2 text-2xs text-muted">
+          <span className="min-w-0 flex-1 break-all">{titleMsg ?? "准备中…"}</span>
+          <button className="btn-quiet btn-sm shrink-0" onClick={() => (titleStop.current = true)}>
+            停止
+          </button>
+        </div>
+      )}
+      {!titleBusy && titleMsg && (
+        <div className="mt-3 break-all rounded-xl border border-line bg-surface px-3 py-2 text-2xs text-muted">
+          {titleMsg}
+        </div>
+      )}
 
       {/* ================= 仪表盘首屏：继续写作 ================= */}
       <section className="mt-5">
@@ -672,6 +775,18 @@ export default function WorkbenchPage() {
           <Panel title="入口与导出" bodyClass="panel-body-tight">
             <div className="space-y-0.5">
               <Link
+                href={`/read/${id}`}
+                className="flex h-9 items-center rounded-lg px-2.5 text-small text-muted transition-colors hover:bg-elevated hover:text-ink"
+              >
+                打开阅读器（可手改正文）→
+              </Link>
+              <Link
+                href={`/projects/${id}/mobile`}
+                className="flex h-9 items-center rounded-lg px-2.5 text-small text-muted transition-colors hover:bg-elevated hover:text-ink"
+              >
+                手机同步（局域网传书 / 收书）→
+              </Link>
+              <Link
                 href={`/projects/${id}/chapters`}
                 className="flex h-9 items-center rounded-lg px-2.5 text-small text-muted transition-colors hover:bg-elevated hover:text-ink"
               >
@@ -757,6 +872,47 @@ export default function WorkbenchPage() {
                 </div>
               )}
             </div>
+          </Panel>
+
+          <Panel title="标题整理" bodyClass="panel-body-tight">
+            <p className="px-2.5 pb-1.5 text-micro leading-relaxed text-faint">
+              老书标题是按章纲硬切出来的长句（「林晚策反老周拿到分化令伪造签名的证据，触」），在这里统一改成像样的章名。
+              只想一键改完就用第一个；要快、或者要更像真书名，再用下面两个。
+            </p>
+            <div className="space-y-1">
+              <button
+                className="btn-primary btn-sm w-full"
+                disabled={titleBusy !== null}
+                onClick={() => void oneClickTitle()}
+                title="整本一次改完：优先让模型按正文起标题，没配模型自动用规则整理，随时可停"
+              >
+                {titleBusy === "auto" ? "改标题中…" : "一键改标题（推荐）"}
+              </button>
+              <button
+                className="btn-secondary btn-sm w-full"
+                disabled={titleBusy !== null}
+                onClick={() => void retitleAll("clean")}
+                title="不调模型：按章纲与正文截短、去标点、去「第X章」前缀，几百章几秒跑完"
+              >
+                {titleBusy === "clean" ? "整理中…" : "规则整理标题（快）"}
+              </button>
+              <button
+                className="btn-secondary btn-sm w-full"
+                disabled={titleBusy !== null}
+                onClick={() => void retitleAll("model")}
+                title="每章调一次模型起标题，效果更像真书名；模型没配好会自动退回规则整理"
+              >
+                {titleBusy === "model" ? "重构中…" : "模型重构标题（慢，更像样）"}
+              </button>
+              {titleBusy && (
+                <button className="btn-ghost btn-sm w-full" onClick={() => (titleStop.current = true)}>
+                  停止
+                </button>
+              )}
+            </div>
+            {titleMsg && (
+              <div className="mt-2 break-all rounded-lg bg-elevated px-2.5 py-1.5 text-2xs text-muted">{titleMsg}</div>
+            )}
           </Panel>
         </aside>
       </div>

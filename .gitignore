@@ -7,6 +7,10 @@ next-env.d.ts
 .DS_Store
 tsconfig.tsbuildinfo
 
+# 安卓工程构建中间产物（产物 APK 落在 data/ 下，已被忽略）
+android/build/
+android/gen/
+
 # 本地临时目录 / IDE / 浏览器自动化
 .chrome-tmp/
 .screenshots/

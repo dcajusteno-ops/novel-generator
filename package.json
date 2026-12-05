@@ -1,6 +1,6 @@
 {
   "name": "novel-generator",
-  "version": "0.0.42.0",
+  "version": "0.0.44.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test tests/",
     "backup": "node scripts/backup.mjs",
+    "android:build": "node android/build.mjs",
     "mcp": "node src/mcp/server.ts"
   },
   "dependencies": {

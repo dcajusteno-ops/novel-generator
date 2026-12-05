@@ -264,3 +264,25 @@ h4 {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* 阅读器正文排版：段首缩进两字，段间留白，不做首段特殊处理 */
+.reader-body p {
+  margin: 0 0 0.85em;
+  text-indent: 2em;
+  text-wrap: pretty;
+}
+.reader-body p:last-child {
+  margin-bottom: 0;
+}
+.reader-body ::selection {
+  background: rgba(168, 134, 232, 0.35);
+}
+
+/* 表格里的小勾选框（手机同步页） */
+.checkbox {
+  width: 14px;
+  height: 14px;
+  cursor: pointer;
+  accent-color: #a886e8;
+  vertical-align: middle;
+}

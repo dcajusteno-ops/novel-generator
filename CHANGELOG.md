@@ -1,5 +1,51 @@
 # Changelog
 
+## v0.0.44.0 - 2026-12-03
+
+### 阅读体验
+
+- 手机阅读器新增「翻页方式」：滑动 / 翻页（横向分栏 + 点按或横滑翻页 + 页码），栏高按行对齐，页尾不再切掉半行。
+- 四套主题改为整屏令牌，顶栏 / 抽屉 / 卡片 / 按钮一起换色；阅读区左右留白 28px。
+- 章节标题统一清洗（去「第 X 章」、括号补充、句末或逗号收口），书架与阅读页两行截断。
+
+### 标题重构
+
+- 建章标题不再用章纲目标硬切 20 字，改用 `cleanChapterTitle`。
+- 新增 `src/core/chapters/title.ts`：`retitleChapter`（auto/clean/model）与 `retitleRange`（分批 + `next/done`，模型路径 6 路并发，每批 12 章约 40 秒）。
+- 工作台页头新增「一键改标题」：整本一次改完，带进度条与「停止」，中断后可从中断处继续；写作台「重构标题」与阅读页「改题」可单章重来。
+- 新增 `POST /api/projects/[id]/chapters/[idx]/retitle` 与 `POST /api/projects/[id]/retitle`。
+- 工作台「标题整理」面板、写作台「重构标题」、阅读页「改题」。
+
+### 速度
+
+- 人工保存 `derive` 默认 `background`：正文先落库即返回，摘要与状态卡后台补（430 章项目保存从 40 秒级降到毫秒级）。
+- 手机同步：请求/响应超过 64KB 自动 gzip，超时 20s → 120s，回写每章后台派生、单次最多 60 章；430 章推送实测 0.9 秒；手机改一章回写实测 0.2 秒（原 45 秒）。
+
+## v0.0.43.0 - 2026-12-03
+
+### 阅读器：能看，也能直接改文
+
+- 新增 `/read/:id` 沉浸式阅读页：宋体正文、段首缩进、四套主题（夜色 / 月白 / 羊皮纸 / 护眼绿），字号 / 行距 / 页宽 / 字体可调，设置与阅读进度存 `localStorage`；目录抽屉、`←/→` 翻页、`Esc` 关面板。
+- 阅读页内可直接改正文并保存，走与写作台相同的人工保存链路。
+- 新增轻量接口 `GET /api/projects/[id]/reader/[idx]`：只返回该章正文、标题、字数、版本，不再附带章纲 / 结算 / 体检结果。
+- 人工保存规则抽成 `src/core/chapters/manual-save.ts`：`ManualSaveError`、`validateManualContent`（至少 200 字、400 字以上不许删到不足 40%）、`applyManualContent`（记 `chapter_version` source `manual`、状态转 `needs_review`、章纲转 `needs_resync`、可选连续性自检与派生数据刷新）。`PATCH /api/projects/[id]/chapters/[idx]` 改为调用它，返回结构不变。
+- `TopNav` 在 `/read/*` 下隐藏；侧栏「正文」组新增「阅读模式」，写作台页头新增「阅读」，工作台「入口与导出」新增阅读器与手机同步入口。
+
+### 手机阅读器：独立 APK，离线可读，局域网传书 / 收书
+
+- 手机书格式 `novel-reader-book` v1：`src/core/phone/book.ts`（`buildPhoneBook` / `serializePhoneBook` / `parsePhoneBook` / `contentHash`）、`src/core/phone/diff.ts`（`planPull` 五态：一致 / 电脑改过 / 手机改过 / 双方都改 / 手机新增）、`src/core/phone/client.ts`（`normalizeTarget` / `pingPhone` / `pushBookToPhone` / `pullPhoneBook`，只允许内网与 loopback 目标）。
+- 新增页面 `/projects/:id/mobile`（手机同步）：APK 下载、IP / 端口 / PIN 表单（`localStorage` 记住）、测试连接、推送、拉取对比与应用。
+- 新增接口：`GET/POST /api/projects/[id]/phone/{book,push,pull,ping}`、`GET /api/phone/apk`。拉取写回逐章走 `applyManualContent`（单次最多 12 章，note「手机同步」），不满足门禁的章不写库并逐章回报。
+- 新安卓工程 `android/`：纯 Android framework + WebView + 内嵌 `HttpServer`（`LocalServer`），无 Gradle、无第三方依赖；`BookStore` 用原子写 + `.bak` 存书，`importBook` 按 `baseHash` 合并（本地未改则覆盖、双方都改则保留手机版、`?force=1` 才强制覆盖）。
+- `npm run android:build`：`android/build.mjs` 走 aapt2 compile/link → javac(JDK8, bootclasspath android.jar) → d8 → zipalign → apksigner，自签名 keystore 首次自动生成，产物 `data/android/novel-reader-<版本>.apk`。
+- 手机端「局域网」开关关闭后电脑连不上（`403 LAN_OFF`），手机自己仍可离线阅读与改文。
+
+### 质量
+
+- 新增 `tests/manual-save.test.ts`（4 条）、`tests/phone-book.test.ts`（8 条）。
+- 模拟器实测：推 13 章到手机 → 手机改第 1 章保存 → 电脑拉取识别「手机改过」→ 写回后 `word_count=1990`、`status=needs_review`、`chapter_version` 新增 v2/source=manual/note=手机同步。
+- README 新增「十、阅读器与手机阅读」与安卓构建安装说明，已知限制里更新多端同步口径。
+
 ## v0.0.42.0 - 2026-12-03
 
 ### 自动巡航不再中途停下：字数目标改为「写满章节」优先，默认目标是全书总章数
