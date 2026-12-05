@@ -36,10 +36,14 @@ import {
   type VolumeContract,
 } from "./contract.ts";
 import { refreshContracts } from "./contractRefresh.ts";
+import { cleanChapterTitle } from "../chapters/title.ts";
+import { titleRulesForProject } from "../samples/store.ts";
 
 export const chapterSchema = z.object({
   chapterIdx: z.number().int().min(1),
   goal: z.string().min(4).max(40),
+  /** 章节标题：通俗短句，写正文时直接用作 chapter.title（不再从 goal 里硬切） */
+  title: z.string().max(20).catch(""),
   scenes: z.array(z.string().min(2).max(60)).min(1).max(6),
   cast: z.array(z.string().min(1).max(20)).max(12),
   conflict: z.string().min(4).max(80),
@@ -131,6 +135,8 @@ export function validateChapterBatch(items: ChapterOutlineItem[], dueForeshadows
 export interface ChapterOutlinesState {
   total: number;
   planned: number;
+  /** 大结局章（排在目标章数之后，只有收官时才存在） */
+  finale: { from: number; to: number; written: boolean } | null;
   volumes: { idx: number; title: string; from: number; to: number }[];
   items: {
     chapterIdx: number;
@@ -150,6 +156,7 @@ export interface ChapterOutlinesState {
     wordBudget: number;
     payoffType: string | null;
     wordCount: number;
+    isFinale: boolean;
     settleStatus: string | null;
   }[];
 }
@@ -162,7 +169,7 @@ export function getChapterOutlines(projectId: string, db: Db = ensureMigrated())
     .prepare(
       `SELECT oc.chapter_idx, oc.volume_idx, oc.source, oc.status, oc.goal,
               oc.hook_type, oc.hook_text, oc.must_hit_json, oc.scenes_json, oc.cast_json,
-              oc.conflict, oc.info_gain, oc.continuity_anchor, oc.word_budget,
+              oc.conflict, oc.info_gain, oc.continuity_anchor, oc.word_budget, oc.is_finale,
               COALESCE(c.word_count, 0) AS word_count,
               cs.status AS settle_status,
               (SELECT cv.created_at
@@ -194,6 +201,7 @@ export function getChapterOutlines(projectId: string, db: Db = ensureMigrated())
     continuity_anchor: string | null;
     word_budget: number;
     word_count: number;
+    is_finale: number;
     settle_status: string | null;
     generated_at: number | null;
   }[];
@@ -231,9 +239,17 @@ export function getChapterOutlines(projectId: string, db: Db = ensureMigrated())
     }
   };
 
+  const finaleRows = rows.filter((r) => r.is_finale === 1);
   return {
     total: (db.prepare(`SELECT target_chapters AS t FROM project WHERE id = ?`).get(projectId) as unknown as { t: number })?.t ?? 0,
     planned: rows.length,
+    finale: finaleRows.length
+      ? {
+          from: finaleRows[0].chapter_idx,
+          to: finaleRows[finaleRows.length - 1].chapter_idx,
+          written: finaleRows.every((r) => r.word_count > 300),
+        }
+      : null,
     volumes: vols.map((v) => ({ idx: v.idx, title: v.title, from: v.from_chapter, to: v.to_chapter })),
     items: rows.map((r) => {
       const payoffType = /爽点：([^"\]\s]+)/.exec(r.must_hit_json)?.at(1) ?? null;
@@ -255,6 +271,7 @@ export function getChapterOutlines(projectId: string, db: Db = ensureMigrated())
         wordBudget: r.word_budget,
         payoffType,
         wordCount: r.word_count,
+        isFinale: r.is_finale === 1,
         settleStatus: r.settle_status,
       };
     }),
@@ -538,6 +555,7 @@ export async function generateChapterOutlines(
       700,
     );
 
+    const titleRules = titleRulesForProject(projectId, db);
     const systemPrompt = [
       "你是这本书的细纲作者。把给定的章号区间排成章纲。",
       "只输出 JSON。",
@@ -559,9 +577,13 @@ export async function generateChapterOutlines(
       "13. 数值只能来自【全书设定契约】与【本卷设定契约】，不得超出本卷起止区间；倒计时只能减少，除非写明重置原因。",
       "13b. 数值增减只能发生在【本卷收支计划】列出的章：没列到的章 numbersAfter 必须与上一章相同；写了增减的章，必须在 mustHit 里写清「谁给的 / 为什么扣」。物品从 used/destroyed 变回 held，必须在本章写清是怎么拿回或修好的（计划里没有就别改状态）。",
       "14. 如果本批第一章是新一卷的开头，前两章必须先接住【上一卷怎么收的】里的卷末状态、留给下一卷的钩子与未收回的伏笔；换世界型题材还要交代原主身份、本轮任务与上个世界的遗留。",
+      "15. 每章必须给 title（章节标题），按下面【章节标题规则】写；title 会被直接印在目录和阅读器上，不能用「一句话目标」代替。",
+      "",
+      "【章节标题规则】",
+      titleRules,
       "",
       "【输出格式 · 只输出 chapters 这一个键】",
-      '{"chapters":[{"chapterIdx":4,"goal":"一句话目标","scenes":["场景1","场景2"],"cast":["已登记人物名"],"conflict":"核心阻力","infoGain":"读者新知道什么","hookType":"话说一半|门被推开|东西到手但不对|反常识画面|身份揭穿一半|时间压力","hookText":"章末那一句","hasPayoff":true,"payoffType":"打脸","foreshadowOps":[{"key":"线索","action":"plant|advance|payoff"}],"mustHit":["必须兑现的具体动作"],"continuityAnchor":"开头承接上一章的哪件事","stateAfter":{"numbersAfter":[{"metric":"积分","value":800}],"itemsAfter":[{"name":"关键物品","status":"held"}],"rankAfter":"外门","timeLeftAfter":[{"what":"倒计时","at":"25:00"}],"advances":"主角用掉了最后一次保命符","taskProgress":[{"key":"清算周海","status":"open"}]},"wordBudget":2300}]}',
+      '{"chapters":[{"chapterIdx":4,"title":"她认出了我是谁","goal":"一句话目标","scenes":["场景1","场景2"],"cast":["已登记人物名"],"conflict":"核心阻力","infoGain":"读者新知道什么","hookType":"话说一半|门被推开|东西到手但不对|反常识画面|身份揭穿一半|时间压力","hookText":"章末那一句","hasPayoff":true,"payoffType":"打脸","foreshadowOps":[{"key":"线索","action":"plant|advance|payoff"}],"mustHit":["必须兑现的具体动作"],"continuityAnchor":"开头承接上一章的哪件事","stateAfter":{"numbersAfter":[{"metric":"积分","value":800}],"itemsAfter":[{"name":"关键物品","status":"held"}],"rankAfter":"外门","timeLeftAfter":[{"what":"倒计时","at":"25:00"}],"advances":"主角用掉了最后一次保命符","taskProgress":[{"key":"清算周海","status":"open"}]},"wordBudget":2300}]}',
       "chapters 必须是数组，每章一个对象，不能只写章号。",
       "",
       renderStageSkills("chapter.outline"),
@@ -757,12 +779,12 @@ export async function generateChapterOutlines(
     tx(db, () => {
       const ins = db.prepare(
         `INSERT INTO outline_chapter
-          (id, project_id, chapter_idx, volume_idx, source, status, goal, scenes_json, cast_json,
+          (id, project_id, chapter_idx, volume_idx, source, status, goal, title, scenes_json, cast_json,
            conflict, info_gain, hook_type, hook_text, foreshadow_ops_json, must_hit_json, continuity_anchor,
            word_budget, chapter_id, from_beat_id, edited_by, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 'planned', 'planned', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 'ai', ?, ?)
+         VALUES (?, ?, ?, ?, 'planned', 'planned', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 'ai', ?, ?)
          ON CONFLICT(project_id, chapter_idx) DO UPDATE SET
-           volume_idx = excluded.volume_idx, goal = excluded.goal, scenes_json = excluded.scenes_json,
+           volume_idx = excluded.volume_idx, goal = excluded.goal, title = excluded.title, scenes_json = excluded.scenes_json,
            cast_json = excluded.cast_json, conflict = excluded.conflict, info_gain = excluded.info_gain,
            hook_type = excluded.hook_type, hook_text = excluded.hook_text,
            foreshadow_ops_json = excluded.foreshadow_ops_json, must_hit_json = excluded.must_hit_json,
@@ -786,6 +808,7 @@ export async function generateChapterOutlines(
           c.chapterIdx,
           volumeOf(c.chapterIdx, vols),
           c.goal,
+          cleanChapterTitle(c.title || c.goal, 16) || null,
           JSON.stringify(c.scenes),
           JSON.stringify(c.cast),
           c.conflict,

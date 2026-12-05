@@ -30,6 +30,7 @@ interface Item {
   payoffType: string | null;
   wordCount: number;
   settleStatus: string | null;
+  isFinale: boolean;
 }
 interface AlignIssue {
   level: "error" | "warn" | "info";
@@ -44,6 +45,7 @@ interface ChaptersAlignment {
 interface State {
   total: number;
   planned: number;
+  finale: { from: number; to: number; written: boolean } | null;
   volumes: { idx: number; title: string; from: number; to: number }[];
   items: Item[];
 }
@@ -71,7 +73,13 @@ interface TaskView {
   liveText?: string;
   error?: { message: string };
   /** 任务完成时的返回值：autopilot 用它给出停止原因（target/words/empty/blocked/cancelled） */
-  result?: { reason?: string; written?: number[]; outlines?: number; words?: number } | null;
+  result?: {
+    reason?: string;
+    written?: number[];
+    outlines?: number;
+    words?: number;
+    finale?: { planned: number; done: boolean; note: string } | null;
+  } | null;
 }
 
 interface TasksData {
@@ -371,9 +379,16 @@ export default function ChaptersPage() {
           } else if (reason === "target") {
             const bookTotal = state?.total ?? 0;
             const stoppedAt = final.progress.target ?? autoUntil;
+            const finale = final.result?.finale;
+            const finaleText = finale
+              ? finale.planned > 0
+                ? `已自动补写 ${finale.planned} 章大结局并收尾（${finale.note}）`
+                : `主线已经收束，没有再加章节（${finale.note}）`
+              : "";
             setAutoNotice(
               `自动巡航完成：本次新增 ${written} 章，已写到目标第 ${stoppedAt} 章` +
-                (bookTotal > stoppedAt ? `；全书共 ${bookTotal} 章，想写完整本把「目标：写到第」改成 ${bookTotal} 再点开始` : "") +
+                (finaleText ? `；${finaleText}` : "；还没做收官判定，重新点开始巡航会自动判断要不要补大结局") +
+                (bookTotal > stoppedAt && !finale ? `；全书共 ${bookTotal} 章，想写完整本把「目标：写到第」改成 ${bookTotal} 再点开始` : "") +
                 (totalWords > 0 ? `，全书约 ${totalWords.toLocaleString("zh-CN")} 字${overWords}` : ""),
             );
           } else {
@@ -771,6 +786,19 @@ export default function ChaptersPage() {
   const nextWrite = items.find((i) => i.wordCount <= 300);
   const planComplete = (state?.planned ?? 0) >= total;
   const canBatch = Boolean(state) && !(planComplete && !nextWrite);
+  // 章纲列表的分组：各卷一段，大结局章单独一段（它们排在目标章数之后，不属于任何卷）
+  const chapterGroups: { key: string; label: string; from: number; to: number; finale: boolean }[] = [
+    ...(state?.volumes ?? []).map((v) => ({
+      key: `v${v.idx}`,
+      label: `第 ${v.idx} 卷《${v.title}》`,
+      from: v.from,
+      to: v.to,
+      finale: false,
+    })),
+    ...(state?.finale
+      ? [{ key: "finale", label: "大结局", from: state.finale.from, to: state.finale.to, finale: true }]
+      : []),
+  ];
   const rangeVolume =
     state?.volumes.find((v) => from >= v.from && from <= v.to) ??
     state?.volumes.find((v) => v.from >= from);
@@ -1169,17 +1197,18 @@ export default function ChaptersPage() {
               }
             />
           ) : (
-            (state?.volumes ?? []).map((v) => {
+            chapterGroups.map((v) => {
               const list = items.filter((i) => i.chapterIdx >= v.from && i.chapterIdx <= v.to);
               if (list.length === 0) return null;
               return (
-                <div key={v.idx} className="mt-6 first:mt-0">
+                <div key={v.key} className="mt-6 first:mt-0">
                   <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2 px-1">
                     <h3 className="text-small font-medium text-ink">
-                      第 {v.idx} 卷《{v.title}》
+                      {v.label}
                     </h3>
                     <span className="text-2xs tabular-nums text-faint">
                       {v.from}–{v.to} 章 · 已排 {list.length} 章
+                      {v.finale ? (state?.finale?.written ? " · 已收尾" : " · 巡航会自动写完") : ""}
                     </span>
                   </div>
                   <div className="overflow-x-auto">
@@ -1238,6 +1267,14 @@ export default function ChaptersPage() {
                                         </span>
                                       )}
                                       {c.hookType && <span className="badge-muted">{c.hookType}</span>}
+                                      {c.isFinale && (
+                                        <span
+                                          className="badge border-accent/30 bg-accent/10 text-accent"
+                                          title={`全书大结局章：排在第 ${total} 章之后，巡航负责收束主线`}
+                                        >
+                                          大结局
+                                        </span>
+                                      )}
                                     </span>
                                   </div>
                                 </td>

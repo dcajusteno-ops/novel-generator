@@ -161,6 +161,9 @@ function WizardInner() {
       .filter(Boolean);
 
   const [title, setTitle] = useState("");
+  // 参考样书：绑了之后，全书大纲/章纲/正文都会带上「学这本的写法」的画像段
+  const [styleSamples, setStyleSamples] = useState<{ id: string; title: string; chapterCount: number }[]>([]);
+  const [styleSampleId, setStyleSampleId] = useState("");
   const [brief, setBrief] = useState<Brief>({
     step: 1,
     status: "draft",
@@ -251,18 +254,36 @@ function WizardInner() {
   const visibleTrends = trendChannel === brief.channel ? trends : [];
   const visibleTrendNote = trendChannel === brief.channel ? trendNote : null;
 
+  useEffect(() => {
+    let alive = true;
+    fetch("/api/samples")
+      .then((r) => r.json())
+      .then((json: { ok: boolean; data?: { samples: { id: string; title: string; chapterCount: number }[] } }) => {
+        if (alive && json.ok && json.data) setStyleSamples(json.data.samples);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
   const ensureProject = useCallback(async (): Promise<string> => {
     if (projectId) return projectId;
     const res = await fetch("/api/projects", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ title: title.trim() || undefined, channel: brief.channel, genre: brief.genre }),
+      body: JSON.stringify({
+        title: title.trim() || undefined,
+        channel: brief.channel,
+        genre: brief.genre,
+        styleSampleId: styleSampleId || undefined,
+      }),
     });
     const json = (await res.json()) as { ok: boolean; data?: { id: string }; error?: { message: string } };
     if (!json.ok || !json.data) throw new Error(json.error?.message ?? "创建项目失败");
     setProjectId(json.data.id);
     return json.data.id;
-  }, [projectId, title, brief.channel, brief.genre]);
+  }, [projectId, title, brief.channel, brief.genre, styleSampleId]);
 
   async function fetchTrends(force = false) {
     const req = ++trendReq.current;
@@ -483,6 +504,30 @@ function WizardInner() {
                   onChange={(e) => setTitle(e.target.value)}
                   placeholder="例：被逐宗门我记下生死簿"
                 />
+              </div>
+
+              <div className="mt-5">
+                <label className="label" htmlFor="style-sample">
+                  参考样书（可选 · 学它的切入角度与标题写法，不会复刻剧情）
+                </label>
+                <select
+                  id="style-sample"
+                  className="input"
+                  value={styleSampleId}
+                  onChange={(e) => setStyleSampleId(e.target.value)}
+                >
+                  <option value="">不参考</option>
+                  {styleSamples.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.title}（{s.chapterCount} 章）
+                    </option>
+                  ))}
+                </select>
+                {styleSamples.length === 0 && (
+                  <div className="mt-1 text-micro text-faint">
+                    还没有样书：到顶栏「样板库」导入一本读者认可的同类书，再回来选。
+                  </div>
+                )}
               </div>
 
               <div className="mt-5 flex gap-2">

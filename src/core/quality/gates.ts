@@ -26,7 +26,7 @@ export interface GateContext {
   /** 作品 id：名词替换词表按作品取覆盖规则，门禁与清洗必须用同一套 */
   projectId?: string;
   /** 章纲：必达点、钩子类型 */
-  outline?: { mustHit?: string[]; hookType?: string; goal?: string };
+  outline?: { mustHit?: string[]; hookType?: string; goal?: string; finale?: boolean };
   /** 已登记的专名（人名/地名/组织/物品） */
   knownNames?: string[];
   /** 最近 N 章是否有可见爽点；undefined = 无数据，跳过 */
@@ -209,10 +209,12 @@ export function evaluateGates(m: Metrics, ctx: GateContext): GateResult[] {
     key: "hook",
     name: "章末断章",
     level: "error",
-    status: hasHook ? "pass" : "fail",
-    value: hasHook ? `信号：${[...tailHits, ...patternHits].slice(0, 4).join(" ")}` : "平收",
-    expected: "最后 100 字有新麻烦 / 新信息 / 半句话",
-    detail: hasHook ? undefined : `末段：${tail.slice(-40)}`,
+    // 全书最后一章是「收尾」不是「断章」：它本来就把话说完，不能按平收判失败，
+    // 否则返修和章末重写会把大结局硬掰成一个新的悬念。
+    status: ctx.outline?.finale ? "skipped" : hasHook ? "pass" : "fail",
+    value: ctx.outline?.finale ? "大结局章，按收束判定" : hasHook ? `信号：${[...tailHits, ...patternHits].slice(0, 4).join(" ")}` : "平收",
+    expected: ctx.outline?.finale ? "大结局要收束主线，不留新悬念" : "最后 100 字有新麻烦 / 新信息 / 半句话",
+    detail: ctx.outline?.finale || hasHook ? undefined : `末段：${tail.slice(-40)}`,
   });
 
   // 6 对话占比

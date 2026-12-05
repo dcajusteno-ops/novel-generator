@@ -47,6 +47,23 @@ export async function extendChapters(
   const oldTarget = project.target_chapters;
   const newTarget = oldTarget + add;
 
+  // 已经收官的书不能再往后加中段：大结局章排在目标章数之后，
+  // 追加章节会把它们挤到书中间，主线就乱了。
+  const finaleRows = db
+    .prepare(
+      `SELECT chapter_idx AS idx FROM outline_chapter
+        WHERE project_id = ? AND is_finale = 1 ORDER BY chapter_idx`,
+    )
+    .all(projectId) as unknown as { idx: number }[];
+  if (finaleRows.length > 0) {
+    const from = finaleRows[0].idx;
+    const to = finaleRows[finaleRows.length - 1].idx;
+    throw new Error(
+      `本书已经有大结局章（第 ${from}${to > from ? `–${to}` : ""} 章），不能再追加中段章节；` +
+        "确实要续写，先在章纲页删掉大结局章纲与对应正文。",
+    );
+  }
+
   const vols = db
     .prepare(`SELECT idx, title, from_chapter, to_chapter, goal FROM outline_volume WHERE project_id = ? ORDER BY idx`)
     .all(projectId) as unknown as {

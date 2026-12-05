@@ -380,7 +380,8 @@ export default function WorkbenchPage() {
               <h2 className="mt-1.5 flex flex-wrap items-baseline gap-x-3 gap-y-1">
                 <span className="text-display font-semibold tabular-nums text-ink">第 {nextChapterIdx} 章</span>
                 <span className="text-small text-muted">
-                  正文 {writtenCount} / {project.targetChapters} 章 · 全书完成 {completeness}%
+                  正文 {Math.min(writtenCount, project.targetChapters)} / {project.targetChapters} 章 · 全书完成 {completeness}%
+                  {writtenCount > project.targetChapters ? ` · 另含 ${writtenCount - project.targetChapters} 章大结局` : ""}
                 </span>
               </h2>
               <p className="mt-1.5 text-small text-muted">
@@ -408,7 +409,7 @@ export default function WorkbenchPage() {
             {(
               [
                 ["全书字数", formatWords(stats?.totalWords), "字"],
-                ["已写正文", String(writtenCount), `/ ${project.targetChapters} 章`],
+                ["已写正文", String(Math.min(writtenCount, project.targetChapters)), `/ ${project.targetChapters} 章`],
                 ["平均每章", formatWords(avgWords), "字"],
                 ["待审阅", String(health?.needsReview ?? "—"), "章"],
               ] as const

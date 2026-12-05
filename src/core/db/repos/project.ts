@@ -16,6 +16,8 @@ export interface ProjectRow {
   world_digest: string | null;
   world_digest_v: number;
   bible_digest: string | null;
+  /** 参考样书（style_sample.id）；null = 不参考 */
+  style_sample_id: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -70,7 +72,20 @@ export function touchProject(id: string, db: Db = ensureMigrated()): void {
 
 export function patchProject(
   id: string,
-  patch: Partial<Pick<ProjectRow, "title" | "channel" | "genre" | "sub_genre" | "status" | "phase" | "target_chapters" | "chapter_words">>,
+  patch: Partial<
+    Pick<
+      ProjectRow,
+      | "title"
+      | "channel"
+      | "genre"
+      | "sub_genre"
+      | "status"
+      | "phase"
+      | "target_chapters"
+      | "chapter_words"
+      | "style_sample_id"
+    >
+  >,
   db: Db = ensureMigrated(),
 ): void {
   const keys = Object.keys(patch) as (keyof typeof patch)[];

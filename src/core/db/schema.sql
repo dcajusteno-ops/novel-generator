@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS project (
   world_digest    TEXT,
   world_digest_v  INTEGER NOT NULL DEFAULT 0,
   bible_digest    TEXT,
+  style_sample_id TEXT,
   created_at      INTEGER NOT NULL,
   updated_at      INTEGER NOT NULL
 ) STRICT;
@@ -431,6 +432,7 @@ CREATE TABLE IF NOT EXISTS outline_chapter (
   status        TEXT NOT NULL DEFAULT 'planned'
                 CHECK (status IN ('planned','pending_text','derived','needs_resync','confirmed')),
   goal          TEXT NOT NULL DEFAULT '',
+  title         TEXT,
   scenes_json   TEXT,
   cast_json     TEXT,
   conflict      TEXT,
@@ -448,6 +450,8 @@ CREATE TABLE IF NOT EXISTS outline_chapter (
   text_fingerprint TEXT,
   drift_json    TEXT,
   edited_by     TEXT NOT NULL DEFAULT 'ai' CHECK (edited_by IN ('ai','user')),
+  -- 1 = 全书大结局章（允许超出 project.target_chapters，写完即收官）
+  is_finale     INTEGER NOT NULL DEFAULT 0,
   created_at    INTEGER NOT NULL,
   updated_at    INTEGER NOT NULL,
   UNIQUE (project_id, chapter_idx)
@@ -1045,4 +1049,27 @@ CREATE TABLE IF NOT EXISTS craft_vec (
   dim        INTEGER NOT NULL,
   vec        BLOB NOT NULL,
   updated_at INTEGER NOT NULL
+) STRICT;
+
+-- ---------------------------------------------------------------- 样板书（参考画像）
+-- 用户导入的样板书只用来提炼「画像」：切入角度、节奏、爽点密度、副本结构、标题命名法。
+-- 原文不参与后续生成（避免整本复刻），落库的是画像 JSON 与少量标题样本；
+-- 原始 txt 副本另存在 data/samples/<id>.txt，供人工核对。
+CREATE TABLE IF NOT EXISTS style_sample (
+  id            TEXT PRIMARY KEY,
+  title         TEXT NOT NULL DEFAULT '',
+  author        TEXT,
+  genre         TEXT,
+  intro         TEXT,
+  source_path   TEXT,
+  chapter_count INTEGER NOT NULL DEFAULT 0,
+  char_count    INTEGER NOT NULL DEFAULT 0,
+  arc_count     INTEGER NOT NULL DEFAULT 0,
+  arcs_json     TEXT,
+  titles_json   TEXT,
+  profile_json  TEXT,
+  profile_model TEXT,
+  profile_at    INTEGER,
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL
 ) STRICT;

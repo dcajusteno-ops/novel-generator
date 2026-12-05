@@ -1,5 +1,29 @@
 # Changelog
 
+## v0.0.45.0 - 2026-12-05
+
+### 自动巡航收官
+
+- 新增 `src/core/chapters/finale.ts`：`planFinale`（一次结构化调用，输入全书大纲结局方向 / 末卷收束任务 / 未回收伏笔 / 正典人物 / 最后一章摘要与结尾 1500 字）、`writeFinaleOutlines`（第 `target+1` 起落 `is_finale` 章纲，`hook_type=收官`，goal 以「大结局·」开头）、`markProjectDone`、`isLastFinale`、`finaleIdxs` / `finaleState`。
+- `runAutopilot` 增加 `autoFinale`（默认开）与 `result.finale`：写完目标章数后判定收官；需要时推高 stopAt 继续写；全部写完把 `project.status` 置 `done`；大结局章纲被删时返回 blocked。
+- 新增 `outline_chapter.is_finale`（schema v17）；章纲页新增「大结局」分组，工作台完成度按目标章数封顶并标注「另含 N 章大结局」。
+- 门禁：`quality/gates.ts` 第 5 条「章末断章」在大结局章 `skipped`；`quality/context.ts` 与 `context/chapterContext.ts` 传入 finale 标记，提示词改成收束纪律（最后一章不许留悬念）。
+- 收官判定超时 300 秒、最多 2 次尝试（此前 180 秒超时会表现为巡航「白跑」）。
+- `extendChapters` 增加守卫：已有大结局章时拒绝追加中段章节。
+
+### 参考样板库
+
+- 新增 `style_sample` 表（schema v18）、`project.style_sample_id`、`outline_chapter.title` 列；旧库由 `addMissingColumns` 自动补列。
+- `src/core/samples/parse.ts`（`cnNumber` / `arcNameOf` / `parseNovelTxt` / `sampleDigest`，副本归并把《番外 / 完结 / 终》并进上一副本、连续碎弧并成「短句组」）、`src/core/samples/profile.ts`（`styleProfileSchema` / `fallbackProfile` / `renderStyleProfile` / `titleRuleText`）、`src/core/samples/store.ts`（导入 / 绑定 / 提炼 / 画像读取）。
+- 注入点：`outline/generate.ts`（全书大纲画像 + 硬规则 7b「角度贴画像、剧情原创」）、`outline/chapters.ts`（`chapterSchema` 增 `title`、硬规则 15、标题规则段）、`context/chapterContext.ts`（参考样书段，空段不注入）。
+- 标题链路：`chapters/write.ts` 建章优先用章纲 `title`，清洗走 `cleanChapterTitle`。
+- 新增页面 `/samples`；接口 `GET/POST /api/samples`、`GET/DELETE /api/samples/:id`、`POST /api/samples/:id/analyze`、`GET/POST /api/projects/:id/style-sample`；新建作品第一步可绑样书；TopNav 增「样板库」。
+
+### 测试
+
+- 新增 `tests/finale.test.ts`（收官章纲落库 / 未落字时重排 / 只认最大章号 / 置 done / 最后一章跳过断章门禁）与 `tests/samples.test.ts`（中文数字 / 副本命名 / 解析与副本归并 / 摘要不含正文 / 兜底画像与渲染 / 导入绑定链路 / 未绑定退回通用标题规则）。
+- `npx tsc --noEmit` 干净，`npm test` 322 pass。
+
 ## v0.0.44.0 - 2026-12-03
 
 ### 阅读体验

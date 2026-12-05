@@ -35,9 +35,14 @@ export function buildGateContext(
 
   if (chapterIdx != null) {
     const oc = db
-      .prepare(`SELECT must_hit_json, hook_type FROM outline_chapter WHERE project_id = ? AND chapter_idx = ?`)
-      .get(projectId, chapterIdx) as unknown as
-      | { must_hit_json: string; hook_type: string | null }
+      .prepare(
+        `SELECT must_hit_json, hook_type, is_finale,
+                (SELECT MAX(x.chapter_idx) FROM outline_chapter x
+                  WHERE x.project_id = ? AND x.is_finale = 1) AS last_finale_idx
+           FROM outline_chapter WHERE project_id = ? AND chapter_idx = ?`,
+      )
+      .get(projectId, projectId, chapterIdx) as unknown as
+      | { must_hit_json: string; hook_type: string | null; is_finale: number; last_finale_idx: number | null }
       | undefined;
     if (oc) {
       let mustHit: string[] = [];
@@ -46,7 +51,12 @@ export function buildGateContext(
       } catch {
         mustHit = [];
       }
-      ctx.outline = { mustHit: Array.isArray(mustHit) ? mustHit : [], hookType: oc.hook_type ?? undefined };
+      ctx.outline = {
+        mustHit: Array.isArray(mustHit) ? mustHit : [],
+        hookType: oc.hook_type ?? undefined,
+        // 只有「全书最后一章」才算收束章：中途的大结局章还是要留一口气把读者带到下一章
+        finale: oc.is_finale === 1 && (oc.last_finale_idx == null || oc.last_finale_idx === chapterIdx),
+      };
     }
   }
 

@@ -3,7 +3,7 @@ import { getDb, openDb, type Db } from "./driver.ts";
 import { SCHEMA_PATH } from "../config/paths.ts";
 import { BUILTIN_TERMS, BUILTIN_TERMS_VERSION } from "../chapters/realiaData.ts";
 
-const SCHEMA_VERSION = 16;
+const SCHEMA_VERSION = 18;
 
 let migrated = false;
 
@@ -147,14 +147,26 @@ function syncBuiltinTerms(db: Db): void {
   }
 }
 
-/** 老库补列：必须在执行 schema.sql 之前跑（schema 里可能有依赖新列的索引）。 */function addMissingColumns(db: Db): void {
+/** 老库补列：必须在执行 schema.sql 之前跑（schema 里可能有依赖新列的索引）。 */
+function addMissingColumns(db: Db): void {
+  // 老库的 term_rule 还没有 project_id 列，而 schema.sql 里的表达式索引要用到它：
+  // 先补列，再执行 schema.sql，否则 CREATE INDEX 会报 "no such column: project_id"。
+  addColumnIfMissing(db, "term_rule", "project_id", "TEXT REFERENCES project(id) ON DELETE CASCADE");
+  // v16 → v17：章纲加「大结局章」标记，写完之后不再往后加正文
+  addColumnIfMissing(db, "outline_chapter", "is_finale", "INTEGER NOT NULL DEFAULT 0");
+  // v17 → v18：样板书参考（作者提供的快穿样板）+ 章纲自带通俗标题
+  addColumnIfMissing(db, "project", "style_sample_id", "TEXT");
+  addColumnIfMissing(db, "outline_chapter", "title", "TEXT");
+}
+
+function addColumnIfMissing(db: Db, table: string, column: string, ddl: string): void {
   const hasTable = db
-    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'term_rule'")
-    .get() as { name: string } | undefined;
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
+    .get(table) as { name: string } | undefined;
   if (!hasTable) return;
-  const cols = db.prepare("PRAGMA table_info(term_rule)").all() as unknown as { name: string }[];
-  if (!cols.some((c) => c.name === "project_id")) {
-    db.exec("ALTER TABLE term_rule ADD COLUMN project_id TEXT REFERENCES project(id) ON DELETE CASCADE");
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as unknown as { name: string }[];
+  if (!cols.some((c) => c.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
   }
 }
 

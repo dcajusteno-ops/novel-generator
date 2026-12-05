@@ -97,14 +97,16 @@ function ensureChapterRow(projectId: string, chapterIdx: number, db: Db): { id: 
   if (hit) return hit;
 
   const oc = db
-    .prepare(`SELECT goal FROM outline_chapter WHERE project_id = ? AND chapter_idx = ?`)
-    .get(projectId, chapterIdx) as unknown as { goal: string } | undefined;
+    .prepare(`SELECT goal, title FROM outline_chapter WHERE project_id = ? AND chapter_idx = ?`)
+    .get(projectId, chapterIdx) as unknown as { goal: string; title: string | null } | undefined;
   const id = ulid();
   const t = now();
+  // 章纲带了通俗标题就直接用；老章纲没有 title 列时退回「从 goal 里干净地切一句」
+  const title = oc?.title?.trim() ? cleanChapterTitle(oc.title, 16) : cleanChapterTitle(oc?.goal ?? "");
   db.prepare(
     `INSERT INTO chapter (id, project_id, chapter_idx, title, content, word_count, status, source, current_version, created_at, updated_at)
      VALUES (?, ?, ?, ?, '', 0, 'draft', 'gen', 1, ?, ?)`,
-  ).run(id, projectId, chapterIdx, cleanChapterTitle(oc?.goal ?? ""), t, t);
+  ).run(id, projectId, chapterIdx, title, t, t);
   return { id };
 }
 

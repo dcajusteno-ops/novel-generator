@@ -1,6 +1,7 @@
 import { createProject, listProjects } from "@/core/db/repos/project";
 import { seedRecipes } from "@/core/recipes/seed";
 import { ensureBrief } from "@/core/db/repos/brief";
+import { bindSampleToProject } from "@/core/samples/store";
 import { handleError, ok, readJson } from "@/server/http";
 
 export const runtime = "nodejs";
@@ -34,6 +35,8 @@ interface CreateBody {
   subGenre?: string;
   targetChapters?: number;
   chapterWords?: number;
+  /** 参考样书：学它的切入角度/节奏/标题法，不做复刻 */
+  styleSampleId?: string | null;
 }
 
 export async function POST(req: Request) {
@@ -49,6 +52,7 @@ export async function POST(req: Request) {
       chapterWords: body.chapterWords,
     });
     ensureBrief(project.id);
+    if (body.styleSampleId) bindSampleToProject(project.id, body.styleSampleId);
     return ok({ id: project.id, title: project.title });
   } catch (e) {
     return handleError(e);

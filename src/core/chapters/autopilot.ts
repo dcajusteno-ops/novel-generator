@@ -10,6 +10,7 @@ import { autoReworkEnabled, decideRework, reworkChapter } from "./rework.ts";
 import { generateChapterOutlines } from "../outline/chapters.ts";
 import { volumeContractBlockers } from "../outline/contract.ts";
 import { findNextChapter, ensureVolumeOutlines } from "./pipeline.ts";
+import { finaleIdxs, finaleState, markProjectDone, planFinale, writeFinaleOutlines } from "./finale.ts";
 import { normalizeWordsMode, saveWritingGoal, type WordsMode } from "../goals/store.ts";
 import { maybeAutoExtract } from "../knowledge/auto.ts";
 import type { JobProgress } from "../jobs/runner.ts";
@@ -23,6 +24,11 @@ export interface AutopilotOptions {
   wordsMode?: WordsMode;
   /** 每批多少章（默认 10），写完一批会自动继续下一批 */
   chunkSize?: number;
+  /**
+   * 目标章数写完后是否自动判定收官并补大结局章（默认 true）。
+   * 判定为「主线已收束」时不会多写；判定失败时按旧行为停在目标章数。
+   */
+  autoFinale?: boolean;
 }
 
 export interface AutopilotContext {
@@ -36,6 +42,15 @@ export interface AutopilotResult {
   outlines: number;
   words: number;
   reason: "target" | "words" | "cancelled" | "empty" | "blocked";
+  /** 收官的补充信息（没走到收官判定时为 undefined） */
+  finale?: {
+    /** 本次判定结果为「需要补大结局」 */
+    planned: number;
+    /** 大结局章已经全部写完 */
+    done: boolean;
+    /** 判定理由 */
+    note: string;
+  };
 }
 
 /**
@@ -106,6 +121,28 @@ export async function runAutopilot(
   const wordsMode = normalizeWordsMode(opts.wordsMode);
   saveWritingGoal(projectId, { untilChapter: target, targetWords, wordsMode }, db);
 
+  /**
+   * 全书目标章数：只有写到「书本身的目标章数」才谈得上收官。
+   * 用户把 until 设成 300 想先写一半时，不能在第 300 章就判大结局。
+   */
+  const bookTarget = Math.max(1, Math.floor(Number(project.target_chapters)));
+  const atBookEnd = target >= bookTarget;
+  const autoFinale = opts.autoFinale !== false;
+
+  /** 本次巡航实际写到的上限：目标章数，或已落库的大结局末章 */
+  let stopAt = target;
+  let finaleChecked = false;
+  let finaleNote = "";
+  {
+    const existing = finaleIdxs(projectId, db);
+    if (existing.length > 0) {
+      stopAt = Math.max(stopAt, existing[existing.length - 1]);
+      // 已经有了大结局章（上次巡航写过/写过一半）：直接接着写，不再重复判定
+      finaleChecked = true;
+      finaleNote = `沿用已有的 ${existing.length} 章大结局（第 ${existing[0]}–${existing[existing.length - 1]} 章）`;
+    }
+  }
+
   const totalWords = (): number => {
     const row = db
       .prepare(`SELECT COALESCE(SUM(word_count), 0) AS words FROM chapter WHERE project_id = ?`)
@@ -155,6 +192,79 @@ export async function runAutopilot(
     etaMs: estimateEta(),
   });
 
+  /**
+   * 到全书目标章数后判一次收官。
+   * 返回 true = 已经落了大结局章纲，可以接着写；false = 不用再写（已收束/判定失败/关闭了收官）。
+   */
+  const tryPlanFinale = async (): Promise<boolean> => {
+    if (!autoFinale || finaleChecked) return false;
+    finaleChecked = true;
+    ctx.setProgress({
+      phase: "收官",
+      message: `已写到目标第 ${target} 章，正在判断主线是否收束…`,
+      ...base(),
+    });
+    try {
+      const planned = await planFinale(projectId, db, { signal: ctx.signal });
+      if (planned.needed) {
+        const idxs = writeFinaleOutlines(projectId, planned, db);
+        if (idxs.length > 0) {
+          stopAt = Math.max(stopAt, idxs[idxs.length - 1]);
+          finaleNote = planned.reason;
+          ctx.setProgress({
+            phase: "收官",
+            message:
+              `第 ${target} 章写完了，但主线还没真正收束（${planned.reason}）；` +
+              `自动补 ${idxs.length} 章大结局（第 ${idxs[0]}–${idxs[idxs.length - 1]} 章），接着写…`,
+            ...base(),
+          });
+          return true;
+        }
+      }
+      finaleNote = planned.reason || "主线已经收束";
+      ctx.setProgress({
+        phase: "收官",
+        message: `第 ${target} 章已是全书结尾，主线已经收束（${finaleNote}）；没有再加章节。`,
+        ...base(),
+      });
+      return false;
+    } catch (e) {
+      finaleNote = `收官判定失败：${(e as Error).message}`;
+      if (!ctx.signal.aborted) {
+        ctx.setProgress({
+          phase: "收官",
+          message:
+            `已写到目标第 ${target} 章，但收官判定没有跑通：${(e as Error).message}。` +
+            "正文不受影响；可以在章纲页手动补大结局章，或重新开始巡航再判一次。",
+          ...base(),
+        });
+      }
+      return false;
+    }
+  };
+
+  /** 收尾：大结局写完就把项目标成 done，并带上收官信息 */
+  const finaleResult = (reason: AutopilotResult["reason"]): AutopilotResult => {
+    const fs = finaleState(projectId, db);
+    if (fs.idxs.length > 0 && fs.written) markProjectDone(projectId, db);
+    return {
+      written,
+      outlines,
+      words: totalWords(),
+      reason,
+      finale:
+        fs.idxs.length > 0
+          ? {
+              planned: fs.idxs.length,
+              done: fs.written,
+              note: finaleNote || (fs.written ? "大结局已写完" : "大结局还没写完"),
+            }
+          : finaleNote
+            ? { planned: 0, done: atBookEnd, note: finaleNote }
+            : undefined,
+    };
+  };
+
   for (;;) {
     if (ctx.signal.aborted) return { written, outlines, words: totalWords(), reason: "cancelled" };
 
@@ -175,14 +285,31 @@ export async function runAutopilot(
       });
     }
 
-    const next = findNextChapter(db, projectId, target);
-    if (!next || next.idx > target) return { written, outlines, words, reason: "empty" };
+    const next = findNextChapter(db, projectId, stopAt);
+    if (!next || next.idx > stopAt) {
+      // 目标章数早就写完了（例如上次巡航写完目标章数就停了）：
+      // 这里也要判一次收官，不能把「没章节可写」直接当成结束。
+      const planned = await tryPlanFinale();
+      if (ctx.signal.aborted) return { written, outlines, words: totalWords(), reason: "cancelled" };
+      if (planned) continue;
+      return finaleResult(atBookEnd && finaleChecked ? "target" : "empty");
+    }
 
     if (next.needsOutline && next.idx < 4) {
       throw new Error("第 1–3 章还没有章纲，先去「开篇方案」确认黄金三章");
     }
 
     if (next.needsOutline) {
+      if (next.idx > target) {
+        // 大结局章纲被删掉了：不能拿「中段章节」的章纲生成去顶，否则会把结局写成没完没了
+        ctx.setProgress({
+          phase: "已暂停",
+          message: `第 ${next.idx} 章是大结局章，但章纲已不存在，自动巡航已暂停；请重新开始巡航让系统重新规划大结局。`,
+          current: next.idx,
+          ...base(),
+        });
+        return { written, outlines, words: totalWords(), reason: "blocked" };
+      }
       const to = Math.min(target, next.idx + 9);
       const blockers = volumeContractBlockers(projectId, next.idx, to, db);
       if (blockers.length) {
@@ -432,7 +559,23 @@ export async function runAutopilot(
       ...base(),
     });
 
-    if (next.idx >= target) return { written, outlines, words: totalWords(), reason: "target" };
+    if (next.idx >= target) {
+      // 用户只要求写到目标之前（until < 书的目标章数）：到这里就停，不谈收官
+      if (!atBookEnd) return { written, outlines, words: totalWords(), reason: "target" };
+
+      // 第一次走到全书目标章数：问一次模型主线收束没有，没收束就补 1–3 章大结局
+      if (!finaleChecked) {
+        const planned = await tryPlanFinale();
+        if (ctx.signal.aborted) return { written, outlines, words: totalWords(), reason: "cancelled" };
+        if (planned) continue;
+      }
+
+      // 已落库的大结局章还没写完：继续往后写（下一轮 findNextChapter 会取到它）
+      const fs = finaleState(projectId, db);
+      if (fs.idxs.length > 0 && !fs.written) continue;
+
+      return finaleResult("target");
+    }
 
     if (chunkDone >= chunkSize) {
       chunkDone = 0;

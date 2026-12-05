@@ -38,7 +38,7 @@ export async function GET(_req: Request, ctx: Ctx) {
 
     const oc = db
       .prepare(
-        `SELECT goal, cast_json, hook_type, hook_text, must_hit_json, word_budget, status AS outline_status
+        `SELECT goal, cast_json, hook_type, hook_text, must_hit_json, word_budget, is_finale, status AS outline_status
            FROM outline_chapter WHERE project_id = ? AND chapter_idx = ?`,
       )
       .get(id, chapterIdx) as unknown as
@@ -49,6 +49,7 @@ export async function GET(_req: Request, ctx: Ctx) {
           hook_text: string | null;
           must_hit_json: string;
           word_budget: number;
+          is_finale: number;
           outline_status: string;
         }
       | undefined;
@@ -112,6 +113,7 @@ export async function GET(_req: Request, ctx: Ctx) {
             hookText: oc.hook_text,
             mustHit: safeArr(oc.must_hit_json),
             wordBudget: oc.word_budget,
+            isFinale: oc.is_finale === 1,
             status: oc.outline_status,
           }
         : null,

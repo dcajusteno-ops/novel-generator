@@ -36,6 +36,8 @@ interface ChapterData {
     hookText: string | null;
     mustHit: string[];
     wordBudget: number;
+    /** 全书大结局章 */
+    isFinale: boolean;
     status: string;
   } | null;
   summary: { l1: string; l2: string; mood: string } | null;
@@ -866,7 +868,7 @@ export default function ChapterEditor() {
 
           {data?.outline && (
             <Panel
-              title="本章设定"
+              title={data.outline.isFinale ? "本章设定 · 大结局" : "本章设定"}
               desc={`章纲 · ${OUTLINE_STATUS_LABEL[data.outline.status] ?? "已就绪"} · 预算 ${data.outline.wordBudget} 字`}
               bodyClass="panel-body-tight"
             >

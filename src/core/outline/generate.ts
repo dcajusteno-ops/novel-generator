@@ -12,6 +12,7 @@ import {
   settingTypeSchema,
 } from "../schema/tolerant.ts";
 import { renderCraftForProject } from "../craft/retrieval.ts";
+import { styleBlockForProject } from "../samples/store.ts";
 import { renderVolumeBridge } from "./bridge.ts";
 import { getProject } from "../db/repos/project.ts";
 import { getProtagonistName } from "../db/repos/brief.ts";
@@ -596,6 +597,7 @@ export async function generateBookOutline(
     "5. 伏笔计划 4–10 条，dueAt 必须真的能回收；不要全部堆在结尾。",
     "6. 必须承接已写正文：下面「已写正文契约」里的专名、金手指表现方式、已埋伏笔不得推翻。",
     "7. 必须遵守【题材契约】：不能把题材改成别的类型，也不能引入契约禁忌里的写法。",
+    "7b. 如果给了【参考样书画像】：全书的切入角度、视角、节奏与卷名/章名的通俗度要贴着画像走，但剧情、人名、副本与桥段必须原创，不得复刻样书。",
     "8. 【详细度】这份大纲是贯穿全文的契约，不是简介。detail 里每个字段都要能直接指导卷纲/章纲；写具体事件、选择、代价，禁止空泛形容词。",
     "9. detail.characterArcs 至少覆盖主角 + 2 个关键配角；factions 至少 2 个；subplots 至少 2 条；turningPoints / powerProgression / pacingPlan 的 volumeIdx 必须都在 volumes 里。",
     "10. detail 必须与 logline / acts / volumes 一致；不要新增 volumes 里没有的卷。",
@@ -617,6 +619,9 @@ export async function generateBookOutline(
     ...(craftText ? ["", craftText] : []),
   ].join("\n");
 
+  // 参考样书画像：绑定了样书才注入，让新书的「角度/卷骨架/标题法」贴着读者认可的样板走
+  const styleText = styleBlockForProject(projectId, db);
+
   const userBase = [
     `书名：${project.title}`,
     `频道/题材：${project.channel} · ${project.genre}`,
@@ -628,6 +633,7 @@ export async function generateBookOutline(
     "【世界硬约束】",
     project.world_digest ?? "（无）",
     "",
+    styleText ? `${styleText}\n` : "",
     "【主线与卖点】",
     arcText || "（无）",
     "",

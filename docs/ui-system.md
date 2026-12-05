@@ -86,6 +86,7 @@ v0.0.37 起界面按一套统一的设计令牌与组件类重建，v0.0.38 重�
 | 设置 `/settings/**` | 左右两栏：左侧竖排三页导航，右侧内容区独立滚动（`h-[calc(100vh-3.5rem)]` + `overflow-y-auto`） |
 | 编辑器 `/chapters/:idx` | 页头（上/下一章、目录、重新生成、保存）+ 正文栏（`max-w-reading`）+ 320px 侧栏（本章设定 / 质量 / 连续性 / 台账） |
 | 阅读器 `/read/:id` | 不挂侧栏与顶栏：44px 顶栏（返回 / 书名 / 章节信息 / 目录 / 改题 / 编辑 / Aa）+ 居中正文（`max-w-reading`，宋体、段首缩进）+ 底部固定翻页条；左右抽屉放目录与阅读设置，设置与进度存 localStorage |
+| 样板库 `/samples` | PageHeader（统计一句话）→ 导入 Panel（本机路径 / 粘贴正文）→ 样书卡片（画像字段、副本结构 chips、标题样例 chips、绑定作品 / 重新提炼 / 删除） |
 | 手机同步 `/projects/:id/mobile` | PageHeader（打开阅读器 / 下载 APK）→ 四个 Panel：手机安装步骤 / 连接表单（IP·端口·PIN，localStorage 记住）/ 电脑→手机推送 / 手机→电脑比对表（勾选后写回） |
 
 ---
